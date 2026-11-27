@@ -7,36 +7,6 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestCompareVersions(t *testing.T) {
-	cases := []struct {
-		a, b string
-		want int
-	}{
-		{"1.0.0", "1.0.0", 0},
-		{"1.0.1", "1.0.0", 1},
-		{"1.0.0", "1.0.1", -1},
-		{"0.10.0", "0.9.0", 1}, // numeric, not lexical
-		{"0.9.0", "0.10.0", -1},
-		{"2.0", "2.0.0", 0},
-		{"1.2.3", "1.2", 1},
-		{"dev", "dev", 0}, // non-numeric treated as 0
-		{"1.0", "dev", 1}, // 1 > 0
-		// Leading "v" prefix (Makefile injects VERSION file verbatim) must NOT
-		// collapse to 0 — otherwise documented plain-numeric upgrades like
-		// "0.0.1" appear newer than a "v1.0.0" binary and silently break the
-		// upgrade ladder and downgrade-protection guard.
-		{"v1.0.0", "1.0.0", 0},
-		{"V1.0.0", "1.0.0", 0},
-		{"0.0.1", "v1.0.0", -1}, // would be +1 without strip → fatal trap
-		{"v0.0.1", "1.0.0", -1},
-	}
-	for _, c := range cases {
-		if got := compareVersions(c.a, c.b); got != c.want {
-			t.Errorf("compareVersions(%q,%q) = %d, want %d", c.a, c.b, got, c.want)
-		}
-	}
-}
-
 func freshDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})

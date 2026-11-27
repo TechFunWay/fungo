@@ -20,6 +20,7 @@ type logger struct {
 	logDir    string
 	files     map[string]*os.File
 	console   bool
+	closed    bool
 	done      chan struct{}
 	closeOnce sync.Once
 }
@@ -46,9 +47,10 @@ func SetRetentionFunc(f func() int) {
 
 func currentRetention(fallback int) int {
 	retentionMu.RLock()
-	defer retentionMu.RUnlock()
-	if retentionFunc != nil {
-		return retentionFunc()
+	f := retentionFunc
+	retentionMu.RUnlock()
+	if f != nil {
+		return f()
 	}
 	return fallback
 }
@@ -112,6 +114,7 @@ func Close() {
 	loggerMu.Unlock()
 	state.closeOnce.Do(func() { close(state.done) })
 	state.mu.Lock()
+	state.closed = true
 	for _, f := range state.files {
 		f.Close()
 	}
@@ -160,6 +163,9 @@ func write(level, format string, args ...interface{}) {
 
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	if state.closed {
+		return
+	}
 	if f := state.getFile(level); f != nil {
 		f.WriteString(msg)
 	}
@@ -182,6 +188,9 @@ func normalizeLevel(level string) string {
 }
 
 func (l *logger) getFile(level string) *os.File {
+	if l.closed {
+		return nil
+	}
 	key := strings.ToLower(normalizeLevel(level))
 	now := time.Now()
 	date := now.Format("20060102")

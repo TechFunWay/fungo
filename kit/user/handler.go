@@ -192,7 +192,17 @@ func handleFnOSLogin(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 		if !ok {
 			return
 		}
+		ticket := c.GetHeader("X-FnOS-Ticket")
+		if !acquireFnOSTicketLease(ticket) {
+			response.ErrorUnauthorized(c, "飞牛登录凭证无效、已过期或正在使用，请重新点击飞牛一键登录")
+			return
+		}
+		defer releaseFnOSTicketLease(ticket)
 		result, err := LoginWithFnOS(db, identity, getJWTSecret(db))
+		if errors.Is(err, ErrRegisterDisabled) {
+			response.Error(c, http.StatusForbidden, response.CodeRegisterDisabled, err.Error())
+			return
+		}
 		if errors.Is(err, ErrFnOSNotBound) {
 			var accountCount int64
 			if countErr := db.Model(&database.User{}).Count(&accountCount).Error; countErr != nil {
@@ -229,9 +239,9 @@ func handleFnOSLogin(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 			response.Error(c, http.StatusUnauthorized, response.CodeInvalidCredentials, "飞牛一键登录失败")
 			return
 		}
+		consumeFnOSTicket(ticket)
 		setLoginAuditContext(c, result)
 		audit.Log(db, c, "fnos_login", "user", c.GetUint("userID"), "飞牛 NAS 一键登录")
-		consumeFnOSTicket(c.GetHeader("X-FnOS-Ticket"))
 		issueSessionCookie(c, db, gatewayPrefix, result)
 		response.Success(c, result)
 	}
@@ -255,6 +265,12 @@ func handleFnOSBind(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "请输入应用账号和密码")
 			return
 		}
+		ticket := c.GetHeader("X-FnOS-Ticket")
+		if !acquireFnOSTicketLease(ticket) {
+			response.ErrorUnauthorized(c, "飞牛登录凭证无效、已过期或正在使用，请重新点击飞牛一键登录")
+			return
+		}
+		defer releaseFnOSTicketLease(ticket)
 		result, err := BindFnOSAccount(db, identity, req.Username, req.Password, req.Mode, getJWTSecret(db))
 		if err != nil {
 			switch {
@@ -269,9 +285,9 @@ func handleFnOSBind(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 			}
 			return
 		}
+		consumeFnOSTicket(ticket)
 		setLoginAuditContext(c, result)
 		audit.Log(db, c, "fnos_bind", "user", c.GetUint("userID"), "绑定飞牛 NAS 账号")
-		consumeFnOSTicket(c.GetHeader("X-FnOS-Ticket"))
 		issueSessionCookie(c, db, gatewayPrefix, result)
 		response.Success(c, result)
 	}
@@ -286,6 +302,12 @@ func handleFnOSBindSelf(db *gorm.DB) gin.HandlerFunc {
 		if !ok {
 			return
 		}
+		ticket := c.GetHeader("X-FnOS-Ticket")
+		if !acquireFnOSTicketLease(ticket) {
+			response.ErrorUnauthorized(c, "飞牛登录凭证无效、已过期或正在使用，请重新点击飞牛一键登录")
+			return
+		}
+		defer releaseFnOSTicketLease(ticket)
 		userID := c.GetUint("userID")
 		result, err := BindFnOSAccountSelf(db, identity, userID)
 		if err != nil {
@@ -299,8 +321,8 @@ func handleFnOSBindSelf(db *gorm.DB) gin.HandlerFunc {
 			}
 			return
 		}
+		consumeFnOSTicket(ticket)
 		audit.Log(db, c, "fnos_bind_self", "user", userID, "绑定飞牛 NAS 账号")
-		consumeFnOSTicket(c.GetHeader("X-FnOS-Ticket"))
 		response.Success(c, result)
 	}
 }

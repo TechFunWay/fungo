@@ -1,6 +1,6 @@
 [
   {
-    "stepTitle": "升级 {{.DisplayName}}",
+    "stepTitle": {{json (printf "升级 %s" .DisplayName)}},
     "items": [
       {
         "type": "tips",
@@ -10,7 +10,7 @@
         "type": "text",
         "field": "wizard_service_port",
         "label": "服务端口（1024-65535）",
-        "initValue": "{{.Port}}",
+        "initValue": {{json .Port}},
         "rules": [
           {
             "required": true,

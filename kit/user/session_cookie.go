@@ -11,6 +11,7 @@ package user
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -28,12 +29,19 @@ func sessionCookieMaxAge(db *gorm.DB) int {
 	return int(loginTokenTTL(db).Seconds())
 }
 
+func sessionCookieSecure(c *gin.Context) bool {
+	if !IsFnOSGatewayRequest(c.Request) {
+		return false
+	}
+	return c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+}
+
 func setSessionCookie(c *gin.Context, prefix, token string, maxAge int) {
 	if prefix == "" || token == "" {
 		return
 	}
 	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(sessionCookieName, token, maxAge, prefix, "", false, true)
+	c.SetCookie(sessionCookieName, token, maxAge, prefix, "", sessionCookieSecure(c), true)
 }
 
 func clearSessionCookie(c *gin.Context, prefix string) {
@@ -41,7 +49,7 @@ func clearSessionCookie(c *gin.Context, prefix string) {
 		return
 	}
 	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(sessionCookieName, "", -1, prefix, "", false, true)
+	c.SetCookie(sessionCookieName, "", -1, prefix, "", sessionCookieSecure(c), true)
 }
 
 // issueSessionCookie 在网关请求上为刚签发的令牌种会话 Cookie；

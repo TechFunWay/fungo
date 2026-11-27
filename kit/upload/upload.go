@@ -102,12 +102,29 @@ func ServeUpload(uploadDir string) gin.HandlerFunc {
 		rel := filepath.Clean("/" + c.Param("filepath"))
 		fullPath := filepath.Join(root, rel)
 
-		// Defense in depth: ensure the resolved path stays inside the root.
+		// Defense in depth: ensure the lexical path stays inside the root.
 		if fullPath != root && !strings.HasPrefix(fullPath, root+string(os.PathSeparator)) {
 			c.Status(http.StatusNotFound)
 			return
 		}
+		// A lexical check alone does not stop symlinks. Resolve both ends and
+		// require a regular file still contained by the resolved upload root.
+		resolvedRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		resolved, err := filepath.EvalSymlinks(fullPath)
+		if err != nil || (resolved != resolvedRoot && !strings.HasPrefix(resolved, resolvedRoot+string(os.PathSeparator))) {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || !info.Mode().IsRegular() {
+			c.Status(http.StatusNotFound)
+			return
+		}
 
-		c.File(fullPath)
+		c.File(resolved)
 	}
 }

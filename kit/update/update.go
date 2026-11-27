@@ -157,18 +157,11 @@ func ParseVersion(v string) [3]int {
 	return nums
 }
 
-// IsNewer 判断 latest 是否比 current 更新（逐位比较，缺省段补 0）。
+// IsNewer 判断 latest 是否比 current 更新。任一版本为空或非法都返回 false，
+// 保持更新检查“失败时不擅自升级”的兼容行为。
 func IsNewer(latest, current string) bool {
-	if latest == "" || current == "" {
-		return false
-	}
-	l, c := ParseVersion(latest), ParseVersion(current)
-	for i := 0; i < 3; i++ {
-		if l[i] != c[i] {
-			return l[i] > c[i]
-		}
-	}
-	return false
+	cmp, err := version.Compare(latest, current)
+	return err == nil && cmp > 0
 }
 
 // InvalidateCache 清空检查缓存（测试用）。

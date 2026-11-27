@@ -1,6 +1,6 @@
 [
   {
-    "stepTitle": "卸载 {{.DisplayName}}",
+    "stepTitle": {{json (printf "卸载 %s" .DisplayName)}},
     "items": [
       {
         "type": "tips",

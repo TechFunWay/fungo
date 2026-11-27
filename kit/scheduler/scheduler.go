@@ -15,6 +15,7 @@
 package scheduler
 
 import (
+	"sync"
 	"time"
 
 	"github.com/TechFunWay/appforge/kit/logger"
@@ -38,9 +39,12 @@ var registered []Job
 func Register(j Job) { registered = append(registered, j) }
 
 // All returns the registered jobs (useful for tests/introspection).
-func All() []Job { return registered }
+func All() []Job { return append([]Job(nil), registered...) }
 
-type Scheduler struct{ stop chan struct{} }
+type Scheduler struct {
+	stop     chan struct{}
+	stopOnce sync.Once
+}
 
 // Start launches every registered job in its own goroutine.
 func Start() *Scheduler {
@@ -55,7 +59,8 @@ func Start() *Scheduler {
 }
 
 // Stop signals all jobs to exit. Running jobs finish their current iteration.
-func (s *Scheduler) Stop() { close(s.stop) }
+// Repeated Stop calls are safe, including deferred cleanup plus an explicit call.
+func (s *Scheduler) Stop() { s.stopOnce.Do(func() { close(s.stop) }) }
 
 func (s *Scheduler) run(j Job) {
 	safeRun := func() {

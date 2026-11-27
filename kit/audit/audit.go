@@ -10,7 +10,6 @@
 package audit
 
 import (
-	"encoding/csv"
 	"net/http"
 	"strconv"
 	"strings"
@@ -184,22 +183,32 @@ func handleExport(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 
-		c.Header("Content-Type", "text/csv; charset=utf-8")
-		c.Header("Content-Disposition", `attachment; filename="audit-log.csv"`)
-		c.Writer.WriteString("\xEF\xBB\xBF") // UTF-8 BOM for Excel
-
-		w := csv.NewWriter(c.Writer)
-		defer w.Flush()
-		w.Write([]string{"id", "user_id", "username", "action", "target_type", "target_id", "detail", "ip", "created_at"})
+		rows := make([][]utils.CSVCell, 0, len(logs)+1)
+		rows = append(rows, []utils.CSVCell{
+			{Value: "id"},
+			{Value: "user_id"},
+			{Value: "username"},
+			{Value: "action"},
+			{Value: "target_type"},
+			{Value: "target_id"},
+			{Value: "detail"},
+			{Value: "ip"},
+			{Value: "created_at"},
+		})
 		for _, v := range toViews(logs) {
-			w.Write([]string{
-				strconv.FormatUint(uint64(v.ID), 10),
-				strconv.FormatUint(uint64(v.UserID), 10),
-				v.Username, v.Action, v.TargetType,
-				strconv.FormatUint(uint64(v.TargetID), 10),
-				v.Detail, v.IP, v.CreatedAt,
+			rows = append(rows, []utils.CSVCell{
+				{Value: strconv.FormatUint(uint64(v.ID), 10), Numeric: true},
+				{Value: strconv.FormatUint(uint64(v.UserID), 10), Numeric: true},
+				{Value: v.Username},
+				{Value: v.Action},
+				{Value: v.TargetType},
+				{Value: strconv.FormatUint(uint64(v.TargetID), 10), Numeric: true},
+				{Value: v.Detail},
+				{Value: v.IP},
+				{Value: v.CreatedAt},
 			})
 		}
+		utils.WriteCSVCells(c, "audit-log.csv", rows)
 	}
 }
 

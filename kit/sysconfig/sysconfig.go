@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/TechFunWay/appforge/kit/database"
 )
@@ -31,15 +32,12 @@ func InitDefaultConfigs(db *gorm.DB) error {
 				return err
 			}
 		}
-		var existing database.SystemConfig
-		result := db.Where("user_id = ? AND key = ?", 0, def.Key).First(&existing)
-		if result.Error == gorm.ErrRecordNotFound {
-			row := database.SystemConfig{UserID: 0, Key: def.Key, Value: value, Public: def.Public}
-			if err := db.Create(&row).Error; err != nil {
-				return err
-			}
-		} else if result.Error != nil {
-			return result.Error
+		row := database.SystemConfig{UserID: 0, Key: def.Key, Value: value, Public: def.Public}
+		if err := db.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "user_id"}, {Name: "key"}},
+			DoNothing: true,
+		}).Create(&row).Error; err != nil {
+			return err
 		}
 	}
 	return nil
@@ -96,20 +94,11 @@ func GetConfig(db *gorm.DB, key string, userID uint) (string, error) {
 }
 
 func UpdateConfig(db *gorm.DB, key string, value string, userID uint) error {
-	var config database.SystemConfig
-	result := db.Where("user_id = ? AND key = ?", userID, key).First(&config)
-	if result.Error == gorm.ErrRecordNotFound {
-		config = database.SystemConfig{
-			UserID: userID,
-			Key:    key,
-			Value:  value,
-		}
-		return db.Create(&config).Error
-	}
-	if result.Error != nil {
-		return result.Error
-	}
-	return db.Model(&config).Update("value", value).Error
+	config := database.SystemConfig{UserID: userID, Key: key, Value: value}
+	return db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "user_id"}, {Name: "key"}},
+		DoUpdates: clause.AssignmentColumns([]string{"value"}),
+	}).Create(&config).Error
 }
 
 // ConfigMeta is the API view of a registered config definition joined with

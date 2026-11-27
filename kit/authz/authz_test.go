@@ -60,6 +60,23 @@ func TestNewRejectsBadConfigs(t *testing.T) {
 	}
 }
 
+func TestModulesAreImmutableSnapshots(t *testing.T) {
+	opts := Options{Modules: []Module{{Module: "item", Label: "条目", Actions: []Action{{Key: "item:view", Act: "view", Label: "查看"}}}}}
+	m, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Modules[0].Actions[0].Key = "item:changed"
+	if !m.IsKnown("item:view") || m.Modules()[0].Actions[0].Key != "item:view" {
+		t.Fatal("构造后修改输入不应改变矩阵")
+	}
+	first := m.Modules()
+	first[0].Actions[0].Key = "item:changed"
+	if got := m.Modules()[0].Actions[0].Key; got != "item:view" {
+		t.Fatalf("修改返回副本不应改变内部元数据: %q", got)
+	}
+}
+
 func TestRoleDefaultsAndSuper(t *testing.T) {
 	m := demoMatrix(t)
 	if !m.Allowed("editor", nil, false, "item:create") {

@@ -2,10 +2,10 @@
   "data-share": {
     "shares": [
       {
-        "name": "{{.Pkg}}"
+        "name": {{json .Pkg}}
       },
       {
-        "name": "{{.Pkg}}/data"
+        "name": {{json (printf "%s/data" .Pkg)}}
       }
     ]
   }

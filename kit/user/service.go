@@ -258,6 +258,15 @@ func provisionFnOSAccount(db *gorm.DB, identity FnOSIdentity, jwtSecret string) 
 		if err := tx.Model(&database.User{}).Count(&userCount).Error; err != nil {
 			return err
 		}
+		if userCount > 0 {
+			allowRegister, err := sysconfig.GetConfig(tx, "allow_register", 0)
+			if err != nil {
+				return err
+			}
+			if allowRegister != "true" {
+				return ErrRegisterDisabled
+			}
+		}
 		role := "user"
 		if userCount == 0 {
 			role = "admin"

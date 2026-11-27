@@ -67,7 +67,7 @@ type Matrix struct {
 // New 校验配置并构建决策器。
 func New(opts Options) (*Matrix, error) {
 	m := &Matrix{
-		modules:      opts.Modules,
+		modules:      cloneModules(opts.Modules),
 		order:        map[string]int{},
 		labels:       map[string]string{},
 		roleDefaults: map[string]map[string]bool{},
@@ -136,8 +136,18 @@ func New(opts Options) (*Matrix, error) {
 // Keys 返回全部能力键（权威顺序）。
 func (m *Matrix) Keys() []string { return append([]string(nil), m.keys...) }
 
-// Modules 返回权威清单副本（前端渲染用）。
-func (m *Matrix) Modules() []Module { return m.modules }
+// Modules 返回权威清单深副本（前端渲染用）。调用方修改返回值不会
+// 破坏矩阵的元数据或与判定键的内部一致性。
+func (m *Matrix) Modules() []Module { return cloneModules(m.modules) }
+
+func cloneModules(in []Module) []Module {
+	out := make([]Module, len(in))
+	copy(out, in)
+	for i := range out {
+		out[i].Actions = append([]Action(nil), in[i].Actions...)
+	}
+	return out
+}
 
 // Label 返回能力格的中文文案（报错提示用）。
 func (m *Matrix) Label(key string) string {

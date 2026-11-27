@@ -57,6 +57,102 @@ func TestCheckDetectsDrift(t *testing.T) {
 	}
 }
 
+func requirePerm(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Fatalf("%s 权限 = %04o，期望 %04o", path, got, want)
+	}
+}
+
+func TestWriteRepairsPermissionDrift(t *testing.T) {
+	dir := fixture(t)
+	if code, err := run(dir, true); err != nil || code != 0 {
+		t.Fatalf("write: %d %v", code, err)
+	}
+	tt, err := targets(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range tt {
+		requirePerm(t, filepath.Join(dir, name), expectedMode(target))
+	}
+
+	paths := []string{filepath.Join(dir, "fnpack", "cmd", "main"), filepath.Join(dir, "app.json")}
+	before := make(map[string]string, len(paths))
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[path] = string(raw)
+	}
+	// 内容保持完全一致，只制造权限漂移：可执行文件丢失执行位，普通文件误加执行位。
+	if err := os.Chmod(paths[0], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(paths[1], 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := run(dir, true); err != nil || code != 0 {
+		t.Fatalf("权限修复 write: %d %v", code, err)
+	}
+	requirePerm(t, paths[0], 0o755)
+	requirePerm(t, paths[1], 0o644)
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != before[path] {
+			t.Fatalf("权限修复不应改变 %s 内容", path)
+		}
+	}
+	if code, err := run(dir, false); err != nil || code != 0 {
+		t.Fatalf("权限修复后 check 应通过: %d %v", code, err)
+	}
+}
+
+func TestCheckDetectsPermissionDrift(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rel  string
+		mode os.FileMode
+	}{
+		{name: "可执行文件丢失执行位", rel: "fnpack/cmd/main", mode: 0o644},
+		{name: "普通文件误加执行位", rel: "app.json", mode: 0o755},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := fixture(t)
+			if code, err := run(dir, true); err != nil || code != 0 {
+				t.Fatalf("write: %d %v", code, err)
+			}
+			path := filepath.Join(dir, tc.rel)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != string(before) {
+				t.Fatal("测试前置条件失败：权限漂移不应改变内容")
+			}
+			if code, err := run(dir, false); err != nil || code != 1 {
+				t.Fatalf("同内容权限漂移应使 check 返回 1: code=%d err=%v", code, err)
+			}
+			requirePerm(t, path, tc.mode) // check 只报告，不擅自修复
+		})
+	}
+}
+
 func TestCheckMissingFile(t *testing.T) {
 	// 只有清单、没有产物：check 应报缺失并返回 1。
 	if code, err := run(fixture(t), false); err != nil || code != 1 {

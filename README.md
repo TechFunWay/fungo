@@ -72,27 +72,29 @@ curl -s localhost:8080/api/version
 |---|---|
 | `kit/response` | 统一响应体 `{code, message, data}` |
 | `kit/config` | 启动参数与环境变量（`-port`、`-data-dir`、`-fnos-app`、`-gateway-prefix` 等） |
-| `kit/version` | 构建信息与应用身份（`Identity` / `Configure`；一般经 `kit/manifest` 注入） |
-| `kit/manifest` | **应用清单唯一真源**：`appmanifest.json` 的解析、大小写敏感校验、身份注入与打包元数据派生 |
+| `kit/version` | 构建信息、应用身份（`Identity` / `Configure`）与严格 SemVer `Compare` |
+| `kit/manifest` | **应用清单唯一真源**：`appmanifest.json` 的解析、大小写敏感校验、身份注入与打包元数据派生；JSON/shell 分上下文转义 |
 | `cmd/gen-manifest` | 构建期工具：从清单 + CHANGELOG.md 派生 `VERSION` / `app.json` 与**整个 fnpack 目录**（manifest、生命周期脚本、wizard、桌面入口、数据共享声明），`-check` 做一致性门禁 |
 | `kit/logger` | 文件日志、保留策略、可选同时输出终端 |
 | `kit/database` | GORM + SQLite（WAL、外键、单连接）、模型注册、版本化升降级、用户删除守卫与清理钩子 |
 | `kit/auth` | JWT 签发与校验，TTL 跟随 `login_expiry_days` |
-| `kit/user` | 账号、注册登录、角色、飞牛身份绑定、安全问题 |
-| `kit/middleware` | 认证（Bearer / X-API-Key / 网关 Cookie）、限流、CORS |
+| `kit/user` | 账号、注册登录、角色、飞牛身份绑定、安全问题、首屏 `bootstrap` 聚合 |
+| `kit/middleware` | 认证（Bearer / X-API-Key / 网关 Cookie）、限流、CORS、静态缓存头与 gzip 压缩 |
 | `kit/security` | 登录保护与安全问题 |
 | `kit/sysconfig` | 运行期配置注册表（system/user 两级作用域、四种类型、internal 键不外泄） |
 | `kit/authz` | **「模块:动作」逐格权限决策引擎**：能力矩阵、角色默认、显式勾选覆盖、旧键展开、超管不可削减、gin 守卫（源自用药管理 2026-11-14 落地模式） |
 | `kit/audit` | 操作审计与导出 |
-| `kit/backup` | `VACUUM INTO` 快照、自动备份、下载删除与**本地上传恢复** |
+| `kit/backup` | `VACUUM INTO` 快照、可配置自动备份频率、下载删除与**本地上传恢复**；上传和恢复共用 SQLite 头、完整性与 `users` 表校验，替换失败保留原库及 WAL/SHM |
 | `kit/update` | 版本检查（Gitee → GitHub 多渠道）与 fpk **自更新**（原子换装、回滚、re-exec） |
 | `kit/scheduler` | 定时任务（panic 恢复、启停顺序） |
-| `kit/realtime` | 每用户 SSE 推送 |
-| `kit/stats` | 匿名使用统计与赞赏计数（可关） |
+| `kit/realtime` | 每用户 SSE 推送（慢客户端丢弃旧帧，事件/心跳自动续期写超时） |
+| `kit/stats` | 匿名使用统计与赞赏计数（启动/运行时双开关、业务结果校验、有限退避重试） |
 | `kit/upload` | 上传目录与静态服务 |
-| `kit/utils` | 分页、CSV/JSON 导出（Excel 安全的 BOM 与时间戳文件名） |
+| `kit/utils` | 分页、CSV/JSON 导出（Excel 安全 BOM、公式注入防护、可信数值单元格与时间戳文件名） |
 | `kit/qrcode` | 二维码模块，同时是「怎么写一个业务模块」的范本 |
-| `kit/apps` | 模块注册表：`Setup` / `Migrate` / `Shutdown` 生命周期 |
+| `kit/apps` | 模块注册表：`Setup` / `Migrate` / `Shutdown` 生命周期；可选 `RootFallback` 直连根路径扩展 |
+| `web/support-policy.js` | 无框架支持提示频次与按目标版本关闭策略（应用命名空间隔离、旧键迁移、存储失败降级） |
+| `web/sse-client.js` | 无框架 SSE 流解析与可取消有限重连（任意拆包、中文、CRLF、多行 data、401/403 不重试） |
 
 ## 写业务模块
 
@@ -113,6 +115,8 @@ func init() {
 ```
 
 飞牛统一网关注入、HttpOnly 会话 Cookie、账号密码登录绝不自动绑定飞牛身份等家族约束，底座已实现，应用侧无需重复处理。
+
+首屏可直接请求 `GET /api/bootstrap`（可选认证），一次返回公开配置、初始化状态、当前会话和 fnOS 运行字段；旧的分立接口保持兼容。静态资源默认按哈希文件、图标、入口分别缓存，文本响应可按 `Accept-Encoding` gzip；API JSON 压缩需用 `NewRouterWithOptions(RouterOptions{CompressAPIJSON:true})` 显式开启。
 
 ## 从内网 Git 服务取代码（可选）
 

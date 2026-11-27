@@ -3,10 +3,9 @@ package database
 import (
 	"fmt"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
+	"github.com/TechFunWay/appforge/kit/version"
 	"gorm.io/gorm"
 )
 
@@ -32,34 +31,87 @@ type Upgrade struct {
 var Upgrades []Upgrade
 
 // RunUpgrades applies every upgrade whose Version has not yet been recorded,
-// in ascending version order, each inside its own transaction (unless NoTx
-// is set). It refuses to start if an already-applied DB version is higher
-// than the supplied appVersion, which protects against running an older
-// binary against a newer schema.
+// in ascending SemVer order, each inside its own transaction (unless NoTx is
+// set). Equivalent spellings such as 1, v1.0.0 and 1.0.0+build identify the
+// same applied or declared version. Duplicate declarations and invalid input
+// are rejected before any callback or write.
+//
+// It refuses to start if an already-applied DB version is higher than the
+// supplied appVersion. In particular, a stable DB schema is newer than a
+// prerelease binary with the same numeric core.
 //
 // It is safe to call on every startup and is idempotent.
 func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
+	if err := validateVersion("app", appVersion); err != nil {
+		return err
+	}
+
+	upgradeVersions := make([]string, len(upgrades))
+	for i, u := range upgrades {
+		if err := validateVersion("upgrade", u.Version); err != nil {
+			return err
+		}
+		upgradeVersions[i] = u.Version
+	}
+	comparisons, err := compareVersionList(upgradeVersions)
+	if err != nil {
+		return fmt.Errorf("compare upgrade versions: %w", err)
+	}
+	for i, u := range upgrades {
+		for j := 0; j < i; j++ {
+			if comparisons[versionPair{a: u.Version, b: upgrades[j].Version}] == 0 {
+				return fmt.Errorf("duplicate upgrade version %q (already declared as %q)", u.Version, upgrades[j].Version)
+			}
+		}
+	}
+
 	var records []UpgradeRecord
 	if err := db.Find(&records).Error; err != nil {
 		return err
 	}
-	applied := make(map[string]bool, len(records))
 	for _, r := range records {
-		applied[r.Version] = true
-		if compareVersions(r.Version, appVersion) > 0 {
+		if err := validateVersion("recorded", r.Version); err != nil {
+			return err
+		}
+	}
+	for _, r := range records {
+		cmp, err := version.Compare(r.Version, appVersion)
+		if err != nil {
+			return fmt.Errorf("compare recorded version %q with app version %q: %w", r.Version, appVersion, err)
+		}
+		if cmp > 0 {
 			return fmt.Errorf("database schema (%s) is newer than this binary (%s); refusing to start to avoid corruption", r.Version, appVersion)
 		}
 	}
 
 	pending := make([]Upgrade, 0, len(upgrades))
 	for _, u := range upgrades {
-		if !applied[u.Version] && compareVersions(u.Version, appVersion) <= 0 {
+		applied := false
+		for _, r := range records {
+			cmp, err := version.Compare(u.Version, r.Version)
+			if err != nil {
+				return fmt.Errorf("compare upgrade version %q with recorded version %q: %w", u.Version, r.Version, err)
+			}
+			if cmp == 0 {
+				applied = true
+				break
+			}
+		}
+		if applied {
+			continue
+		}
+		cmp, err := version.Compare(u.Version, appVersion)
+		if err != nil {
+			return fmt.Errorf("compare upgrade version %q with app version %q: %w", u.Version, appVersion, err)
+		}
+		if cmp <= 0 {
 			pending = append(pending, u)
 		}
 	}
 
-	sort.Slice(pending, func(i, j int) bool {
-		return compareVersions(pending[i].Version, pending[j].Version) < 0
+	// 所有版本均已验证且比较结果已计算；sort 回调只查表，不会吞掉错误。
+	sort.SliceStable(pending, func(i, j int) bool {
+		return comparisons[versionPair{a: pending[i].Version, b: pending[j].Version}] < 0
 	})
 
 	for _, u := range pending {
@@ -87,48 +139,54 @@ func applyUpgrade(db *gorm.DB, u Upgrade) error {
 }
 
 // ListUpgradeRecords returns every applied upgrade record, newest version
-// first, for the admin upgrade-history endpoint.
+// first, for the admin upgrade-history endpoint. Invalid stored versions are
+// returned as errors instead of being silently converted to zero for sorting.
 func ListUpgradeRecords(db *gorm.DB) ([]UpgradeRecord, error) {
 	var records []UpgradeRecord
 	if err := db.Order("upgraded_at DESC").Find(&records).Error; err != nil {
 		return nil, err
 	}
+	versions := make([]string, len(records))
+	for i, r := range records {
+		if err := validateVersion("recorded", r.Version); err != nil {
+			return nil, err
+		}
+		versions[i] = r.Version
+	}
+	comparisons, err := compareVersionList(versions)
+	if err != nil {
+		return nil, fmt.Errorf("compare recorded versions: %w", err)
+	}
 	sort.SliceStable(records, func(i, j int) bool {
-		return compareVersions(records[i].Version, records[j].Version) > 0
+		return comparisons[versionPair{a: records[i].Version, b: records[j].Version}] > 0
 	})
 	return records, nil
 }
 
-// compareVersions compares dotted version strings numerically segment by
-// segment (e.g. "0.10.0" > "0.9.0"). Non-numeric segments compare as 0, so
-// arbitrary labels sort consistently without bricking startup. A leading
-// "v" or "V" prefix is stripped so project VERSION files like "v1.0.0"
-// compare equal to plain "1.0.0".
-func compareVersions(a, b string) int {
-	a = strings.TrimPrefix(a, "v")
-	a = strings.TrimPrefix(a, "V")
-	b = strings.TrimPrefix(b, "v")
-	b = strings.TrimPrefix(b, "V")
-	as := strings.Split(a, ".")
-	bs := strings.Split(b, ".")
-	n := len(as)
-	if len(bs) > n {
-		n = len(bs)
+func validateVersion(kind, value string) error {
+	if _, err := version.Compare(value, value); err != nil {
+		return fmt.Errorf("invalid %s version %q: %w", kind, value, err)
 	}
-	for i := 0; i < n; i++ {
-		ai, bi := 0, 0
-		if i < len(as) {
-			ai, _ = strconv.Atoi(as[i])
-		}
-		if i < len(bs) {
-			bi, _ = strconv.Atoi(bs[i])
-		}
-		if ai != bi {
-			if ai < bi {
-				return -1
+	return nil
+}
+
+type versionPair struct {
+	a, b string
+}
+
+// compareVersionList 预先计算排序所需的全部结果，使 sort 回调无需处理 error。
+func compareVersionList(versions []string) (map[versionPair]int, error) {
+	comparisons := make(map[versionPair]int)
+	for i, a := range versions {
+		for j := 0; j <= i; j++ {
+			b := versions[j]
+			cmp, err := version.Compare(a, b)
+			if err != nil {
+				return nil, err
 			}
-			return 1
+			comparisons[versionPair{a: a, b: b}] = cmp
+			comparisons[versionPair{a: b, b: a}] = -cmp
 		}
 	}
-	return 0
+	return comparisons, nil
 }

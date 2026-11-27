@@ -1,23 +1,23 @@
 {
     ".url": {
-        "{{.Pkg}}.main": {
-            "title": "{{.DisplayName}}",
+        {{json (printf "%s.main" .Pkg)}}: {
+            "title": {{json .DisplayName}},
             "icon": "images/icon_{0}.png",
             "type": "url",
             "protocol": "",
-            "gatewayPrefix": "{{.Gateway}}",
+            "gatewayPrefix": {{json .Gateway}},
             "gatewaySocket": "app.sock",
-            "url": "{{.Gateway}}",
+            "url": {{json .Gateway}},
             "allUsers": true
         },
-        "{{.Pkg}}.FnOSLogin": {
-            "title": "{{.DisplayName}} 飞牛登录",
+        {{json (printf "%s.FnOSLogin" .Pkg)}}: {
+            "title": {{json (printf "%s 飞牛登录" .DisplayName)}},
             "icon": "images/icon_{0}.png",
             "type": "url",
             "protocol": "",
-            "gatewayPrefix": "{{.Gateway}}",
+            "gatewayPrefix": {{json .Gateway}},
             "gatewaySocket": "app.sock",
-            "url": "{{.Gateway}}/fnos-entry.html",
+            "url": {{json (printf "%s/fnos-entry.html" .Gateway)}},
             "allUsers": true,
             "noDisplay": true
         }

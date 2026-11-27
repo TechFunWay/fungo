@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TechFunWay/appforge/kit/apps"
 	"github.com/TechFunWay/appforge/kit/auth"
 	"github.com/TechFunWay/appforge/kit/config"
 	"github.com/TechFunWay/appforge/kit/database"
@@ -641,6 +643,47 @@ func TestFnOSListensOnPortAndGatewaySocket(t *testing.T) {
 	}
 }
 
+func TestListenRejectsRegularGatewaySocketFile(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "app.sock")
+	want := []byte("user data must survive")
+	if err := os.WriteFile(socket, want, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	listeners, err := listen(config.Config{Port: 0, FnOSApp: true, GatewaySocket: socket, GatewayPrefix: "/app/techfunway-smallgo"})
+	if err == nil {
+		for _, listener := range listeners {
+			_ = listener.Listener.Close()
+		}
+		t.Fatal("普通文件不应被当成陈旧 socket 删除")
+	}
+	got, readErr := os.ReadFile(socket)
+	if readErr != nil || !bytes.Equal(got, want) {
+		t.Fatalf("启动失败后普通文件被改动: content=%q err=%v", got, readErr)
+	}
+}
+
+func TestListenReusesStaleSocket(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "app.sock")
+	stale, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.Close(); err != nil {
+		t.Fatal(err)
+	}
+	listeners, err := listen(config.Config{Port: 0, FnOSApp: true, GatewaySocket: socket, GatewayPrefix: "/app/techfunway-smallgo"})
+	if err != nil {
+		t.Fatalf("陈旧 socket 应可安全重建: %v", err)
+	}
+	for _, listener := range listeners {
+		_ = listener.Listener.Close()
+	}
+	if err := removeGatewaySocket(socket); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFnOSDirectPortRedirectsToGatewayPrefix(t *testing.T) {
 	r, _ := setupFnOSTestRouter(t)
 	handler := newDirectHandler(r, config.Config{FnOSApp: true, GatewayPrefix: "/app/techfunway-smallgo"})
@@ -648,6 +691,68 @@ func TestFnOSDirectPortRedirectsToGatewayPrefix(t *testing.T) {
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 	if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/app/techfunway-smallgo/" {
 		t.Fatalf("direct fnos entry = status %d location %q", w.Code, w.Header().Get("Location"))
+	}
+}
+
+func TestFnOSRootFallback(t *testing.T) {
+	previous := apps.RootFallback
+	t.Cleanup(func() { apps.RootFallback = previous })
+
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Upstream", r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	cfg := config.Config{FnOSApp: true, GatewayPrefix: "/app/techfunway-smallgo"}
+	apps.RootFallback = func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasPrefix(r.URL.Path, "/app/techfunway-smallgo/") {
+			return false
+		}
+		w.Header().Set("X-Fallback", r.URL.Path)
+		w.WriteHeader(http.StatusAccepted)
+		return true
+	}
+	handler := newDirectHandler(upstream, cfg)
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/plugins/demo.js", nil))
+	if w.Code != http.StatusAccepted || w.Header().Get("X-Fallback") != "/plugins/demo.js" {
+		t.Fatalf("根路径回退未处理请求: status=%d headers=%v", w.Code, w.Header())
+	}
+
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w.Code != http.StatusAccepted || w.Header().Get("X-Fallback") != "/" {
+		t.Fatalf("根路径回退未接管 /: status=%d headers=%v", w.Code, w.Header())
+	}
+
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/app/techfunway-smallgo/api/version", nil))
+	if w.Code != http.StatusNoContent || w.Header().Get("X-Upstream") != "/app/techfunway-smallgo/api/version" {
+		t.Fatalf("网关前缀应交给原处理器: status=%d headers=%v", w.Code, w.Header())
+	}
+}
+
+func TestDirectClientCannotBypassRateLimitWithForwardedFor(t *testing.T) {
+	_, db, _ := setupTestRouter(t)
+	secret, err := sysconfig.GetConfig(db, "jwt_secret", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := NewRouter(config.Config{CORSOrigin: "*", RateLimit: 1}, db, secret)
+
+	for i, forwarded := range []string{"198.51.100.1", "198.51.100.2"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/auth/setup-required", nil)
+		req.RemoteAddr = "192.0.2.10:1234"
+		req.Header.Set("X-Forwarded-For", forwarded)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		want := http.StatusOK
+		if i == 1 {
+			want = http.StatusTooManyRequests
+		}
+		if w.Code != want {
+			t.Fatalf("请求 %d: status=%d, want %d; body=%s", i+1, w.Code, want, w.Body.String())
+		}
 	}
 }
 

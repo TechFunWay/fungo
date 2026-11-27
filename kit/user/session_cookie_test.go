@@ -1,6 +1,7 @@
 package user
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,6 +63,70 @@ func TestIssueSessionCookieOnGateway(t *testing.T) {
 	newRouter(false).ServeHTTP(resp2, httptest.NewRequest(http.MethodPost, "/login", nil))
 	if len(resp2.Result().Cookies()) != 0 {
 		t.Fatalf("直连端口不应种 Cookie: %v", resp2.Result().Cookies())
+	}
+}
+
+func TestSessionCookieSecureOnlyOnTrustedHTTPSGateway(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tests := []struct {
+		name           string
+		gateway        bool
+		tls            bool
+		forwardedProto string
+		wantSecure     bool
+	}{
+		{name: "gateway TLS", gateway: true, tls: true, wantSecure: true},
+		{name: "gateway forwarded HTTPS", gateway: true, forwardedProto: "https", wantSecure: true},
+		{name: "gateway HTTP", gateway: true, wantSecure: false},
+		{name: "gateway forwarded HTTP", gateway: true, forwardedProto: "http", wantSecure: false},
+		{name: "direct forged forwarded HTTPS", gateway: false, forwardedProto: "https", wantSecure: false},
+		{name: "direct TLS is not trusted gateway", gateway: false, tls: true, forwardedProto: "https", wantSecure: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, operation := range []string{"issue", "clear"} {
+				t.Run(operation, func(t *testing.T) {
+					r := gin.New()
+					handler := func(c *gin.Context) {
+						if operation == "issue" {
+							setSessionCookie(c, "/app/techfunway-test", "jwt-abc", 3600)
+						} else {
+							clearSessionCookie(c, "/app/techfunway-test")
+						}
+						c.Status(http.StatusOK)
+					}
+					if tt.gateway {
+						r.POST("/session", gatewayMiddleware(), handler)
+					} else {
+						r.POST("/session", handler)
+					}
+
+					req := httptest.NewRequest(http.MethodPost, "/session", nil)
+					if tt.tls {
+						req.TLS = &tls.ConnectionState{}
+					}
+					if tt.forwardedProto != "" {
+						req.Header.Set("X-Forwarded-Proto", tt.forwardedProto)
+					}
+					resp := httptest.NewRecorder()
+					r.ServeHTTP(resp, req)
+
+					var session *http.Cookie
+					for _, cookie := range resp.Result().Cookies() {
+						if cookie.Name == sessionCookieName {
+							session = cookie
+						}
+					}
+					if session == nil {
+						t.Fatal("missing session cookie")
+					}
+					if session.Secure != tt.wantSecure {
+						t.Fatalf("Secure = %v, want %v (cookie: %+v)", session.Secure, tt.wantSecure, session)
+					}
+				})
+			}
+		})
 	}
 }
 

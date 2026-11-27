@@ -2,10 +2,14 @@ package update
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/TechFunWay/appforge/kit/version"
@@ -135,6 +139,93 @@ func TestReleasePageURL(t *testing.T) {
 	}
 	if got := (&Release{Source: "custom"}).PageURL(); got != "" {
 		t.Fatalf("无附件 PageURL() = %q, want 空串", got)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestBuiltInChannelsUseConfiguredReleaseRepo(t *testing.T) {
+	origIdent, origAppName, origClient := version.Ident, version.AppName, checkClient
+	t.Cleanup(func() {
+		version.Ident, version.AppName, checkClient = origIdent, origAppName, origClient
+	})
+	t.Setenv("UPDATE_REPO", "")
+	version.Ident = version.Identity{Name: "techfunway-widgets", UpdateRepo: "acme/widgets"}
+	version.AppName = "techfunway-widgets"
+
+	cases := []struct {
+		source   string
+		wantAPI  string
+		wantPage string
+	}{
+		{
+			source:   "gitee",
+			wantAPI:  "https://gitee.com/api/v5/repos/acme/widgets/releases/latest",
+			wantPage: "https://gitee.com/acme/widgets/releases/tag/v1.2.3",
+		},
+		{
+			source:   "github",
+			wantAPI:  "https://api.github.com/repos/acme/widgets/releases/latest",
+			wantPage: "https://github.com/acme/widgets/releases/tag/v1.2.3",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.source, func(t *testing.T) {
+			var gotAPI string
+			checkClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				gotAPI = req.URL.String()
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"tag_name":"v1.2.3"}`)),
+				}, nil
+			})}
+
+			rel, err := fetchChannelByName(tc.source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotAPI != tc.wantAPI {
+				t.Fatalf("发行版 API = %q, want %q", gotAPI, tc.wantAPI)
+			}
+			if got := rel.PageURL(); got != tc.wantPage {
+				t.Fatalf("发行版页面 = %q, want %q", got, tc.wantPage)
+			}
+		})
+	}
+}
+
+func TestBuiltInChannelsRejectPlaceholderIdentity(t *testing.T) {
+	origIdent, origAppName, origClient := version.Ident, version.AppName, checkClient
+	t.Cleanup(func() {
+		version.Ident, version.AppName, checkClient = origIdent, origAppName, origClient
+	})
+	t.Setenv("UPDATE_REPO", "")
+	version.Ident = version.Identity{Name: "appforge-app", DisplayName: "示例"}
+	version.AppName = "appforge-app"
+	var calls atomic.Int32
+	checkClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return nil, errors.New("不应外呼")
+	})}
+	if _, err := fetchChannelByName("github"); err == nil {
+		t.Fatal("占位身份不应请求内置发行版渠道")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("占位身份外呼次数 = %d, want 0", calls.Load())
+	}
+	if got := (&Release{Source: "github", Tag: "v1.0.0"}).PageURL(); got != "" {
+		t.Fatalf("占位身份发行版页面 = %q, want 空串", got)
+	}
+
+	// 旧应用可只用 ldflags 覆盖 AppName，不必补 Configure 也能保持原仓库推导。
+	version.AppName = "techfunway-legacy"
+	if got := releaseRepo(); got != "TechFunWay/legacy" {
+		t.Fatalf("ldflags 旧身份发版仓库 = %q", got)
 	}
 }
 

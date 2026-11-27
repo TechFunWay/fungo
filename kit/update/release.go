@@ -26,10 +26,10 @@ import (
 type ConfigLookup func(key string) (string, error)
 
 const (
-	giteeAPIBase  = "https://gitee.com/api/v5/repos/TechFunWay"
-	githubAPIBase = "https://api.github.com/repos/TechFunWay"
-	giteeWebBase  = "https://gitee.com/TechFunWay"
-	githubWebBase = "https://github.com/TechFunWay"
+	giteeAPIBase  = "https://gitee.com/api/v5/repos"
+	githubAPIBase = "https://api.github.com/repos"
+	giteeWebBase  = "https://gitee.com"
+	githubWebBase = "https://github.com"
 
 	// fetchCacheTTL 发行版信息的缓存时长。自动检查每天至多外呼几次即可。
 	fetchCacheTTL = time.Hour
@@ -62,12 +62,18 @@ func (r *Release) PageURL() string {
 	if r == nil {
 		return ""
 	}
-	repo := RepoName()
+	repo := releaseRepo()
 	switch r.Source {
 	case "gitee":
-		return giteeWebBase + "/" + repo + "/releases/tag/" + r.Tag
+		if repo != "" {
+			return giteeWebBase + "/" + repo + "/releases/tag/" + r.Tag
+		}
+		return ""
 	case "github":
-		return githubWebBase + "/" + repo + "/releases/tag/" + r.Tag
+		if repo != "" {
+			return githubWebBase + "/" + repo + "/releases/tag/" + r.Tag
+		}
+		return ""
 	}
 	for _, a := range r.Assets {
 		if a.URL != "" {
@@ -87,6 +93,26 @@ func RepoName() string {
 	name = strings.TrimPrefix(name, "techfunway-")
 	name = strings.TrimPrefix(name, "techfunway.")
 	return name
+}
+
+// releaseRepo 返回内置渠道使用的 owner/repo。显式环境变量优先；没有环境变量时
+// 使用应用注入的身份，最后保留按 AppName 推导 TechFunWay/<短名> 的兼容路径。
+func releaseRepo() string {
+	if repo := strings.TrimSpace(os.Getenv("UPDATE_REPO")); repo != "" {
+		if strings.Contains(repo, "/") {
+			return repo
+		}
+		return "TechFunWay/" + repo
+	}
+	if repo := strings.TrimSpace(version.Ident.ReleaseRepo()); repo != "" {
+		return repo
+	}
+	// ldflags 只覆盖 version.AppName 的旧接入仍保留家族仓库推导；库自带
+	// appforge-app 占位身份是例外，不能拿它对外请求一个不存在的仓库。
+	if repo := RepoName(); repo != "" && repo != "appforge-app" {
+		return "TechFunWay/" + repo
+	}
+	return ""
 }
 
 // channelRelease 是 Gitee / GitHub releases/latest 响应中共有的字段，
@@ -175,7 +201,10 @@ func channelOrder(lookup ConfigLookup) (names []string) {
 }
 
 func fetchChannelByName(name string) (*Release, error) {
-	repo := RepoName()
+	repo := releaseRepo()
+	if repo == "" {
+		return nil, fmt.Errorf("应用未配置发版仓库，取消内置渠道外呼")
+	}
 	switch name {
 	case "gitee":
 		return fetchChannel(checkClient, giteeAPIBase+"/"+repo+"/releases/latest", "gitee")

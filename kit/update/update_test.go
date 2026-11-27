@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/TechFunWay/appforge/kit/version"
 )
 
 func TestCheckUsesReleaseChannels(t *testing.T) {
@@ -37,6 +39,31 @@ func TestCheckUsesReleaseChannels(t *testing.T) {
 	InvalidateFetchCache()
 }
 
+func TestParseVersionCompatibility(t *testing.T) {
+	// ParseVersion 是公共 API：保留宽松解析、非数字段归零、仅识别小写 v、
+	// 最多拆分三段以及整数溢出段归零的既有行为；严格校验只用于 Compare。
+	var signature func(string) [3]int = ParseVersion
+	tests := []struct {
+		input string
+		want  [3]int
+	}{
+		{input: " v1.2.3 ", want: [3]int{1, 2, 3}},
+		{input: "V1.2.3", want: [3]int{0, 2, 3}},
+		{input: "v1.2", want: [3]int{1, 2, 0}},
+		{input: "1.2.3.4", want: [3]int{1, 2, 3}},
+		{input: "v1.2.3-rc.1", want: [3]int{1, 2, 3}},
+		{input: "v01.002.0003", want: [3]int{1, 2, 3}},
+		{input: "release-2026", want: [3]int{0, 0, 0}},
+		{input: "dev", want: [3]int{0, 0, 0}},
+		{input: "v999999999999999999999999999999.2.3", want: [3]int{0, 2, 3}},
+	}
+	for _, tt := range tests {
+		if got := signature(tt.input); got != tt.want {
+			t.Errorf("ParseVersion(%q) = %v, want %v", tt.input, got, tt.want)
+		}
+	}
+}
+
 func TestIsNewer(t *testing.T) {
 	cases := []struct {
 		latest, current string
@@ -57,6 +84,69 @@ func TestIsNewer(t *testing.T) {
 	for _, c := range cases {
 		if got := IsNewer(c.latest, c.current); got != c.want {
 			t.Errorf("IsNewer(%q, %q) = %v, want %v", c.latest, c.current, got, c.want)
+		}
+	}
+}
+
+func TestIsNewerPrereleaseMatrix(t *testing.T) {
+	// SemVer 2.0.0 的标准优先级链：同数字核心下预发布低于正式版，
+	// 数字标识按数值比较，数字标识低于非数字标识。
+	ordered := []string{
+		"v1.0.0-alpha",
+		"v1.0.0-alpha.1",
+		"v1.0.0-alpha.beta",
+		"v1.0.0-beta",
+		"v1.0.0-beta.2",
+		"v1.0.0-beta.11",
+		"v1.0.0-rc.1",
+		"v1.0.0",
+	}
+	for i, latest := range ordered {
+		for j, current := range ordered {
+			want := i > j
+			if got := IsNewer(latest, current); got != want {
+				t.Errorf("IsNewer(%q, %q) = %v, want %v", latest, current, got, want)
+			}
+		}
+	}
+
+	cases := []struct {
+		latest, current string
+		want            bool
+	}{
+		{"v1.2.4-rc.1", "v1.2.3", true},
+		{"v1.2.2", "v1.2.3-rc.1", false},
+		{"v1.2.3-rc.1+build.2", "1.2.3-rc.1+build.1", false},
+		{"v1.2.3+build.2", "v1.2.3-rc.1+build.1", true},
+		{"", "v1.0.0", false},
+		{"   ", "v1.0.0", false},
+		{"v9.9.9", "", false},
+		{"v9.9.9", "dev", false},
+		{"not-a-version", "v0.0.1", false},
+		{"v1.2.3-", "v1.2.2", false},
+		{"v1.2.3", "v1.2.3-rc..1", false},
+	}
+	for _, tc := range cases {
+		if got := IsNewer(tc.latest, tc.current); got != tc.want {
+			t.Errorf("IsNewer(%q, %q) = %v, want %v", tc.latest, tc.current, got, tc.want)
+		}
+	}
+}
+
+func TestIsNewerRejectsLeadingZeroCore(t *testing.T) {
+	for _, tc := range []struct {
+		latest, current string
+	}{
+		{"01.0.0", "0.0.1"},
+		{"1.01.0", "1.0.99"},
+		{"1.0.01", "1.0.0"},
+		{"v1.02.0", "v1.1.9"},
+		{"v2.0.0", "01.0.0"},
+		{"v2.0.0", "1.01.0"},
+		{"v2.0.0", "1.0.01"},
+	} {
+		if IsNewer(tc.latest, tc.current) {
+			t.Errorf("IsNewer(%q, %q) = true，前导零非法版本不应触发更新", tc.latest, tc.current)
 		}
 	}
 }
@@ -120,6 +210,9 @@ func TestCheckWithFakeReleaseServer(t *testing.T) {
 	})
 
 	t.Run("route responds", func(t *testing.T) {
+		origVersion := version.Version
+		t.Cleanup(func() { version.Version = origVersion })
+		version.Version = "v0.1.2"
 		InvalidateCache()
 		var calls atomic.Int32
 		fake := newFake(t, "v9.9.9", &calls)

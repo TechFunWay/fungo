@@ -13,7 +13,7 @@
 # VERSION / app.json / fnpack/manifest 三份产物由 cmd/gen-manifest 派生，禁止手改；
 # 发版只改 appmanifest.json 的 version（+ CHANGELOG.md），然后 make gen。
 #
-# 生成后自动跑 go mod tidy + go build 自检，失败就明确报错，不留半成品。
+# 生成后自动跑 go mod tidy + go build 自检，失败就保留现场并明确报出失败阶段。
 set -euo pipefail
 
 MOD=github.com/TechFunWay/appforge
@@ -29,10 +29,17 @@ DISPLAY=$2
 PORT=${3:-8914}
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT=${4:-"$(dirname "$HERE")/$NAME"}
-DESC=${5:-"@DISPLAY@：基于 AppForge 底座的应用（登录、权限、审计、备份、实时、统计由底座提供）"}
+DESC=${5:-"${DISPLAY}：基于 AppForge 底座的应用（登录、权限、审计、备份、实时、统计由底座提供）"}
 
 [[ $NAME =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "仓库名只能是小写字母、数字与连字符且以字母开头: $NAME" >&2; exit 1; }
-[[ $PORT =~ ^[0-9]+$ ]] || { echo "端口必须是数字: $PORT" >&2; exit 1; }
+[[ -n $DISPLAY ]] || { echo "显示名不能为空" >&2; exit 1; }
+if [[ $DISPLAY == *$'\n'* || $DISPLAY == *$'\r'* || $DESC == *$'\n'* || $DESC == *$'\r'* ]]; then
+  echo "显示名与一句话描述都不能包含换行" >&2
+  exit 1
+fi
+[[ $PORT =~ ^[0-9]{1,5}$ ]] || { echo "端口必须是 1-65535 的数字: $PORT" >&2; exit 1; }
+PORT=$((10#$PORT))
+(( PORT >= 1 && PORT <= 65535 )) || { echo "端口必须在 1-65535 之间: $PORT" >&2; exit 1; }
 [[ -e $OUT ]] && { echo "目标目录已存在，不覆盖: $OUT" >&2; exit 1; }
 
 PKG=${NAME//-/}
@@ -44,10 +51,33 @@ echo "==> 生成 ${OUT}（Go 包名 ${PKG}，默认端口 ${PORT}）"
 # 模板一律用带引号的 heredoc 写，这样 Go 结构体标签里的反引号不会被 shell 吃掉；
 # 变量与制表符用占位符替换（BSD sed 不认 \t，所以先用 printf 造一个真制表符）。
 TAB=$(printf "\t")
+
+# sed 替换值里的反斜杠、& 和分隔符 | 都有特殊含义，用户输入必须先转义。
+sed_replacement() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/|/\\|/g' -e 's/&/\\&/g'
+}
+
+# 清单是 JSON，不只sed：引号、反斜杠和控制字符必须按 JSON 字符串规则编码。
+json_string() {
+  local value=$1
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  value=${value//$'\t'/\\t}
+  value=${value//$'\b'/\\b}
+  value=${value//$'\f'/\\f}
+  printf '%s' "$value"
+}
+
+ESC_DISPLAY=$(sed_replacement "$DISPLAY")
+ESC_DESC=$(sed_replacement "$DESC")
+ESC_DISPLAY_JSON=$(sed_replacement "$(json_string "$DISPLAY")")
+ESC_DESC_JSON=$(sed_replacement "$(json_string "$DESC")")
+
 tpl() {
-  sed -e "s|@NAME@|$NAME|g" -e "s|@PKG@|$PKG|g" -e "s|@DISPLAY@|$DISPLAY|g" \
+  sed -e "s|@NAME@|$NAME|g" -e "s|@PKG@|$PKG|g" -e "s|@DISPLAY@|$ESC_DISPLAY|g" \
       -e "s|@PORT@|$PORT|g" -e "s|@MOD@|$MOD|g" -e "s|@LIB@|$LIB_VERSION|g" \
-      -e "s|@DESC@|$DESC|g" -e "s|@TAB@|$TAB|g"
+      -e "s|@DESC@|$ESC_DESC|g" -e "s|@DISPLAY_JSON@|$ESC_DISPLAY_JSON|g" \
+      -e "s|@DESC_JSON@|$ESC_DESC_JSON|g" -e "s|@TAB@|$TAB|g"
 }
 
 tpl > "$OUT/server/go.mod" <<"GOSRC"
@@ -94,9 +124,9 @@ GOSRC
 tpl > "$OUT/server/appmanifest.json" <<"GOSRC"
 {
   "name": "@NAME@",
-  "displayName": "@DISPLAY@",
+  "displayName": "@DISPLAY_JSON@",
   "version": "0.1.0",
-  "desc": "@DESC@",
+  "desc": "@DESC_JSON@",
   "port": @PORT@
 }
 GOSRC
@@ -123,13 +153,13 @@ func init() {
 @TAB@@TAB@Type:        sysconfig.TypeInt,
 @TAB@@TAB@Default:     "20",
 @TAB@@TAB@Group:       "@PKG@",
-@TAB@@TAB@Label:       "@DISPLAY@ 每页条数",
+@TAB@@TAB@Label:       "@DISPLAY_JSON@ 每页条数",
 @TAB@@TAB@Description: "列表分页大小，1 到 100",
 @TAB@})
 
 @TAB@apps.Register(apps.App{
 @TAB@@TAB@Name:        "@PKG@",
-@TAB@@TAB@DisplayName: "@DISPLAY@",
+@TAB@@TAB@DisplayName: "@DISPLAY_JSON@",
 @TAB@@TAB@RoutePrefix: "/@PKG@",
 @TAB@@TAB@NavPosition: 100,
 @TAB@@TAB@// SetupAuth 挂到认证组：未登录请求由底座中间件直接 401。
@@ -324,8 +354,8 @@ tpl > "$OUT/AGENTS.md" <<"GOSRC"
 - VERSION / app.json / fnpack/manifest 是派生产物，**禁止手改**：改完清单跑 `make gen`，
   `make build` 与 CI 都会用 `make check-meta` 做一致性门禁。
 - 发版流程：改 `server/appmanifest.json` 的 version + 写 `CHANGELOG.md` 新小节 → `make gen`。
-- fnpack 的 cmd 脚本与图标目前**不在底座里**，起步从 smallgo 复制再核对：
-  包名各位置见父仓库记忆 `.agents/memory/fnos-packaging.md`，图标见技能 `icon-design`。
+- fnpack 全目录（manifest + 生命周期脚本 + wizard + 桌面入口）都是清单派生产物，禁止手改；
+  只有图标需要人工按技能 `icon-design` 放入 fnpack/ICON*.PNG 与 app/ui/images/。
 - 提交备注：`类型(@DISPLAY@)：备注`，全中文两字类型，见技能 `commit-notes`。
 GOSRC
 
@@ -384,14 +414,16 @@ GOSRC
 echo "==> 自检：整理格式 + go mod tidy + 派生元数据 + go build + 一致性校验"
 cd "$OUT/server"
 gofmt -w .
-gen_manifest() { go run @MOD@/cmd/gen-manifest -dir .. "$@"; }
-if go mod tidy >/dev/null 2>&1 && gen_manifest -write >/dev/null 2>&1 && go build ./... >/dev/null 2>&1 && gen_manifest -check >/dev/null 2>&1; then
-  echo "==> 通过（VERSION / app.json / fnpack/manifest 已从清单派生）"
-else
-  echo "!! 自检失败。请进 $OUT/server 依次手动执行：" >&2
-  echo "   go mod tidy && go run @MOD@/cmd/gen-manifest -dir .. -write && go build ./..." >&2
+gen_manifest() { go run "${MOD}/cmd/gen-manifest" -dir .. "$@"; }
+self_check_failed() {
+  echo "!! 自检阶段失败：$1。生成目录已保留在 ${OUT}，可根据上方错误排查。" >&2
   exit 2
-fi
+}
+go mod tidy || self_check_failed "go mod tidy"
+gen_manifest -write || self_check_failed "派生打包元数据"
+go build ./... || self_check_failed "go build ./..."
+gen_manifest -check || self_check_failed "打包元数据一致性校验"
+echo "==> 通过（VERSION / app.json / fnpack/manifest 已从清单派生）"
 
 cat <<"GOSRC"
 
@@ -408,5 +440,5 @@ cat <<"GOSRC"
   2. 图标：fnpack/ICON*.PNG 与 app/ui/images/icon_*.png（按技能 icon-design 渲染后放入）
   3. 自建 Gitea 建仓并推送（见记忆 sub-repositories.md）
   4. 父仓库 .gitignore 第 1 节补一行；按技能 app-analysis 建档案、更新 INDEX 总表与端口家族
-  5. 门户 techfunway-web 补介绍页；按技能 local-app-instance 建本机 86xx 实例
+  5. 门户 techfunway-web 补介绍页；按技能 local-app-instance 建本机 99xx 实例
 GOSRC

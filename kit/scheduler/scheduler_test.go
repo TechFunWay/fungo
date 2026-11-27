@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+func TestStopIsIdempotent(t *testing.T) {
+	s := &Scheduler{stop: make(chan struct{})}
+	s.Stop()
+	s.Stop()
+}
+
 func TestRunAtStartAndStop(t *testing.T) {
 	registered = nil // isolate from other registrations
 	var runs int32

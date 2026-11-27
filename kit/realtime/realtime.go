@@ -47,6 +47,12 @@ type Broker struct {
 // event stream can use it directly.
 var Default = &Broker{clients: make(map[uint]map[chan Event]struct{})}
 
+// streamWriteTimeout is longer than the heartbeat interval. The server's
+// ordinary WriteTimeout starts when the request begins; refreshing the deadline
+// on every frame keeps SSE streams alive without disabling write timeouts for
+// unrelated HTTP handlers.
+const streamWriteTimeout = 35 * time.Second
+
 func NewBroker() *Broker {
 	return &Broker{clients: make(map[uint]map[chan Event]struct{})}
 }
@@ -115,6 +121,7 @@ func (b *Broker) Handler() gin.HandlerFunc {
 			return
 		}
 
+		refreshWriteDeadline(c.Writer)
 		c.Header("Content-Type", "text/event-stream; charset=utf-8")
 		c.Header("Cache-Control", "no-cache, no-transform")
 		c.Header("Connection", "keep-alive")
@@ -137,11 +144,13 @@ func (b *Broker) Handler() gin.HandlerFunc {
 			case <-c.Request.Context().Done():
 				return
 			case event := <-events:
+				refreshWriteDeadline(c.Writer)
 				if err := writeSSE(c.Writer, event); err != nil {
 					return
 				}
 				flusher.Flush()
 			case <-heartbeat.C:
+				refreshWriteDeadline(c.Writer)
 				if _, err := fmt.Fprint(c.Writer, ": heartbeat\n\n"); err != nil {
 					return
 				}
@@ -155,6 +164,12 @@ func (b *Broker) Handler() gin.HandlerFunc {
 // framework's RequireAuth middleware.
 func Handler() gin.HandlerFunc {
 	return Default.Handler()
+}
+
+func refreshWriteDeadline(w http.ResponseWriter) {
+	// httptest and custom writers may not expose a network deadline. They do not
+	// need one; a real net/http server supports ResponseController deadlines.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(streamWriteTimeout))
 }
 
 func writeSSE(w http.ResponseWriter, event Event) error {

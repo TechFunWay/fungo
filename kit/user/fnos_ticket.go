@@ -20,8 +20,9 @@ import (
 const fnOSTicketTTL = 2 * time.Minute
 
 type fnOSLoginTicket struct {
-	Identity  FnOSIdentity
-	ExpiresAt time.Time
+	Identity   FnOSIdentity
+	ExpiresAt  time.Time
+	InProgress bool
 }
 
 var (
@@ -40,7 +41,7 @@ func storeFnOSTicket(identity FnOSIdentity) (string, error) {
 	now := time.Now()
 	fnOSTicketsMu.Lock()
 	for key, item := range fnOSTickets {
-		if !item.ExpiresAt.After(now) {
+		if !item.InProgress && !item.ExpiresAt.After(now) {
 			delete(fnOSTickets, key)
 		}
 	}
@@ -60,19 +61,73 @@ func lookupFnOSTicket(ticket string) (FnOSIdentity, bool) {
 		return FnOSIdentity{}, false
 	}
 	if !item.ExpiresAt.After(time.Now()) {
-		delete(fnOSTickets, ticket)
+		if !item.InProgress {
+			delete(fnOSTickets, ticket)
+		}
 		return FnOSIdentity{}, false
 	}
 	return item.Identity, true
 }
 
-func consumeFnOSTicket(ticket string) {
+// acquireFnOSTicketLease atomically marks an available, unexpired ticket as
+// in-progress before any authentication business logic starts. Gateway requests
+// have no ticket and do not need a lease. Expiry is checked only here: once a
+// lease is held, its in-flight transaction may finish even if the TTL elapses.
+func acquireFnOSTicketLease(ticket string) bool {
+	if ticket == "" {
+		return true
+	}
+	fnOSTicketsMu.Lock()
+	defer fnOSTicketsMu.Unlock()
+	item, ok := fnOSTickets[ticket]
+	if !ok || item.InProgress {
+		return false
+	}
+	if !item.ExpiresAt.After(time.Now()) {
+		delete(fnOSTickets, ticket)
+		return false
+	}
+	item.InProgress = true
+	fnOSTickets[ticket] = item
+	return true
+}
+
+// releaseFnOSTicketLease makes a ticket available after failed authentication
+// or binding_required. A lease that outlived the ticket TTL is instead removed,
+// so a failed request cannot make an expired ticket reusable.
+func releaseFnOSTicketLease(ticket string) {
 	if ticket == "" {
 		return
 	}
 	fnOSTicketsMu.Lock()
+	defer fnOSTicketsMu.Unlock()
+	item, ok := fnOSTickets[ticket]
+	if !ok || !item.InProgress {
+		return
+	}
+	if !item.ExpiresAt.After(time.Now()) {
+		delete(fnOSTickets, ticket)
+		return
+	}
+	item.InProgress = false
+	fnOSTickets[ticket] = item
+}
+
+// consumeFnOSTicket deletes a held lease after its business transaction has
+// committed. It deliberately does not recheck the clock: validity was established
+// at acquisition, and an in-flight success must not turn into a post-commit error.
+func consumeFnOSTicket(ticket string) bool {
+	if ticket == "" {
+		return true
+	}
+	fnOSTicketsMu.Lock()
+	defer fnOSTicketsMu.Unlock()
+	item, ok := fnOSTickets[ticket]
+	if !ok || !item.InProgress {
+		return false
+	}
 	delete(fnOSTickets, ticket)
-	fnOSTicketsMu.Unlock()
+	return true
 }
 
 // handleFnOSTicket mints a one-time login ticket. It is only reachable from the

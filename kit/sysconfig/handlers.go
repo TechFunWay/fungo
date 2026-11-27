@@ -1,6 +1,8 @@
 package sysconfig
 
 import (
+	"errors"
+
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
@@ -39,8 +41,13 @@ func handleGetSystemConfigMeta(db *gorm.DB) gin.HandlerFunc {
 				continue
 			}
 			value := def.DefaultValue()
-			if v, err := GetConfig(db, def.Key, 0); err == nil {
+			v, err := GetConfig(db, def.Key, 0)
+			switch {
+			case err == nil:
 				value = v
+			case !errors.Is(err, gorm.ErrRecordNotFound):
+				response.ErrorInternal(c, "获取系统配置失败")
+				return
 			}
 			metas = append(metas, buildConfigMeta(def, value))
 		}
@@ -56,8 +63,13 @@ func handleGetUserConfigMeta(db *gorm.DB) gin.HandlerFunc {
 		metas := make([]ConfigMeta, 0)
 		for _, def := range ListConfigs(ScopeUser) {
 			value := def.DefaultValue()
-			if v, err := GetConfig(db, def.Key, userID); err == nil {
+			v, err := GetConfig(db, def.Key, userID)
+			switch {
+			case err == nil:
 				value = v
+			case !errors.Is(err, gorm.ErrRecordNotFound):
+				response.ErrorInternal(c, "获取用户配置失败")
+				return
 			}
 			metas = append(metas, buildConfigMeta(def, value))
 		}
@@ -108,13 +120,14 @@ func handleUpdateConfig(db *gorm.DB) gin.HandlerFunc {
 		userID := c.GetUint("userID")
 		isAdmin := c.GetString("role") == "admin"
 		var req struct {
-			Key   string `json:"key" binding:"required"`
-			Value string `json:"value" binding:"required"`
+			Key   string  `json:"key" binding:"required"`
+			Value *string `json:"value" binding:"required"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			response.ErrorBadRequest(c, "请求无效")
 			return
 		}
+		value := *req.Value
 		def, registered := GetConfigDef(req.Key)
 		switch {
 		case registered && def.Internal:
@@ -125,25 +138,25 @@ func handleUpdateConfig(db *gorm.DB) gin.HandlerFunc {
 				response.ErrorForbidden(c, "系统配置需要管理员权限")
 				return
 			}
-			if err := Validate(def, req.Value); err != nil {
+			if err := Validate(def, value); err != nil {
 				response.ErrorBadRequest(c, err.Error())
 				return
 			}
-			if err := UpdateConfig(db, req.Key, req.Value, 0); err != nil {
+			if err := UpdateConfig(db, req.Key, value, 0); err != nil {
 				response.ErrorInternal(c, "更新配置失败")
 				return
 			}
 		case registered && def.Scope == ScopeUser:
-			if err := Validate(def, req.Value); err != nil {
+			if err := Validate(def, value); err != nil {
 				response.ErrorBadRequest(c, err.Error())
 				return
 			}
-			if err := UpdateConfig(db, req.Key, req.Value, userID); err != nil {
+			if err := UpdateConfig(db, req.Key, value, userID); err != nil {
 				response.ErrorInternal(c, "更新配置失败")
 				return
 			}
 		default:
-			if err := UpdateConfig(db, req.Key, req.Value, userID); err != nil {
+			if err := UpdateConfig(db, req.Key, value, userID); err != nil {
 				response.ErrorInternal(c, "更新配置失败")
 				return
 			}

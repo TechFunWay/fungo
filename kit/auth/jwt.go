@@ -3,6 +3,7 @@ package auth
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 )
 
 const bcryptCost = 10
+
+var errEmptyJWTSecret = errors.New("jwt secret must not be empty")
 
 // Claims is the shape of every JWT issued by smallgo. Using a typed struct
 // (vs jwt.MapClaims) keeps (float64) type-assertions out of callers and lets
@@ -38,6 +41,9 @@ func GenerateToken(userID uint, username, role string, authVersion uint, secret 
 // GenerateTokenWithTTL issues an HS256 JWT with an explicit lifetime. It is
 // used by login flows that honor the login_expiry_days sysconfig.
 func GenerateTokenWithTTL(userID uint, username, role string, authVersion uint, secret string, ttl time.Duration) (string, error) {
+	if secret == "" {
+		return "", errEmptyJWTSecret
+	}
 	if ttl <= 0 {
 		ttl = DefaultTokenTTL
 	}
@@ -60,12 +66,15 @@ func GenerateTokenWithTTL(userID uint, username, role string, authVersion uint, 
 // user identity triple. An expired, malformed, or wrong-secret token returns
 // the underlying jwt.Parse error.
 func ParseToken(tokenString, secret string) (uint, string, string, uint, error) {
+	if secret == "" {
+		return 0, "", "", 0, errEmptyJWTSecret
+	}
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(t *jwt.Token) (interface{}, error) {
 		if t.Method != jwt.SigningMethodHS256 {
 			return nil, jwt.ErrSignatureInvalid
 		}
 		return []byte(secret), nil
-	})
+	}, jwt.WithExpirationRequired())
 	if err != nil {
 		return 0, "", "", 0, err
 	}

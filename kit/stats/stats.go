@@ -5,7 +5,7 @@
 //  2. 可退出：-disable-stats 启动参数或 DISABLE_STATS=1 环境变量完全关闭，
 //     管理员也可在系统配置中通过 stats_enabled 运行时开关关闭；
 //  3. 上报走 HTTPS，地址可用 STATS_ENDPOINT 环境变量覆盖（本地测试指向假服务）；
-//  4. 「已支持」状态以服务端结果为准：统计端点返回非 2xx 一律视为失败。
+//  4. 「已支持」状态以服务端结果为准：统计端点返回非 2xx 或业务码非 0 均视为失败。
 //
 // 设备标识三级回退：系统机器标识 → 数据目录持久化随机 ID（容器环境）→
 // hostname+os+arch 兜底。哈希原料只含应用名与机器标识，永不包含 hostname
@@ -17,6 +17,7 @@ import (
 	"crypto/md5"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -62,7 +63,9 @@ var (
 	mu         sync.Mutex
 	base       Request
 	running    bool
+	optOut     bool
 	stopCh     chan struct{}
+	retrySleep = time.Sleep
 )
 
 // Endpoint 返回统计上报地址。STATS_ENDPOINT 环境变量可覆盖（测试用）。
@@ -89,29 +92,36 @@ func Init(appName, ver, deviceType, dataDir string) {
 }
 
 // Start 启动心跳上报：启动时立即报第一次，之后每 60 分钟一次。
-// 重复调用是安全的（只生效第一次）。
+// 重复调用是安全的（只生效第一次）。旧调用方没有 DB 时仅受启动开关控制。
 func Start(appName, ver, deviceType, dataDir string) {
+	StartWithDB(appName, ver, deviceType, dataDir, nil)
+}
+
+// StartWithDB 与 Start 相同，但立即心跳和每次周期心跳都会检查 stats_enabled。
+// 启动级退出时不创建心跳协程；运行时关闭只暂停上报，重新开启后下个周期恢复。
+func StartWithDB(appName, ver, deviceType, dataDir string, db *gorm.DB) {
 	Init(appName, ver, deviceType, dataDir)
 
 	mu.Lock()
-	if running {
+	if running || optOut {
 		mu.Unlock()
 		return
 	}
 	running = true
-	stopCh = make(chan struct{})
+	stop := make(chan struct{})
+	stopCh = stop
 	mu.Unlock()
 
 	go func() {
-		report()
+		report(db)
 		ticker := time.NewTicker(heartbeatInterval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-stopCh:
+			case <-stop:
 				return
 			case <-ticker.C:
-				report()
+				report(db)
 			}
 		}
 	}()
@@ -127,7 +137,10 @@ func Stop() {
 	}
 }
 
-func report() {
+func report(db *gorm.DB) {
+	if !Enabled(db) {
+		return
+	}
 	mu.Lock()
 	req := base
 	mu.Unlock()
@@ -227,11 +240,78 @@ func enabled(db *gorm.DB) bool {
 	return v != "false"
 }
 
+// OptOut 记录启动级退出开关（-disable-stats / DISABLE_STATS=1）。
+// 退出后心跳与匿名赞赏计数都停止。
+func OptOut(v bool) {
+	mu.Lock()
+	optOut = v
+	mu.Unlock()
+}
+
+// Enabled 汇总启动开关与运行时配置：两者任一关闭都不再向外上报。
+func Enabled(db *gorm.DB) bool {
+	mu.Lock()
+	out := optOut
+	mu.Unlock()
+	return !out && enabled(db)
+}
+
+// clampAmount 负数与非有限值归零，误填的巨额输入封顶，接收端同样有上限兜底。
+func clampAmount(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0
+	}
+	if v > maxDonateAmount {
+		return maxDonateAmount
+	}
+	return v
+}
+
+// SendDonate 尽力上报匿名赞赏计数，返回是否计数成功。
+// 网络错误与 5xx 最多尝试 3 次并带退避；4xx 与业务码非 0 不重试。
+// 未 Init（AppName 为空）或启动级退出时直接放弃，不产生请求。
+func SendDonate(amount float64) bool {
+	mu.Lock()
+	req := base
+	out := optOut
+	mu.Unlock()
+	if out || req.AppName == "" {
+		return false
+	}
+	req.Event = donateEvent
+	req.Amount = clampAmount(amount)
+	body, _ := json.Marshal(req)
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			retrySleep(time.Duration(attempt*attempt) * 400 * time.Millisecond)
+		}
+		resp, err := httpClient.Post(Endpoint(), "application/json", bytes.NewReader(body))
+		if err != nil {
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			if resp.StatusCode >= 500 && resp.StatusCode <= 599 {
+				continue
+			}
+			return false
+		}
+		var result struct {
+			Code int `json:"code"`
+		}
+		// 空响应、非 JSON 或没有 code 字段按成功处理，兼容旧接收端。
+		_ = json.Unmarshal(raw, &result)
+		return result.Code == 0
+	}
+	return false
+}
+
 // RegisterRoutes 挂载需要登录的赞赏支持端点。不要求管理员，但前端入口
-// 只对管理员显示。
+// 只对管理员显示。本端点以统计接收端的计数结果为准。
 func RegisterRoutes(auth *gin.RouterGroup, db *gorm.DB) {
 	auth.POST("/donate/support", func(c *gin.Context) {
-		if !enabled(db) {
+		if !Enabled(db) {
 			response.ErrorForbidden(c, "统计上报已被管理员禁用")
 			return
 		}
@@ -240,27 +320,7 @@ func RegisterRoutes(auth *gin.RouterGroup, db *gorm.DB) {
 			Amount float64 `json:"amount"`
 		}
 		_ = c.ShouldBindJSON(&payload)
-		// 负数与非有限值归零，误填的巨额输入封顶，接收端同样有上限兜底
-		if math.IsNaN(payload.Amount) || payload.Amount < 0 {
-			payload.Amount = 0
-		} else if math.IsInf(payload.Amount, 0) || payload.Amount > maxDonateAmount {
-			payload.Amount = maxDonateAmount
-		}
-
-		mu.Lock()
-		req := base
-		mu.Unlock()
-		req.Event = donateEvent
-		req.Amount = payload.Amount
-		body, _ := json.Marshal(req)
-		resp, err := httpClient.Post(Endpoint(), "application/json", bytes.NewReader(body))
-		if err != nil {
-			response.ErrorInternal(c, "支持计数发送失败，请稍后再试")
-			return
-		}
-		resp.Body.Close()
-		// 统计服务返回非 2xx 视为发送失败（http.Post 不把 4xx/5xx 当作 err）
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if !SendDonate(payload.Amount) {
 			response.ErrorInternal(c, "支持计数发送失败，请稍后再试")
 			return
 		}

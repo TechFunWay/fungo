@@ -6,12 +6,14 @@
 package backup
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -34,6 +36,8 @@ var namePattern = regexp.MustCompile(`^backup_\d{8}_\d{6}(?:-\d+)?\.db$`)
 var (
 	dbRef   *gorm.DB
 	dataRef string
+	// backupNameMu 串行化手动/自动创建与上传转正，共用同秒命名空间。
+	backupNameMu sync.Mutex
 )
 
 // Dir 返回备份目录路径并确保存在。
@@ -48,6 +52,8 @@ func Dir(dataDir string) string {
 // Create 生成一个一致性数据库快照，返回文件名。
 // 时间戳精确到秒，同秒内再次备份时自动追加 -1/-2 序号避免覆盖。
 func Create(db *gorm.DB, dataDir string) (string, error) {
+	backupNameMu.Lock()
+	defer backupNameMu.Unlock()
 	dir := Dir(dataDir)
 	base := "backup_" + time.Now().Format("20060102_150405")
 	target := filepath.Join(dir, base+".db")
@@ -127,19 +133,30 @@ func Prune(dataDir string, keep int) (int, error) {
 //  1. 先 VACUUM INTO 一份"恢复前快照"——恢复动作本身可回退；
 //  2. 关闭数据库连接（SQLite 不允许在打开状态下替换自身文件，MaxOpenConns=1
 //     关闭后不再有活跃句柄）；
-//  3. 用备份文件原子替换主库（同分区 rename），并清理 WAL/SHM 残留；
+//  3. 新库先落同目录临时文件，再把旧 WAL/SHM 与旧主库移入唯一事务目录，
+//     最后提交新主库；失败逆序回滚，成功后才清理事务目录中的旧文件；
 //  4. 进程退出。飞牛对 checkport=true 的应用监控端口，进程退出后自动拉起，
 //     重启后即运行在恢复出的数据上；非守护场景（make dev、裸进程）需手动重启。
 //
-// 步骤 2 之后任何失败都不可再返回错误给调用方处理业务——连接已断，进程注定
-// 要退，直接记日志并退出，避免"半恢复"状态下继续服务。
+// 步骤 2 之后连接已断，失败时仍安排退出，但必须同时返回明确错误；
+// 不得再写成功审计或 ok:true，避免管理员把旧库误当恢复完成。
+var restoreMu sync.Mutex
+var errRestoreFailed = errors.New("恢复执行失败")
+
 func Restore(dataDir, backupName string) (preBackup string, err error) {
+	restoreMu.Lock()
+	defer restoreMu.Unlock()
 	if !namePattern.MatchString(backupName) {
 		return "", fmt.Errorf("无效的备份文件名")
 	}
 	src := filepath.Join(Dir(dataDir), backupName)
 	if _, err := os.Stat(src); err != nil {
 		return "", fmt.Errorf("备份不存在")
+	}
+	// 上传与服务器既有备份共用同一校验：垃圾文件、损坏库或缺 users 表的
+	// SQLite 文件必须在恢复前快照和关闭主库之前被拒绝。
+	if err := verifyBackupFile(src); err != nil {
+		return "", fmt.Errorf("备份校验失败: %w", err)
 	}
 
 	// 1. 恢复前安全备份（复用 Create 的同秒序号逻辑，不覆盖既有文件）。
@@ -167,20 +184,12 @@ func Restore(dataDir, backupName string) (preBackup string, err error) {
 		logger.Error("关闭数据库连接失败（继续恢复）: %v", err)
 	}
 
-	// 3. 同分区临时名 + rename 原子替换；清掉 WAL/SHM，避免旧 WAL 回放污染新库。
-	tmp := target + ".restore-tmp"
-	if err := copyFile(src, tmp); err != nil {
-		logger.Error("复制备份文件失败: %v", err)
+	// 3. 新库先完整落盘，再将旧 WAL/SHM 和旧主库停放进事务目录，最后提交。
+	// 新主库就位时旧 sidecar 已离开活动路径，不会形成新主库 + 旧 WAL/SHM。
+	if err := replaceDatabaseFile(src, target, renameDatabaseFile); err != nil {
+		logger.Error("恢复数据库失败: %v", err)
 		go exitHook()
-		return preBackup, nil
-	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		_ = os.Remove(target + suffix)
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		logger.Error("替换主库文件失败: %v", err)
-		go exitHook()
-		return preBackup, nil
+		return preBackup, fmt.Errorf("%w: %v（进程仍将退出，请检查日志与恢复前快照）", errRestoreFailed, err)
 	}
 	logger.Info("数据库已从 %s 恢复（恢复前快照 %s），进程即将退出等待自动重启", backupName, preBackup)
 
@@ -189,13 +198,94 @@ func Restore(dataDir, backupName string) (preBackup string, err error) {
 	return preBackup, nil
 }
 
-// exitHook 恢复成功后的退出动作，测试里替换以拦截 os.Exit。
+// exitHook 恢复流程结束后的退出动作，测试里替换以拦截 os.Exit。
 var exitHook = fatalExit
+var renameDatabaseFile = os.Rename
 
 func fatalExit() {
 	time.Sleep(300 * time.Millisecond)
 	logger.Info("恢复完成，进程退出（等待飞牛守护自动拉起）")
 	os.Exit(0)
+}
+
+// restoreFileMove 记录一次旧文件停放；回滚时按相反顺序恢复原路径。
+type restoreFileMove struct {
+	active string
+	parked string
+}
+
+// replaceDatabaseFile 在主库同目录建立唯一事务目录，新库完整落盘后，依次把
+// 旧 WAL、旧 SHM、旧主库移出活动路径，最后才 rename 新主库到 target。
+// 提交前任何错误都逆序回滚；回滚失败会报告所有错误并保留事务目录供人工恢复。
+// 提交成功后旧 sidecar 已不在 SQLite 活动文件名上，清理事务目录不会污染新库。
+func replaceDatabaseFile(src, target string, rename func(oldPath, newPath string) error) error {
+	parent := filepath.Dir(target)
+	txnDir, err := os.MkdirTemp(parent, ".restore-*")
+	if err != nil {
+		return fmt.Errorf("创建恢复事务目录失败: %w", err)
+	}
+	oldDir := filepath.Join(txnDir, "old")
+	if err := os.Mkdir(oldDir, 0o755); err != nil {
+		_ = os.RemoveAll(txnDir)
+		return fmt.Errorf("创建旧库停放目录失败: %w", err)
+	}
+	newMain := filepath.Join(txnDir, "new.db")
+
+	var moves []restoreFileMove
+	abort := func(cause error) error {
+		var rollbackErrs []error
+		for i := len(moves) - 1; i >= 0; i-- {
+			move := moves[i]
+			if err := rename(move.parked, move.active); err != nil {
+				rollbackErrs = append(rollbackErrs,
+					fmt.Errorf("恢复 %s 到 %s: %w", move.parked, move.active, err))
+			}
+		}
+		if len(rollbackErrs) > 0 {
+			// 不能删除事务目录：其中可能留有唯一一份旧主库或 sidecar。
+			return fmt.Errorf("%w；回滚失败（事务目录已保留 %s）: %w",
+				cause, txnDir, errors.Join(rollbackErrs...))
+		}
+		if err := os.RemoveAll(txnDir); err != nil {
+			return fmt.Errorf("%w；回滚完成但清理事务目录 %s 失败: %w", cause, txnDir, err)
+		}
+		return cause
+	}
+
+	if err := copyFile(src, newMain); err != nil {
+		return abort(fmt.Errorf("复制备份文件失败: %w", err))
+	}
+
+	park := func(active string, optional bool) error {
+		parked := filepath.Join(oldDir, filepath.Base(active))
+		if err := rename(active, parked); err != nil {
+			if optional && os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		moves = append(moves, restoreFileMove{active: active, parked: parked})
+		return nil
+	}
+
+	for _, suffix := range []string{"-wal", "-shm"} {
+		active := target + suffix
+		if err := park(active, true); err != nil {
+			return abort(fmt.Errorf("移动旧数据库 sidecar %s 失败: %w", suffix, err))
+		}
+	}
+	if err := park(target, false); err != nil {
+		return abort(fmt.Errorf("移动旧主库失败: %w", err))
+	}
+	if err := rename(newMain, target); err != nil {
+		return abort(fmt.Errorf("提交新主库失败: %w", err))
+	}
+
+	if err := os.RemoveAll(txnDir); err != nil {
+		// 新主库和 sidecar 活动路径已经处于一致状态；此处仅遗留非活动旧文件。
+		logger.Error("恢复提交成功，但清理事务目录 %s 失败: %v", txnDir, err)
+	}
+	return nil
 }
 
 func copyFile(src, dst string) error {
@@ -272,10 +362,11 @@ func RegisterRoutes(admin *gin.RouterGroup, db *gorm.DB, dataDir string) {
 			return
 		}
 		response.Success(c, gin.H{
-			"items":        items,
-			"dir":          Dir(dataDir),
-			"auto_enabled": autoEnabled(db),
-			"keep_count":   keepCount(db),
+			"items":          items,
+			"dir":            Dir(dataDir),
+			"auto_enabled":   autoEnabled(db),
+			"interval_hours": backupIntervalHours(db),
+			"keep_count":     keepCount(db),
 		})
 	})
 
@@ -292,6 +383,8 @@ func RegisterRoutes(admin *gin.RouterGroup, db *gorm.DB, dataDir string) {
 		audit.Log(db, c, "backup_create", "backup", 0, name)
 		response.Success(c, gin.H{"name": name})
 	})
+
+	admin.POST("/backups/upload", handleUploadBackup(db, dataDir))
 
 	admin.GET("/backups/:name/download", func(c *gin.Context) {
 		name := c.Param("name")
@@ -311,7 +404,11 @@ func RegisterRoutes(admin *gin.RouterGroup, db *gorm.DB, dataDir string) {
 		name := c.Param("name")
 		pre, err := Restore(dataDir, name)
 		if err != nil {
-			response.ErrorBadRequest(c, err.Error())
+			if errors.Is(err, errRestoreFailed) {
+				response.ErrorInternal(c, err.Error())
+			} else {
+				response.ErrorBadRequest(c, err.Error())
+			}
 			return
 		}
 		audit.Log(db, c, "backup_restore", "backup", 0, name)
@@ -341,9 +438,12 @@ func RegisterRoutes(admin *gin.RouterGroup, db *gorm.DB, dataDir string) {
 func init() {
 	scheduler.Register(scheduler.Job{
 		Name: "auto_backup",
-		// 每天低峰期执行一次；是否真正备份由 backup_auto_enabled 决定
-		Daily: "03:00",
-		Run:   runAutoBackup,
+		// 每 5 分钟检查一次到期状态；Daily 字段保留旧的 03:00 语义供 introspection，
+		// scheduler 在 Interval 非零时以 Interval 为准。启动时立即检查，无备份则补跑。
+		Interval:   backupCheckInterval,
+		Daily:      "03:00",
+		RunAtStart: true,
+		Run:        runAutoBackupInterval,
 	})
 
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
@@ -353,7 +453,17 @@ func init() {
 		Default:     "true",
 		Group:       "backup",
 		Label:       "自动备份",
-		Description: "每天 03:00 自动创建一次数据库快照，存放于数据目录 backups/ 下",
+		Description: "按自动备份频率创建数据库快照，存放于数据目录 backups/ 下",
+	})
+	sysconfig.RegisterConfig(sysconfig.ConfigDef{
+		Key:         backupIntervalKey,
+		Scope:       sysconfig.ScopeSystem,
+		Type:        sysconfig.TypeSelect,
+		Default:     "0",
+		Options:     []string{"0", "1", "3", "6", "12", "24", "72", "168"},
+		Group:       "backup",
+		Label:       "自动备份频率",
+		Description: "多久自动备份一次：0 为每天 03:00（原默认），其余为每 N 小时，到点未备会在 5 分钟内自动补上",
 	})
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key:         "backup_keep_count",

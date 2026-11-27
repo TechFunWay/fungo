@@ -26,6 +26,8 @@
 package apps
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -49,12 +51,20 @@ type App struct {
 
 var registered []App
 
+// RootFallback lets one app handle direct-listener paths outside the fnOS
+// gateway prefix. This is useful for applications that reverse-proxy another
+// absolute-path web UI. Set it during init; return true only after writing the
+// response. Nil preserves the standard gateway redirect and SPA behavior.
+var RootFallback func(w http.ResponseWriter, r *http.Request) bool
+
 func Register(a App) {
 	registered = append(registered, a)
 }
 
+// All returns a snapshot slice; callers cannot reorder or replace registered
+// entries through the returned backing array.
 func All() []App {
-	return registered
+	return append([]App(nil), registered...)
 }
 
 // SetupAll wires every registered app's routes into the given group. Apps

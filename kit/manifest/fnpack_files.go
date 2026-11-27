@@ -3,6 +3,7 @@ package manifest
 import (
 	"bytes"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"path"
@@ -29,6 +30,26 @@ type tmplData struct {
 	Gateway     string
 	Desc        string
 	Intro       string
+}
+
+// jsonString 渲染完整 JSON 字符串值（包含引号），避免插值内容破坏 JSON 结构。
+func jsonString(value string) (string, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+// shellDoubleQuote 转义 shell 双引号内仍会触发展开或结束引号的字符。
+// 其他字节（包括 UTF-8 中文）原样保留，确保普通输入的金样不变。
+func shellDoubleQuote(value string) string {
+	return strings.NewReplacer(
+		"\\", "\\\\",
+		"\"", "\\\"",
+		"$", "\\$",
+		"`", "\\`",
+	).Replace(value)
 }
 
 // IntroText 返回安装向导介绍段：清单显式给了就用，否则用一句话描述加家族通用尾巴。
@@ -62,7 +83,10 @@ func (m *Manifest) RenderFnpackFiles() (map[string]RenderedFile, error) {
 		if err != nil {
 			return err
 		}
-		tpl, err := template.New(path.Base(p)).Option("missingkey=error").Parse(string(raw))
+		tpl, err := template.New(path.Base(p)).Option("missingkey=error").Funcs(template.FuncMap{
+			"json":             jsonString,
+			"shellDoubleQuote": shellDoubleQuote,
+		}).Parse(string(raw))
 		if err != nil {
 			return fmt.Errorf("模板 %s 解析失败: %w", p, err)
 		}

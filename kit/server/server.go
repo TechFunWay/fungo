@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -125,10 +126,12 @@ func Start() {
 
 	r := NewRouter(cfg, db, jwtSecret)
 
-	// 匿名使用统计心跳：-disable-stats / DISABLE_STATS=1 可完全退出，
-	// 运行时也可由管理员通过 stats_enabled 配置关闭。
+	// 匿名使用统计：即使启动级退出也初始化身份，确保赞赏端点不会空名上报。
+	// 启动禁用时不起心跳；运行时每次心跳都检查 stats_enabled。
+	stats.OptOut(cfg.DisableStats)
+	stats.Init(version.AppName, version.Version, cfg.DeviceType, cfg.DataDir)
 	if !cfg.DisableStats {
-		stats.Start(version.AppName, version.Version, cfg.DeviceType, cfg.DataDir)
+		stats.StartWithDB(version.AppName, version.Version, cfg.DeviceType, cfg.DataDir, db)
 		defer stats.Stop()
 	}
 
@@ -164,7 +167,11 @@ func Start() {
 		defer listener.Listener.Close()
 	}
 	if cfg.FnOSApp {
-		defer os.Remove(cfg.GatewaySocket)
+		defer func() {
+			if err := removeGatewaySocket(cfg.GatewaySocket); err != nil {
+				logger.Error("清理网关 socket 失败: %v", err)
+			}
+		}()
 	}
 
 	servers := make([]*http.Server, 0, len(listeners))
@@ -206,12 +213,17 @@ func Start() {
 // newDirectHandler keeps the configured TCP port useful in fnOS mode while
 // preserving the single canonical gateway-prefixed SPA URL. The browser is
 // redirected before loading assets, so Vite's /app/<appname>/ base is intact.
+// A registered apps.RootFallback may take over direct-listener paths first;
+// the callback must leave gateway-prefixed paths to the application's own UI.
 func newDirectHandler(handler http.Handler, cfg config.Config) http.Handler {
 	if !cfg.FnOSApp {
 		return handler
 	}
 	prefix := strings.TrimSuffix(cfg.GatewayPrefix, "/") + "/"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if apps.RootFallback != nil && apps.RootFallback(w, r) {
+			return
+		}
 		if r.URL.Path == "/" {
 			http.Redirect(w, r, prefix, http.StatusTemporaryRedirect)
 			return
@@ -262,7 +274,7 @@ func listen(cfg config.Config) ([]listenerBinding, error) {
 		tcpListener.Close()
 		return nil, fmt.Errorf("create gateway socket directory: %w", err)
 	}
-	if err := os.Remove(cfg.GatewaySocket); err != nil && !os.IsNotExist(err) {
+	if err := removeGatewaySocket(cfg.GatewaySocket); err != nil {
 		tcpListener.Close()
 		return nil, fmt.Errorf("remove stale gateway socket: %w", err)
 	}
@@ -274,15 +286,79 @@ func listen(cfg config.Config) ([]listenerBinding, error) {
 	return append(listeners, listenerBinding{Listener: listener, IsFnOSGateway: true}), nil
 }
 
+func removeGatewaySocket(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Never let a configuration typo or path replacement delete an ordinary
+	// user file. Symlinks are rejected too; only an actual Unix socket is stale.
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("%s is not a Unix socket", path)
+	}
+	return os.Remove(path)
+}
+
+// RouterOptions contains opt-in HTTP response policies for NewRouterWithOptions.
+// The zero value preserves NewRouter's behavior: web assets are compressed, but
+// API JSON responses keep their existing identity encoding.
+type RouterOptions struct {
+	CompressAPIJSON bool
+}
+
 // NewRouter builds the full API router (all middleware, routes and registered
 // apps) without starting an HTTP listener. Start uses it in production; tests
 // use it to exercise the API against an in-memory database.
 func NewRouter(cfg config.Config, db *gorm.DB, jwtSecret string) *gin.Engine {
+	return NewRouterWithOptions(cfg, db, jwtSecret, RouterOptions{})
+}
+
+// NewRouterWithOptions is NewRouter with explicit optional response policies.
+func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts RouterOptions) *gin.Engine {
 	r := gin.New()
+	// Gin trusts proxy headers from every remote address by default. Only a
+	// loopback reverse proxy may supply the public client IP; direct clients
+	// cannot rotate X-Forwarded-For to evade rate limits or falsify audit logs.
+	if err := r.SetTrustedProxies([]string{"127.0.0.1", "::1"}); err != nil {
+		panic(fmt.Errorf("configure trusted proxies: %w", err))
+	}
 	r.Use(middleware.Logger())
 	r.Use(gin.Recovery())
 	r.Use(middleware.CORS(cfg.CORSOrigin))
 	r.Use(middleware.LimitJSONBody(1 << 20))
+
+	apiPrefix := "/api"
+	if cfg.FnOSApp {
+		apiPrefix = strings.TrimSuffix(cfg.GatewayPrefix, "/") + "/api"
+	}
+	isAPIRequest := func(c *gin.Context) bool {
+		requestPath := c.Request.URL.Path
+		return requestPath == apiPrefix || strings.HasPrefix(requestPath, apiPrefix+"/")
+	}
+	if cfg.WebDir != "" {
+		gatewayPrefix := ""
+		if cfg.FnOSApp {
+			gatewayPrefix = cfg.GatewayPrefix
+		}
+		// These are engine-level middleware so the SPA NoRoute fallback receives
+		// the same cache and compression policy as registered static routes.
+		r.Use(middleware.StaticCacheHeaders(middleware.StaticCacheOptions{
+			GatewayPrefix: gatewayPrefix,
+			Skip:          isAPIRequest,
+		}))
+		r.Use(middleware.Compress(middleware.CompressOptions{Skip: isAPIRequest}))
+	}
+	if opts.CompressAPIJSON {
+		// API compression is deliberately opt-in and JSON-only. The complementary
+		// Skip keeps this wrapper away from web assets when both policies are on.
+		r.Use(middleware.Compress(middleware.CompressOptions{
+			ContentTypes: []string{"application/json", "application/*+json"},
+			Skip:         func(c *gin.Context) bool { return !isAPIRequest(c) },
+		}))
+	}
 
 	appGroup := r.Group("")
 	if cfg.FnOSApp {
@@ -343,6 +419,8 @@ func NewRouter(cfg config.Config, db *gorm.DB, jwtSecret string) *gin.Engine {
 	appGroup.GET("/uploads/*filepath", upload.ServeUpload(cfg.UploadDir))
 
 	user.RegisterRoutes(publicGroup, optionalAuthGroup, authGroup, adminGroup, db, cfg.FnOSApp, cfg.GatewayPrefix)
+	// 首屏引导：公开配置、初始化状态与可选会话一次返回。旧的分立接口继续保留。
+	optionalAuthGroup.GET("/bootstrap", user.HandleBootstrap(db, cfg.FnOSApp, strconv.Itoa(cfg.Port)))
 
 	// Server-Sent Events stream for the default realtime broker. Apps push
 	// live updates via realtime.Publish; browsers subscribe at /api/realtime.
@@ -408,6 +486,12 @@ func NewRouter(cfg config.Config, db *gorm.DB, jwtSecret string) *gin.Engine {
 		})
 		r.NoRoute(func(c *gin.Context) {
 			if !cfg.FnOSApp || c.Request.URL.Path == strings.TrimSuffix(cfg.GatewayPrefix, "/") || strings.HasPrefix(c.Request.URL.Path, strings.TrimSuffix(cfg.GatewayPrefix, "/")+"/") {
+				// 带扩展名的路径只可能对应静态资源：缺失必须 404，不能把 SPA 壳
+				// 回给 JS/CSS 请求，让浏览器把 HTML 当脚本执行（存量应用升级白屏教训）。
+				if path.Ext(c.Request.URL.Path) != "" {
+					c.Status(http.StatusNotFound)
+					return
+				}
 				// The SPA shell must never be cached: a stale bundle keeps talking
 				// to the gateway after an upgrade and breaks fnOS login again.
 				c.Header("Cache-Control", "no-store")

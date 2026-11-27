@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -267,6 +268,53 @@ func TestRestore(t *testing.T) {
 	items2, _ := List(dir)
 	if len(items2) != 2 {
 		t.Fatalf("backups after restore = %d, want 2 (含恢复前快照)", len(items2))
+	}
+}
+
+func TestRestoreRenameFailureReturnsErrorInsteadOfSuccess(t *testing.T) {
+	r, db, dir := setup(t)
+	name, err := Create(db, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousPath := config.C.DBPath
+	config.C.DBPath = filepath.Join(dir, "test.db")
+	t.Cleanup(func() { config.C.DBPath = previousPath })
+	previousRename := renameDatabaseFile
+	renameDatabaseFile = func(_, _ string) error { return fmt.Errorf("injected rename failure") }
+	t.Cleanup(func() { renameDatabaseFile = previousRename })
+	previousExit := exitHook
+	exited := make(chan struct{})
+	exitHook = func() { close(exited) }
+	t.Cleanup(func() { exitHook = previousExit })
+
+	resp := httptest.NewRecorder()
+	r.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/backups/"+name+"/restore", nil))
+	if resp.Code != http.StatusInternalServerError || !strings.Contains(resp.Body.String(), "恢复执行失败") || strings.Contains(resp.Body.String(), `"ok":true`) {
+		t.Fatalf("替换失败不得返回成功: status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("替换失败后仍应按恢复流程安排退出")
+	}
+}
+
+func TestRestoreRejectsInvalidFileBeforeSnapshotOrClose(t *testing.T) {
+	_, db, dir := setup(t)
+	name := "backup_20260101_000000.db"
+	if err := os.WriteFile(filepath.Join(dir, dirName, name), []byte("not a database"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Restore(dir, name); err == nil || !strings.Contains(err.Error(), "备份校验失败") {
+		t.Fatalf("纯文本备份应在校验阶段被拒绝: %v", err)
+	}
+	items, err := List(dir)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("无效恢复不应额外创建恢复快照: items=%v err=%v", items, err)
+	}
+	if err := db.Exec("SELECT 1").Error; err != nil {
+		t.Fatalf("无效恢复不应关闭主库: %v", err)
 	}
 }
 

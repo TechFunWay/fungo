@@ -16,7 +16,11 @@ import (
 
 func LimitJSONBody(maxBytes int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if strings.HasPrefix(c.GetHeader("Content-Type"), "application/json") {
+		// JSON endpoints must not become unlimited merely because a caller omits
+		// Content-Type or labels the same body as text/plain. Multipart uploads
+		// have their own, much larger endpoint-specific limit.
+		contentType := strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Type")))
+		if !strings.HasPrefix(contentType, "multipart/form-data") {
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
 		}
 		c.Next()

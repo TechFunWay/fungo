@@ -85,6 +85,42 @@ func TestParseTokenRejectsWrongSecret(t *testing.T) {
 	}
 }
 
+func TestParseTokenRequiresExpiration(t *testing.T) {
+	legacyWithoutExpiry := jwt.MapClaims{
+		"userID":   uint(7),
+		"username": "legacy",
+		"role":     "user",
+		"iat":      time.Now().Unix(),
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, legacyWithoutExpiry)
+	signed, err := tok.SignedString([]byte(testSecret))
+	if err != nil {
+		t.Fatalf("sign token without exp: %v", err)
+	}
+	if _, _, _, _, err := ParseToken(signed, testSecret); err == nil {
+		t.Fatal("ParseToken accepted a signed token without exp")
+	}
+}
+
+func TestGenerateTokenRejectsEmptySecret(t *testing.T) {
+	if _, err := GenerateToken(1, "u", "user", 1, ""); err == nil {
+		t.Fatal("GenerateToken accepted an empty secret")
+	}
+	if _, err := GenerateTokenWithTTL(1, "u", "user", 1, "", time.Hour); err == nil {
+		t.Fatal("GenerateTokenWithTTL accepted an empty secret")
+	}
+}
+
+func TestParseTokenRejectsEmptySecret(t *testing.T) {
+	tok, err := GenerateToken(1, "u", "user", 1, testSecret)
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	if _, _, _, _, err := ParseToken(tok, ""); err == nil {
+		t.Fatal("ParseToken accepted an empty secret")
+	}
+}
+
 func TestParseTokenRejectsExpired(t *testing.T) {
 	claims := Claims{
 		UserID:   1,

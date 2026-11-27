@@ -155,7 +155,7 @@ func downloadFile(url, dest string, cb func(done, total int64)) error {
 }
 
 // verifySHA256 用发行版附件里的 SHA256SUMS（若存在）校验 fpk；
-// 渠道没有提供校验文件时跳过（fpk 内嵌 manifest 的包名/版本校验仍然生效）。
+// 渠道没有提供校验文件时跳过；一旦提供，就必须包含目标资产的合法 SHA-256 条目。
 func verifySHA256(rel *Release, assetName, fpkPath string) error {
 	var sums *Asset
 	for i := range rel.Assets {
@@ -179,13 +179,25 @@ func verifySHA256(rel *Release, assetName, fpkPath string) error {
 	var want string
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
-		if len(fields) == 2 && fields[1] == assetName {
+		if len(fields) < 2 {
+			continue
+		}
+		// sha256sum 的二进制模式写成 "<hash> *filename"；只去掉模式标记，
+		// 文件名仍须与发行版资产名完全一致，不能用前缀或 basename 猜测。
+		name := strings.TrimPrefix(strings.Join(fields[1:], " "), "*")
+		if name == assetName {
 			want = strings.ToLower(fields[0])
 			break
 		}
 	}
 	if want == "" {
-		return nil
+		return fmt.Errorf("SHA256SUMS 缺少 %s 的校验条目", assetName)
+	}
+	if len(want) != sha256.Size*2 {
+		return fmt.Errorf("SHA256SUMS 中 %s 的哈希不是 64 位十六进制字符串", assetName)
+	}
+	if _, err := hex.DecodeString(want); err != nil {
+		return fmt.Errorf("SHA256SUMS 中 %s 的哈希不是 64 位十六进制字符串: %w", assetName, err)
 	}
 	f, err := os.Open(fpkPath)
 	if err != nil {
@@ -399,11 +411,13 @@ func normalizeVersion(v string) string {
 // 同一时刻只允许一个更新任务；返回值表示任务是否被受理，
 // 之后的进展通过 GetProgress 轮询。
 func Apply(lookup ConfigLookup, dataDir string, auto bool) error {
+	// applyMu 只保护“检查当前进度并标记新任务”的临界区。查询、下载和
+	// 换装期间不持锁；后来的调用看到非空闲进度会立即 ErrInProgress，
+	// 不会排在互斥锁上等待首任务结束后再执行一次。
 	applyMu.Lock()
-	defer applyMu.Unlock()
-
 	cur := getProgress()
 	if cur.State != "idle" && cur.State != "done" && cur.State != "failed" {
+		applyMu.Unlock()
 		return ErrInProgress
 	}
 
@@ -412,6 +426,7 @@ func Apply(lookup ConfigLookup, dataDir string, auto bool) error {
 		*p = Progress{State: "checking", Stage: "正在查询发行版渠道", Auto: auto,
 			FromVersion: fromVersion, StartedAt: time.Now()}
 	})
+	applyMu.Unlock()
 
 	rel, err := FetchLatest(lookup, true)
 	if err != nil {
@@ -494,10 +509,11 @@ func stageAndSwap(fpkPath, dataDir string, record *UpdateRecord) error {
 		os.RemoveAll(stageDir)
 		return err
 	}
-	// 包名与版本校验：防止把别的应用的 fpk 装到自己头上。
-	if manifest.Appname != "" && manifest.Appname != version.AppName {
+	// 包名与版本校验：防止把别的应用的 fpk 装到自己头上。空包名不能
+	// 作为通配符，本应用身份不明时同样不能换装。
+	if manifest.Appname == "" || version.AppName == "" || manifest.Appname != version.AppName {
 		os.RemoveAll(stageDir)
-		return fmt.Errorf("安装包应用不匹配：包内 %s，本应用 %s", manifest.Appname, version.AppName)
+		return fmt.Errorf("安装包应用不匹配：包内 %q，本应用 %q（两者必须非空且完全一致）", manifest.Appname, version.AppName)
 	}
 	if normalizeVersion(manifest.Version) != normalizeVersion(record.ToVersion) {
 		os.RemoveAll(stageDir)

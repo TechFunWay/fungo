@@ -9,6 +9,18 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestAllReturnsSnapshot(t *testing.T) {
+	previous := registered
+	t.Cleanup(func() { registered = previous })
+	registered = []App{{Name: "original"}}
+
+	snapshot := All()
+	snapshot[0].Name = "changed"
+	if got := All()[0].Name; got != "original" {
+		t.Fatalf("修改 All 返回切片不应改变注册表: %q", got)
+	}
+}
+
 func TestSetupProtectedAllUsesTheCorrectRouteGroups(t *testing.T) {
 	previous := registered
 	registered = nil

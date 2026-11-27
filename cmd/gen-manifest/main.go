@@ -96,6 +96,14 @@ func targets(dir string) (map[string]manifest.RenderedFile, error) {
 	return out, nil
 }
 
+// expectedMode 是派生文件落盘后的唯一权限期望：生命周期脚本可执行，其余使用普通文件权限。
+func expectedMode(f manifest.RenderedFile) os.FileMode {
+	if f.Exec {
+		return 0o755
+	}
+	return 0o644
+}
+
 // run 执行 write 或 check，返回退出码（0 通过 / 1 有差异）与错误。
 func run(dir string, write bool) (int, error) {
 	tt, err := targets(dir)
@@ -109,25 +117,41 @@ func run(dir string, write bool) (int, error) {
 	sort.Strings(names) // 稳定顺序：write/check 输出可比对
 	bad := 0
 	for _, name := range names {
-		want := tt[name].Data
+		target := tt[name]
+		want := target.Data
+		wantMode := expectedMode(target)
 		path := filepath.Join(dir, name)
 		cur, err := os.ReadFile(path)
 		exists := err == nil
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return 0, fmt.Errorf("读取 %s 失败: %w", name, err)
 		}
+		var currentMode os.FileMode
+		if exists {
+			info, err := os.Stat(path)
+			if err != nil {
+				return 0, fmt.Errorf("读取 %s 权限失败: %w", name, err)
+			}
+			currentMode = info.Mode().Perm()
+		}
+		contentSame := exists && string(cur) == string(want)
+		modeSame := exists && currentMode == wantMode
 		if write {
-			if exists && string(cur) == string(want) {
+			if contentSame && modeSame {
 				fmt.Printf("一致  %s\n", name)
+				continue
+			}
+			if contentSame {
+				if err := os.Chmod(path, wantMode); err != nil {
+					return 0, err
+				}
+				fmt.Printf("权限  %s：%04o → %04o\n", name, currentMode, wantMode)
 				continue
 			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return 0, err
 			}
-			mode := os.FileMode(0o644)
-			if tt[name].Exec {
-				mode = 0o755
-			}
+			mode := wantMode
 			if err := os.WriteFile(path, want, mode); err != nil {
 				return 0, err
 			}
@@ -142,11 +166,19 @@ func run(dir string, write bool) (int, error) {
 			bad++
 			continue
 		}
-		if string(cur) != string(want) {
+		drifted := false
+		if !contentSame {
 			fmt.Printf("漂移  %s：与 appmanifest.json/CHANGELOG.md 派生结果不一致\n", name)
 			for _, d := range diffLines(string(cur), string(want)) {
 				fmt.Printf("        %s\n", d)
 			}
+			drifted = true
+		}
+		if !modeSame {
+			fmt.Printf("权限漂移  %s：当前 %04o，应为 %04o\n", name, currentMode, wantMode)
+			drifted = true
+		}
+		if drifted {
 			bad++
 			continue
 		}

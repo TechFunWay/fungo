@@ -1,7 +1,9 @@
 package realtime
 
 import (
+	"bufio"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -66,6 +68,46 @@ func TestSlowSubscriberDropsInsteadOfBlocking(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Publish blocked on a slow subscriber")
+	}
+}
+
+func TestHandlerOutlivesInitialServerWriteTimeout(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	broker := NewBroker()
+	router := gin.New()
+	router.GET("/realtime", func(c *gin.Context) {
+		c.Set("userID", uint(3))
+		broker.Handler()(c)
+	})
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: router, WriteTimeout: 50 * time.Millisecond}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://" + listener.Addr().String() + "/realtime")
+	if err != nil {
+		t.Fatalf("GET /realtime: %v", err)
+	}
+	defer resp.Body.Close()
+	reader := bufio.NewReader(resp.Body)
+
+	// 等待时间刻意超过 Server.WriteTimeout；SSE 必须在每次写之前续期，
+	// 而不是继承请求开始时的固定截止时间，在 50ms 后被强制断开。
+	time.Sleep(120 * time.Millisecond)
+	broker.Publish(3, Event{Type: "after-timeout"})
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("连接在原始 WriteTimeout 后未保住: %v", err)
+		}
+		if strings.Contains(line, `"type":"after-timeout"`) {
+			break
+		}
 	}
 }
 
