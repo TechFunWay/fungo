@@ -10,6 +10,9 @@ type User struct {
 	Status      int    `gorm:"default:1"`
 	APIKey      string
 	AuthVersion uint `gorm:"not null;default:1"`
+	// MustChangePassword 是管理端建号的首登强制改密标记（问答 Q2）：
+	// 登录结果带出，改密成功后清除；是否硬拦截其他接口由应用决定。
+	MustChangePassword bool `gorm:"default:false"`
 	// FnOSUserID is the NAS-local UID from the fnOS unified gateway. It is a
 	// binding identifier, never an API token or credential.
 	FnOSUserID   *uint `gorm:"uniqueIndex"`
@@ -28,11 +31,18 @@ type SystemConfig struct {
 	UpdatedAt time.Time
 }
 
+// UpgradeRecord 记录一次性数据迁移的应用情况。(Module, Version) 是唯一键
+// （唯一索引由框架的 0.0.6 回填迁移建立，不写在 tag 里——AutoMigrate 先于
+// RunUpgrades，tag 会让带存量记录的老库启动即失败）。Status 标记执行状态：
+// 空串/done=已应用，running=执行中占位，failed=NoTx 迁移失败（启动拒绝）。
 type UpgradeRecord struct {
-	ID         uint   `gorm:"primarykey"`
-	Version    string `gorm:"not null;index"`
-	Name       string
-	UpgradedAt time.Time
+	ID         uint      `gorm:"primarykey" json:"id"`
+	Module     string    `gorm:"not null;default:''" json:"module"`
+	Version    string    `gorm:"not null;index" json:"version"`
+	Name       string    `json:"name"`
+	Status     string    `gorm:"not null;default:''" json:"status"`
+	LastError  string    `json:"last_error,omitempty"`
+	UpgradedAt time.Time `json:"upgraded_at"`
 }
 
 // AuditLog records a security- or admin-relevant action for later review.

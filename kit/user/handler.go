@@ -534,6 +534,34 @@ func handleLogout(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 	}
 }
 
+// handleCreateUserByAdmin 是管理端建号（问答 Q2）：一次性明文初始密码只出现在
+// 本次响应里，审计只记动作不记密钥。
+func handleCreateUserByAdmin(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req struct {
+			Username string `json:"username"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || req.Username == "" {
+			response.ErrorBadRequest(c, "请提供 username")
+			return
+		}
+		user, initial, err := CreateUserByAdmin(db, req.Username)
+		if err != nil {
+			if errors.Is(err, ErrUserExists) {
+				response.Error(c, http.StatusConflict, response.CodeUserExists, err.Error())
+				return
+			}
+			response.ErrorBadRequest(c, err.Error())
+			return
+		}
+		response.Success(c, map[string]interface{}{
+			"id":               user.ID,
+			"username":         user.Username,
+			"initial_password": initial,
+		})
+	}
+}
+
 // RegisterRoutes wires user and authentication routes.
 func RegisterRoutes(publicGroup *gin.RouterGroup, optionalAuthGroup *gin.RouterGroup, authGroup *gin.RouterGroup, adminGroup *gin.RouterGroup, db *gorm.DB, fnOSApp bool, gatewayPrefix string) {
 	publicGroup.GET("/auth/setup-required", handleSetupRequired(db))
@@ -560,6 +588,7 @@ func RegisterRoutes(publicGroup *gin.RouterGroup, optionalAuthGroup *gin.RouterG
 	authGroup.POST("/auth/logout", handleLogout(db, gatewayPrefix))
 
 	adminGroup.GET("/users", handleGetAllUsers(db))
+	adminGroup.POST("/users", handleCreateUserByAdmin(db))
 	adminGroup.PUT("/users/:id", handleUpdateUser(db))
 	adminGroup.DELETE("/users/:id", handleDeleteUser(db))
 	adminGroup.PUT("/users/:id/status", handleToggleStatus(db))

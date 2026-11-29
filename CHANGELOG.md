@@ -1,9 +1,38 @@
 # AppForge 更新日志
 
-## 未发布
+## v0.0.6
 
 ### 新增
 
+- `kit/space`：**空间域内核件**——用户↔空间↔成员↔角色四层（spaces / space_members
+  复合唯一键、left_at 软删除与重加复活、最后一名管理员守卫 422/1005）；`SpaceScope`
+  中间件实现「非成员 404 不暴露存在性 → 成员写 authz 上下文」的两层守卫第一层
+  （全局 admin 自动提升为空间 admin，开源多租户部署前需复评）；空间管理路由
+  `POST/GET /api/spaces` 与成员管理 `/api/spaces/:spaceId/members`。
+- `kit/eventbus`：**进程内领域事件总线**——`module.entity.action` 三段主题、同步分发 +
+  panic 隔离、`SubscribeAll` 通配订阅（家庭时间线落库用）。
+- `kit/notify`：**通知中心**——站内（outbox + SSE）与 Webhook 渠道、渠道配置 cryptfield
+  加密落库（编辑回填解密）、「事件 × 渠道」偏好开关、节流合并（同锚点并入带序号）、
+  投递结果落 `notify_deliveries` 并由 5 分钟调度任务重启续跑重试（4xx 快速失败）。
+- `kit/recurrence`：**周期任务语义层**——interval/weekly/monthly/after_completion 四类
+  规则的纯函数 `Next`（月末收敛）、`CatchUp` 每日扫描补算（家务轮值、保修、体检共用）。
+- `kit/ical`：**iCalendar 订阅出站**——RFC 5545 构建器（转义、75 字节安全折行、
+  全天/时刻 DTSTART）、每成员只读订阅令牌（哈希落库、可吊销）。
+- `kit/cryptfield`：**数据库字段加密**——AES-256-GCM + 域分隔 AAD，敏感列
+  （证件号、Webhook 令牌）落库前 Seal、读出后 Open。
+- `kit/apps`：**模块装配运行面**——`GET /api/modules` 导航元数据、管理员启停端点
+  （内存快照 + sysconfig `modules.disabled` 持久化、下一请求热生效）、`DisableGuard`
+  对被禁用模块返回 404 + 业务码 1004（守卫拦截而非路由消失）；`DisabledLoader` 可注入，
+  kit/apps 单测脱库；`IsDisabled` 供定时任务/事件 handler 首行空转。
+- `kit/user`：**管理端建号**——`POST /api/users`（管理员）生成一次性明文初始密码、
+  bcrypt 落库、`must_change_password=true` 首登强制改密（登录结果带标记、改密清除）；
+  有意不受 `allow_register` 自助注册开关限制。
+- `kit/database`：**迁移分域**——`Upgrade`/`UpgradeRecord` 增加 `Module`，复合唯一键
+  `(module, version)` 允许跨模块复用版本号；框架 0.0.6 回填迁移（NoTx）先把存量记录
+  module 归一为 `app` 再建唯一索引（禁 GORM tag：AutoMigrate 先于 RunUpgrades，tag
+  会让带存量记录的老库启动即失败）；`RunUpgrades` 三处版本比较全部带上模块、占位
+  互斥按迁移类型区分（普通迁移事务回滚、NoTx 先执行后写记录）、`status` 列
+  failed/running 启动拒绝；`UpgradeRecord` 输出补全小写 json 标签。
 - `kit/apps` 增加可选 `RootFallback` 直连端口根路径扩展，nil 时保持原行为。
 - 备份管理补齐管理员本地上传恢复接口，上传与既有备份恢复共用 SQLite 头、完整性和必备表校验。
 - `kit/stats` 新增兼容旧 `Start` 的 `StartWithDB`，心跳支持运行时开关；上报增加业务结果校验与有限退避重试。

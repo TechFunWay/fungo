@@ -1,11 +1,13 @@
 package user
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -198,9 +200,10 @@ func Login(db *gorm.DB, username string, password string, passwordMd5 string, jw
 	return map[string]interface{}{
 		"token": token,
 		"user": map[string]interface{}{
-			"id":       user.ID,
-			"username": user.Username,
-			"role":     user.Role,
+			"id":                   user.ID,
+			"username":             user.Username,
+			"role":                 user.Role,
+			"must_change_password": user.MustChangePassword,
 		},
 	}, nil
 }
@@ -423,8 +426,92 @@ func loginResult(db *gorm.DB, user database.User, jwtSecret string) (map[string]
 	}
 	return map[string]interface{}{
 		"token": token,
-		"user":  map[string]interface{}{"id": user.ID, "username": user.Username, "role": user.Role},
+		"user": map[string]interface{}{
+			"id":       user.ID,
+			"username": user.Username,
+			"role":     user.Role,
+			// 管理端建号的账号首登强制改密（问答 Q2）：前端据此弹改密页，
+			// 硬拦截与否由应用决定。
+			"must_change_password": user.MustChangePassword,
+		},
 	}, nil
+}
+
+// CreateUserByAdmin 是管理端建号（问答 Q2，M0 0.8）：一次性明文初始密码
+// 返回给管理员转交，库内存 bcrypt 哈希 + must_change_password=true 首登
+// 强制改密。
+//
+// 注意：**有意不受 allow_register 开关限制**——该开关的语义是「自助注册」
+// （Register 里已有账号才检查），管理员建号是管理面的合法操作，这里不走
+// Register。下一个维护者不要把它当成漏判。
+func CreateUserByAdmin(db *gorm.DB, username string) (database.User, string, error) {
+	username = strings.TrimSpace(username)
+	if len(username) < 2 || len(username) > 32 {
+		return database.User{}, "", fmt.Errorf("用户名长度需在 2 到 32 之间")
+	}
+	for _, r := range username {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.') {
+			return database.User{}, "", fmt.Errorf("用户名只能包含字母、数字、下划线、连字符与点")
+		}
+	}
+
+	initial := generateInitialPassword()
+	hashedPassword, err := auth.HashPassword(initial)
+	if err != nil {
+		return database.User{}, "", err
+	}
+
+	user := database.User{
+		Username:           username,
+		Password:           hashedPassword,
+		Role:               "user",
+		Status:             1,
+		APIKey:             auth.GenerateAPIKey(),
+		AuthVersion:        1,
+		MustChangePassword: true,
+	}
+	// 先查重再落库：把唯一键冲突翻译成人话（与 Register 的 1001 口径一致）。
+	var existing database.User
+	if err := db.Where("username = ?", username).First(&existing).Error; err == nil {
+		return database.User{}, "", ErrUserExists
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return database.User{}, "", err
+	}
+	if err := db.Create(&user).Error; err != nil {
+		return database.User{}, "", err
+	}
+	return user, initial, nil
+}
+
+// generateInitialPassword 生成 14 位无歧义字符集的初始密码（去掉 0/O/1/l/I），
+// 保证四类字符至少各一。
+func generateInitialPassword() string {
+	const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+	const lower = "abcdefghijkmnpqrstuvwxyz"
+	const digits = "23456789"
+	const symbols = "!@#$%^&*-_=+"
+	all := upper + lower + digits + symbols
+	pick := func(src string) byte {
+		b := make([]byte, 1)
+		if _, err := rand.Read(b); err != nil {
+			return src[0]
+		}
+		return src[int(b[0])%len(src)]
+	}
+	out := []byte{pick(upper), pick(lower), pick(digits), pick(symbols)}
+	for len(out) < 14 {
+		out = append(out, pick(all))
+	}
+	// 洗牌，避免固定前缀模式。
+	for i := len(out) - 1; i > 0; i-- {
+		b := make([]byte, 1)
+		if _, err := rand.Read(b); err != nil {
+			break
+		}
+		j := int(b[0]) % (i + 1)
+		out[i], out[j] = out[j], out[i]
+	}
+	return string(out)
 }
 
 func ChangePassword(db *gorm.DB, userID uint, oldPassword string, oldPasswordMd5 string, newPassword string) error {
@@ -449,10 +536,15 @@ func ChangePassword(db *gorm.DB, userID uint, oldPassword string, oldPasswordMd5
 		return err
 	}
 	nextVersion := user.AuthVersion + 1
-	return db.Model(&user).Updates(map[string]interface{}{
+	updates := map[string]interface{}{
 		"password":     hashedPassword,
 		"auth_version": nextVersion,
-	}).Error
+	}
+	if user.MustChangePassword {
+		// 首登改密完成后清掉强制标记。
+		updates["must_change_password"] = false
+	}
+	return db.Model(&user).Updates(updates).Error
 }
 
 // UserResponse is the admin user-list payload. APIKey is intentionally

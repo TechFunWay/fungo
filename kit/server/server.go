@@ -21,10 +21,12 @@ import (
 	"github.com/TechFunWay/appforge/kit/database"
 	"github.com/TechFunWay/appforge/kit/logger"
 	"github.com/TechFunWay/appforge/kit/middleware"
+	"github.com/TechFunWay/appforge/kit/notify"
 	"github.com/TechFunWay/appforge/kit/realtime"
 	"github.com/TechFunWay/appforge/kit/response"
 	"github.com/TechFunWay/appforge/kit/scheduler"
 	"github.com/TechFunWay/appforge/kit/security"
+	"github.com/TechFunWay/appforge/kit/space"
 	"github.com/TechFunWay/appforge/kit/stats"
 	"github.com/TechFunWay/appforge/kit/sysconfig"
 	"github.com/TechFunWay/appforge/kit/update"
@@ -426,6 +428,12 @@ func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts
 	// live updates via realtime.Publish; browsers subscribe at /api/realtime.
 	authGroup.GET("/realtime", realtime.Handler())
 
+	// 空间域：建空间、成员管理（业务模块在各自路由上挂 space.SpaceScope）。
+	space.RegisterRoutes(authGroup, db)
+
+	// 通知中心：站内 + Webhook 渠道、偏好与重试任务（medcare 模式下沉）。
+	notify.RegisterRoutes(authGroup, adminGroup, db)
+
 	// 版本检查（升级提示条）：需要登录，检查失败优雅降级。
 	update.RegisterRoutes(authGroup)
 
@@ -451,6 +459,15 @@ func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts
 		}
 		response.Success(c, records)
 	})
+
+	// 模块装配：导航元数据端点、管理员启停端点与禁用守卫读同一份内存快照
+	// （设计 3.1）。守卫只挂在本批路由之后注册的模块路由上——框架自身端点
+	// （/api/user、/api/configs、/api/backup 等）不受影响。
+	apps.RegisterRoutes(publicGroup, authGroup, adminGroup, db)
+	moduleGuard := apps.DisableGuard()
+	publicGroup.Use(moduleGuard)
+	authGroup.Use(moduleGuard)
+	adminGroup.Use(moduleGuard)
 
 	// Register apps from the registry (includes the qrcode example app).
 	apps.SetupAll(publicGroup, db)
