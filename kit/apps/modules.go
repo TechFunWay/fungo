@@ -136,7 +136,18 @@ func firstAPISegment(path string) string {
 // 只匹配已注册模块的前缀段——框架自身端点（/api/user、/api/configs 等）不受影响。
 func DisableGuard() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		segment := firstAPISegment(c.Request.URL.Path)
+		// 模块启停端点自身永远放行（全局 admin 组的 /api/modules/:id/enable|disable
+		// 与各应用挂的空间管理出口 /api/<app>/admin/modules/:id/...）：否则停用
+		// 后连「重新启用」的入口也被拦死，只能改库救回来（2026-11-30 浏览器
+		// 全链路测试发现的自锁死）。
+		p := c.Request.URL.Path
+		if strings.HasSuffix(p, "/enable") || strings.HasSuffix(p, "/disable") {
+			if strings.Contains(p, "/modules/") {
+				c.Next()
+				return
+			}
+		}
+		segment := firstAPISegment(p)
 		if segment == "" {
 			c.Next()
 			return
@@ -199,6 +210,15 @@ func RegisterRoutes(public *gin.RouterGroup, auth *gin.RouterGroup, admin *gin.R
 	// 启停：仅管理员。改内存快照 + 落库，下一请求即生效。
 	admin.POST("/modules/:id/enable", handleToggleModule(true))
 	admin.POST("/modules/:id/disable", handleToggleModule(false))
+}
+
+// RegisterSpaceRoutes 把模块启停端点挂到调用方给定门槛的路由组（不强制全局
+// admin）。用途：空间型应用把「模块启停」交给空间管理员（2026-11-30
+// 浏览器全链路测试发现第二注册用户 403 后增设，与 backup.RegisterSpaceRoutes
+// 同一动机）。元数据端点仍走 auth 组的 /modules，这里只补启停。
+func RegisterSpaceRoutes(g *gin.RouterGroup) {
+	g.POST("/modules/:id/enable", handleToggleModule(true))
+	g.POST("/modules/:id/disable", handleToggleModule(false))
 }
 
 func handleToggleModule(enable bool) gin.HandlerFunc {

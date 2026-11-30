@@ -354,8 +354,20 @@ func runAutoBackup() {
 // RegisterRoutes 挂载管理员备份接口，并记住运行时依赖供自动备份任务使用。
 func RegisterRoutes(admin *gin.RouterGroup, db *gorm.DB, dataDir string) {
 	dbRef, dataRef = db, dataDir
+	registerBackupHandlers(admin, db, dataDir)
+}
 
-	admin.GET("/backups", func(c *gin.Context) {
+// RegisterSpaceRoutes 与 RegisterRoutes 挂同一批备份接口，但门槛由调用方的
+// 中间件决定（不强制全局 admin）。用途：空间型应用（如 familyhub）把备份
+// 管理交给「空间管理员」而不是全局超管——开源多租户下第二位注册者建家庭
+// 后也应有备份能力（2026-11-30 浏览器全链路测试发现 403 后增设）。
+func RegisterSpaceRoutes(g *gin.RouterGroup, db *gorm.DB, dataDir string) {
+	dbRef, dataRef = db, dataDir
+	registerBackupHandlers(g, db, dataDir)
+}
+
+func registerBackupHandlers(g *gin.RouterGroup, db *gorm.DB, dataDir string) {
+	g.GET("/backups", func(c *gin.Context) {
 		items, err := List(dataDir)
 		if err != nil {
 			response.ErrorInternal(c, "读取备份列表失败")
@@ -370,7 +382,7 @@ func RegisterRoutes(admin *gin.RouterGroup, db *gorm.DB, dataDir string) {
 		})
 	})
 
-	admin.POST("/backups", func(c *gin.Context) {
+	g.POST("/backups", func(c *gin.Context) {
 		name, err := Create(db, dataDir)
 		if err != nil {
 			logger.Error("手动备份失败: %v", err)
@@ -384,9 +396,9 @@ func RegisterRoutes(admin *gin.RouterGroup, db *gorm.DB, dataDir string) {
 		response.Success(c, gin.H{"name": name})
 	})
 
-	admin.POST("/backups/upload", handleUploadBackup(db, dataDir))
+	g.POST("/backups/upload", handleUploadBackup(db, dataDir))
 
-	admin.GET("/backups/:name/download", func(c *gin.Context) {
+	g.GET("/backups/:name/download", func(c *gin.Context) {
 		name := c.Param("name")
 		if !namePattern.MatchString(name) {
 			response.ErrorBadRequest(c, "无效的备份文件名")
@@ -400,7 +412,7 @@ func RegisterRoutes(admin *gin.RouterGroup, db *gorm.DB, dataDir string) {
 		c.FileAttachment(path, name)
 	})
 
-	admin.POST("/backups/:name/restore", func(c *gin.Context) {
+	g.POST("/backups/:name/restore", func(c *gin.Context) {
 		name := c.Param("name")
 		pre, err := Restore(dataDir, name)
 		if err != nil {
@@ -415,7 +427,7 @@ func RegisterRoutes(admin *gin.RouterGroup, db *gorm.DB, dataDir string) {
 		response.Success(c, gin.H{"ok": true, "pre_backup": pre, "restarting": true})
 	})
 
-	admin.DELETE("/backups/:name", func(c *gin.Context) {
+	g.DELETE("/backups/:name", func(c *gin.Context) {
 		name := c.Param("name")
 		if !namePattern.MatchString(name) {
 			response.ErrorBadRequest(c, "无效的备份文件名")
