@@ -75,3 +75,54 @@ test("同一 origin 下不同应用互不影响", () => {
   assert.equal(a.isSupported(), true);
   assert.equal(b.isSupported(), false);
 });
+
+test("旧 dismissed/seen 裸键不被信任或删除", () => {
+  const storage = makeStorage();
+  const legacyBareKeys = {
+    donate_dismissed_start: "run-1",
+    donate_dismissed_version: "v1.0.0",
+    donate_prompt_seen: "v1.0.0",
+    donate_support_seen: "v1.0.0",
+    "demo.donate_prompt_dismissed": "v1.0.0",
+  };
+  for (const [key, value] of Object.entries(legacyBareKeys)) storage.setItem(key, value);
+
+  const policy = createSupportPromptPolicy({
+    appID: "demo",
+    storage,
+    legacy: {
+      dismissedStart: "run-1",
+      dismissedVersion: "v1.0.0",
+      promptSeen: "v1.0.0",
+      supportSeen: "v1.0.0",
+    },
+  });
+
+  assert.equal(policy.isSupported(), false);
+  assert.equal(policy.shouldAutoPrompt("v1.0.0"), true);
+  policy.markAutoShown("v1.0.0");
+  assert.equal(storage.getItem("appforge:demo:support:prompt-seen"), "v1.0.0");
+  for (const [key, value] of Object.entries(legacyBareKeys)) {
+    assert.equal(storage.getItem(key), value);
+  }
+});
+
+test("支持横幅可复用按版本关闭策略，升级后恢复但永久支持者不再自动弹", () => {
+  const storage = makeStorage();
+  const prompt = createSupportPromptPolicy({ appID: "demo", storage });
+  const banner = createVersionedDismissal({ appID: "demo", channel: "support-banner", storage });
+
+  prompt.markSupported();
+  banner.dismiss("v1.0.0");
+  assert.equal(prompt.shouldAutoPrompt("v2.0.0"), false);
+  assert.equal(banner.shouldShow("v1.0.0"), false);
+  assert.equal(banner.shouldShow("v2.0.0"), true);
+});
+
+test("空版本不提示也不写版本关闭标记", () => {
+  const storage = makeStorage();
+  const reminder = createVersionedDismissal({ appID: "demo", storage });
+  assert.equal(reminder.shouldShow(""), false);
+  reminder.dismiss("");
+  assert.deepEqual(reminder.snapshot(), { dismissedVersion: null });
+});
