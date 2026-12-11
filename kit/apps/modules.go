@@ -35,7 +35,8 @@ const sysconfigDisabledKey = "modules.disabled"
 
 // CodeModuleDisabled 是被禁用模块的业务码（与 1001/1002/1003 同段）：
 // HTTP 仍是 404，但前端能据此区分「功能不存在」与「模块被停用，去设置里开」。
-const CodeModuleDisabled = 1004
+// 码值唯一真源在 kit/response，这里保留别名兼容既有引用。
+const CodeModuleDisabled = response.CodeModuleDisabled
 
 type moduleState struct {
 	mu       sync.RWMutex

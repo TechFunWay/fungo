@@ -398,6 +398,9 @@ func registerBackupHandlers(g *gin.RouterGroup, db *gorm.DB, dataDir string) {
 
 	g.POST("/backups/upload", handleUploadBackup(db, dataDir))
 
+	// 整目录数据包接口与单库备份同层挂载、共用同一套鉴权（bundle.go）。
+	registerBundleHandlers(g, db, dataDir)
+
 	g.GET("/backups/:name/download", func(c *gin.Context) {
 		name := c.Param("name")
 		if !namePattern.MatchString(name) {

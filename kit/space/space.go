@@ -19,6 +19,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/TechFunWay/appforge/kit/database"
+	"github.com/TechFunWay/appforge/kit/response"
 )
 
 // 内置三档角色名常量。应用把它们放进自己的 authz.Options.RoleDefaults /
@@ -36,7 +37,19 @@ const (
 )
 
 // CodeLastAdmin 是「最后一个管理员不可降级/移除」的业务码（422）。
-const CodeLastAdmin = 1005
+// 码值统一登记在 kit/response，这里保留别名兼容既有引用。
+const CodeLastAdmin = response.CodeLastSpaceAdmin
+
+// AdminRequiredMessage 是 RequireSpaceRole 拒绝时的用户文案。底座保持中性
+// （空间型应用的管理员未必叫「家庭管理员」），需要本地化措辞的应用在 init
+// 里覆盖：space.AdminRequiredMessage = "只有家庭管理员可以做这件事"。
+var AdminRequiredMessage = "只有空间管理员可以做这件事"
+
+// 成员重复加入与「一人一家庭」约束的业务码（同样以 kit/response 为唯一真源）。
+const (
+	CodeAlreadyInSpace    = response.CodeAlreadyInSpace
+	CodeSingleFamilySpace = response.CodeSingleFamilySpace
+)
 
 var (
 	ErrSpaceNotFound  = errors.New("空间不存在")

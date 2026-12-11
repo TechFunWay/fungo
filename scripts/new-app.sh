@@ -5,10 +5,13 @@
 # 公共能力通过 go.mod 引用 appforge。
 #
 # 用法：
-#   ./scripts/new-app.sh <仓库名> "<显示名>" [默认端口] [生成目录] ["<一句话描述>"]
+#   ./scripts/new-app.sh <仓库名> "<显示名>" [默认端口|-] [生成目录] ["<一句话描述>"]
 # 例：
-#   ./scripts/new-app.sh notes "我的笔记" 8914
+ #   ./scripts/new-app.sh notes "我的笔记" 8915
 #
+ # 端口分配：家族端口按 8900 起顺序取下一个空位，占用情况以父仓库
+ # .agents/apps/INDEX.md 的「端口家族」表为准；撞上已占用/预留端口会直接拒绝生成
+ # （确认要复用就显式 FORCE_PORT=1）。
 # 应用身份与打包元数据的唯一真源是生成的 server/appmanifest.json：
 # VERSION / app.json / fnpack/manifest 三份产物由 cmd/gen-manifest 派生，禁止手改；
 # 发版只改 appmanifest.json 的 version（+ CHANGELOG.md），然后 make gen。
@@ -17,16 +20,22 @@
 set -euo pipefail
 
 MOD=github.com/TechFunWay/appforge
-LIB_VERSION=v0.0.6
+# 底座版本：发新 tag 后同步这里（父仓库 review 保留项 #7）。
+# 要用**未发版**的底座能力（kit/daemon、kit/businessconfig、整目录数据包…）时，
+# 按记忆 appforge-library.md 的口径用 APPFORGE_LOCAL=<appforge 目录> 生成本地 replace，
+# 不要提交 replace，发版时改回正式版本号。
+LIB_VERSION="${LIB_VERSION:-v0.0.6}"
 
 if [[ $# -lt 2 ]]; then
-  echo "用法: $0 仓库名 显示名 [默认端口] [生成目录]" >&2
+  echo "用法: $0 仓库名 显示名 [默认端口|-] [生成目录]" >&2
   exit 1
 fi
 
 NAME=$1
 DISPLAY=$2
-PORT=${3:-8914}
+# 默认端口取家族下一个可用位 8915；第三个参数传 "-" 表示用默认值
+# （方便只指定生成目录的调用）。
+if [[ $# -ge 3 && -n ${3:-} && ${3} != "-" ]]; then PORT=$3; else PORT=8915; fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT=${4:-"$(dirname "$HERE")/$NAME"}
 DESC=${5:-"${DISPLAY}：基于 AppForge 底座的应用（登录、权限、审计、备份、实时、统计由底座提供）"}
@@ -42,9 +51,19 @@ PORT=$((10#$PORT))
 (( PORT >= 1 && PORT <= 65535 )) || { echo "端口必须在 1-65535 之间: $PORT" >&2; exit 1; }
 [[ -e $OUT ]] && { echo "目标目录已存在，不覆盖: $OUT" >&2; exit 1; }
 
+ # 端口冲突门禁：父仓库端口家族表里出现过的端口一律拒绝（本机实例 99xx 换算也一起错，
+ # 飞牛网关前缀与数据目录不会撞，但端口会）。用 FORCE_PORT=1 显式越过。
+ PARENT_DIR="$(dirname "$HERE")"
+ PORT_TABLE="$PARENT_DIR/.agents/apps/INDEX.md"
+ if [[ -z "${FORCE_PORT:-}" && -f "$PORT_TABLE" ]] && grep -qE "^\| *${PORT} *\|" "$PORT_TABLE"; then
+   echo "端口 ${PORT} 已在父仓库端口家族表里登记：$(grep -m1 -E "^\| *${PORT} *\|" "$PORT_TABLE")" >&2
+   echo "换一个未占用端口，或确认要复用时用 FORCE_PORT=1 重跑。" >&2
+   exit 1
+ fi
+
 PKG=${NAME//-/}
 PKG=${PKG//./}
-mkdir -p "$OUT/server/$PKG" "$OUT/tmp" "$OUT/.gitea/workflows"
+mkdir -p "$OUT/server/$PKG" "$OUT/tmp" "$OUT/scripts" "$OUT/deploy" "$OUT/.gitea/workflows"
 : > "$OUT/tmp/.gitkeep"
 echo "==> 生成 ${OUT}（Go 包名 ${PKG}，默认端口 ${PORT}）"
 
@@ -73,11 +92,22 @@ ESC_DESC=$(sed_replacement "$DESC")
 ESC_DISPLAY_JSON=$(sed_replacement "$(json_string "$DISPLAY")")
 ESC_DESC_JSON=$(sed_replacement "$(json_string "$DESC")")
 
+# 网关前缀（/app/techfunway-<仓库名>）在打包脚本与桌面入口校验里反复出现，统一一个占位符。
+ GW="/app/techfunway-${NAME}"
+ ESC_GW=$(sed_replacement "$GW")
+
+REPLACE_TARGET=""
+if [[ -n "${APPFORGE_LOCAL:-}" ]]; then
+  REPLACE_TARGET="$(cd "${APPFORGE_LOCAL}" && pwd)"
+  echo "==> 使用本地底座源码：${REPLACE_TARGET}（go.mod 里会加 replace，发版前必须删掉）"
+fi
+
 tpl() {
   sed -e "s|@NAME@|$NAME|g" -e "s|@PKG@|$PKG|g" -e "s|@DISPLAY@|$ESC_DISPLAY|g" \
       -e "s|@PORT@|$PORT|g" -e "s|@MOD@|$MOD|g" -e "s|@LIB@|$LIB_VERSION|g" \
       -e "s|@DESC@|$ESC_DESC|g" -e "s|@DISPLAY_JSON@|$ESC_DISPLAY_JSON|g" \
-      -e "s|@DESC_JSON@|$ESC_DESC_JSON|g" -e "s|@TAB@|$TAB|g"
+      -e "s|@DESC_JSON@|$ESC_DESC_JSON|g" -e "s|@GW@|$ESC_GW|g" \
+      -e "s|@TAB@|$TAB|g"
 }
 
 tpl > "$OUT/server/go.mod" <<"GOSRC"
@@ -92,16 +122,28 @@ require (
 )
 GOSRC
 
+# 未发版底座能力（kit/daemon、kit/businessconfig、整目录数据包…）用本地 replace 调试：
+if [[ -n "$REPLACE_TARGET" ]]; then
+  {
+    printf '\n'
+    printf '%s\n' '// 本地开发用：指向未发版的底座源码。发版时必须删掉这两行，改成正式版本号引用。'
+    printf 'replace %s => %s\n' "$MOD" "$REPLACE_TARGET"
+  } >> "$OUT/server/go.mod"
+fi
+
 tpl > "$OUT/server/main.go" <<"GOSRC"
 package main
 
 import (
 @TAB@_ "embed"
+@TAB@"fmt"
+@TAB@"os"
 
 @TAB@// 空白导入即注册：业务包在自己的 init() 里把模型、配置项与路由挂进底座。
 @TAB@_ "@NAME@/server/@PKG@"
 
 @TAB@"@MOD@/kit/config"
+@TAB@"@MOD@/kit/daemon"
 @TAB@"@MOD@/kit/manifest"
 @TAB@"@MOD@/kit/server"
 )
@@ -115,11 +157,60 @@ func main() {
 @TAB@// 身份注入只此一处：端口、网关前缀、数据库文件名、发版仓库全部由清单推导。
 @TAB@manifest.MustParse(manifestData).Inject()
 
+@TAB@// 守护子命令：<应用> setup / start / stop / restart / status（start 支持 --open）。
+@TAB@// 不是这几个子命令时 handled=false，继续走原来的前台启动，已有参数不受影响。
+@TAB@// 交互式 setup 与后台守护是全应用规范（父仓库技能 app-setup，2026-12-09）。
+@TAB@if handled, err := daemon.HandleCommand(os.Args[1:]); handled {
+@TAB@@TAB@if err != nil {
+@TAB@@TAB@@TAB@fmt.Fprintln(os.Stderr, err)
+@TAB@@TAB@@TAB@os.Exit(1)
+@TAB@@TAB@}
+@TAB@@TAB@return
+@TAB@}
+
 @TAB@config.LoadDotEnv(".env", "server/.env")
 @TAB@config.Parse()
 @TAB@server.Start()
 }
 GOSRC
+
+# 平台入口脚本（技能 app-setup）：macOS/Linux 用 .sh，Windows 用 .bat；
+# 「启动.bat」双击即首次进 setup、已配置则后台启动并打开浏览器。
+mkdir -p "$OUT/scripts/platform"
+for pair in "setup.sh:setup" "start.sh:start --open" "stop.sh:stop" "restart.sh:restart" "status.sh:status"; do
+  platform_file="${pair%%:*}"
+  platform_sub="${pair#*:}"
+  sed -e "s|@NAME@|$NAME|g" -e "s|@SUB@|$platform_sub|g" > "$OUT/scripts/platform/$platform_file" <<'PLATFORMSH'
+#!/usr/bin/env bash
+# 交互式 setup 与后台守护入口（父仓库技能 app-setup）。子命令的实现全在底座 kit/daemon 里。
+set -euo pipefail
+cd "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/.."
+BIN="./@NAME@"
+[ -x "$BIN" ] || BIN="./tmp/@NAME@"
+if [ ! -x "$BIN" ]; then echo "找不到 @NAME@ 可执行文件，先跑 make build" >&2; exit 1; fi
+exec "$BIN" @SUB@ "$@"
+PLATFORMSH
+  chmod +x "$OUT/scripts/platform/$platform_file"
+done
+
+# Windows 入口每行都要 CRLF，bat 假定与 exe 放在同一目录（打包脚本负责摆放）。
+for pair in "启动.bat:" "setup.bat:setup" "停止.bat:stop"; do
+  bat_file="${pair%%:*}"
+  bat_sub="${pair#*:}"
+  {
+    printf '@echo off\r\n'
+    printf 'chcp 65001 > nul\r\n'
+    printf 'cd /d "%%~dp0"\r\n'
+    printf 'if not exist "%s.exe" (echo 找不到 %s.exe，请先把它与本脚本放在同一目录 & pause & exit /b 1)\r\n' "@NAME@" "@NAME@"
+    if [ -z "$bat_sub" ]; then
+      printf 'if exist "%s.config.json" ("%s.exe" start --open) else ("%s.exe" setup)\r\n' "@NAME@" "@NAME@" "@NAME@"
+    else
+      printf '"%s.exe" %s\r\n' "@NAME@" "$bat_sub"
+    fi
+    printf 'pause\r\n'
+  } | sed "s|@NAME@|$NAME|g" > "$OUT/scripts/platform/$bat_file"
+done
+
 
 tpl > "$OUT/server/appmanifest.json" <<"GOSRC"
 {
@@ -136,6 +227,7 @@ package @PKG@
 
 import (
 @TAB@"@MOD@/kit/apps"
+@TAB@"@MOD@/kit/businessconfig"
 @TAB@"@MOD@/kit/database"
 @TAB@"@MOD@/kit/sysconfig"
 
@@ -155,6 +247,24 @@ func init() {
 @TAB@@TAB@Group:       "@PKG@",
 @TAB@@TAB@Label:       "@DISPLAY_JSON@ 每页条数",
 @TAB@@TAB@Description: "列表分页大小，1 到 100",
+@TAB@})
+
+@TAB@// 业务配置：差异化的表现优先「加一条配置」，不要写死、不要复制两套逻辑、不要按版本
+@TAB@// 分叉（父仓库 2026-12-10 定调）。默认值必须等于现有行为；管理页按 GET
+@TAB@// /api/business-configs 返回的元数据自动渲染，管理员只能改值、不能改键与类型。
+@TAB@businessconfig.RegisterDefaults(businessconfig.Def{
+@TAB@@TAB@Key:         "@PKG@_list_order",
+@TAB@@TAB@Name:        "列表排序",
+@TAB@@TAB@Type:        businessconfig.TypeRadio,
+@TAB@@TAB@Group:       "@PKG@",
+@TAB@@TAB@Description: "列表按什么顺序排；默认保持现状（新条目在前）",
+@TAB@@TAB@Enabled:     true,
+@TAB@@TAB@Sort:        10,
+@TAB@@TAB@Default:     "desc",
+@TAB@@TAB@Options: businessconfig.Options{Options: []businessconfig.Option{
+@TAB@@TAB@@TAB@{Label: "新条目在前", Value: "desc"},
+@TAB@@TAB@@TAB@{Label: "旧条目在前", Value: "asc"},
+@TAB@@TAB@}},
 @TAB@})
 
 @TAB@apps.Register(apps.App{
@@ -200,6 +310,7 @@ package @PKG@
 
 import (
 @TAB@"@MOD@/kit/audit"
+@TAB@"@MOD@/kit/businessconfig"
 @TAB@"@MOD@/kit/response"
 @TAB@"@MOD@/kit/utils"
 
@@ -221,8 +332,13 @@ func handleList(db *gorm.DB) gin.HandlerFunc {
 @TAB@@TAB@@TAB@response.ErrorInternal(c, "统计失败")
 @TAB@@TAB@@TAB@return
 @TAB@@TAB@}
+@TAB@@TAB@// 读业务配置：库里没有值、或值非法时，helper 内部回落到注册默认值并记日志。
+@TAB@@TAB@order := "desc"
+@TAB@@TAB@if businessconfig.String(db, "@PKG@_list_order") == "asc" {
+@TAB@@TAB@@TAB@order = "asc"
+@TAB@@TAB@}
 @TAB@@TAB@var items []Item
-@TAB@@TAB@if err := db.Where("user_id = ?", userID).Order("id desc").
+@TAB@@TAB@if err := db.Where("user_id = ?", userID).Order("id " + order).
 @TAB@@TAB@@TAB@Limit(pageSize).Offset(utils.Offset(page, pageSize)).Find(&items).Error; err != nil {
 @TAB@@TAB@@TAB@response.ErrorInternal(c, "查询失败")
 @TAB@@TAB@@TAB@return
@@ -301,6 +417,361 @@ func handleDelete(db *gorm.DB) gin.HandlerFunc {
 }
 GOSRC
 
+# ---------------------------------------------------------------------------
+# 发行工具链：三平台安装包、多平台 Docker 镜像、飞牛双入口 fpk。
+# 依据父仓库约定：每次打包必须含 Windows/Linux/macOS 三平台产物与签名飞牛包（2026-12-09）；
+# 产物名用 macos- 不用 darwin-（2026-12-02）；Go 编译用本机工具链、Linux 走 zig cc，
+# 只有构建镜像才用 Docker（2026-12-06）；飞牛包同时带 www/ 与 ui/ 两套前端（2026-12-07 双入口）。
+# ---------------------------------------------------------------------------
+
+tpl > "$OUT/scripts/build-all.sh" <<"BUILDALL"
+#!/usr/bin/env bash
+# 全平台编译打包：Windows / Linux / macOS 三平台产物 + 部署文件，输出 release/v<版本>/。
+# 顺序：先本脚本，再 scripts/build-fnpack.sh 与 scripts/build-docker-multi.sh。
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT_DIR"
+
+# CI / DSH 环境可能把 HOME 指到不可写目录，编译缓存显式落到仓库内。
+export GOCACHE="${GOCACHE:-$ROOT_DIR/tmp/gocache}"
+mkdir -p "$GOCACHE"
+
+APP_NAME="@NAME@"
+PKG_PREFIX="techfunway-@NAME@"
+VERSION="$(sed "s/^v//" VERSION | tr -d "[:space:]")"
+BUILD_TIME="$(date +%Y-%m-%dT%H:%M:%S)"
+GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+LDFLAGS="-X @MOD@/kit/version.Version=${VERSION} -X @MOD@/kit/version.BuildTime=${BUILD_TIME} -X @MOD@/kit/version.GitCommit=${GIT_COMMIT} -X @MOD@/kit/version.AppName=${PKG_PREFIX}"
+
+find_zig() {
+  [ -n "${ZIG:-}" ] && return 0
+  for cand in "$ROOT_DIR"/../tmp/tools/zig-*/zig "$HOME/tools/zig/zig" "$(command -v zig 2>/dev/null)"; do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then ZIG="$cand"; return 0; fi
+  done
+  return 1
+}
+
+# 二进制按路线 B 从同目录读前端，前端必须先构建。
+if [ -d web ]; then
+  echo "==> 构建前端（直连版）…"
+  VITE_FNOS_APP=false npm --prefix web ci --no-audit --no-fund
+  VITE_FNOS_APP=false npm --prefix web run build
+  rm -rf server/static/dist
+  mkdir -p server/static/dist
+  cp -R web/dist/. server/static/dist/
+else
+  echo "!! 没有 web/ 目录：本次只出后端二进制；前端建好后重跑。" >&2
+fi
+
+BUILD_DIR="release/v${VERSION}"
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR"
+
+for PLATFORM in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+  GOOS="${PLATFORM%%/*}"
+  GOARCH="${PLATFORM##*/}"
+  # 用户只认 macos，不认 Go 的 darwin 叫法；编译仍必须 GOOS=darwin。
+  LABEL="${GOOS/darwin/macos}"
+  OUTPUT_NAME="${PKG_PREFIX}-v${VERSION}-${LABEL}-${GOARCH}"
+  echo "==> ${OUTPUT_NAME}"
+
+  if [ "$GOOS" = "linux" ]; then
+    find_zig || { echo "错误：未找到 zig（brew install zig，或设 ZIG=/path/to/zig）" >&2; exit 1; }
+    export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$ROOT_DIR/tmp/zig-cache}"
+    export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$ROOT_DIR/tmp/zig-cache-local}"
+    mkdir -p "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
+    if [ "$GOARCH" = "amd64" ]; then ZIG_TARGET="x86_64-linux-musl"; else ZIG_TARGET="aarch64-linux-musl"; fi
+    ( cd server && CGO_ENABLED=1 GOOS=linux GOARCH="$GOARCH" CC="$ZIG cc -target $ZIG_TARGET" \
+        go build -ldflags "${LDFLAGS} -linkmode external -extldflags -static" -o "../tmp/${OUTPUT_NAME}" . )
+  elif [ "$GOOS" = "windows" ]; then
+    command -v x86_64-w64-mingw32-gcc >/dev/null || { echo "错误：先 brew install mingw-w64" >&2; exit 1; }
+    ( cd server && CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc \
+        go build -ldflags "${LDFLAGS} -extldflags -static" -o "../tmp/${OUTPUT_NAME}.exe" . )
+  else
+    ( cd server && CGO_ENABLED=1 GOOS=darwin GOARCH="$GOARCH" go build -ldflags "$LDFLAGS" -o "../tmp/${OUTPUT_NAME}" . )
+  fi
+
+  STAGE="${BUILD_DIR}/${OUTPUT_NAME}"
+  mkdir -p "$STAGE"
+  if [ "$GOOS" = "windows" ]; then
+    cp "tmp/${OUTPUT_NAME}.exe" "${STAGE}/${APP_NAME}.exe"
+    rm -f "tmp/${OUTPUT_NAME}.exe"
+  else
+    cp "tmp/${OUTPUT_NAME}" "${STAGE}/${APP_NAME}"
+    rm -f "tmp/${OUTPUT_NAME}"
+  fi
+  if [ -d server/static/dist ]; then
+    cp -R server/static/dist "${STAGE}/www"
+  fi
+  # 平台入口脚本与二进制同目录：Windows 双击「启动.bat」才成立（技能 app-setup）。
+  if [ -d scripts/platform ]; then
+    cp scripts/platform/* "${STAGE}/"
+    chmod +x "${STAGE}"/*.sh 2>/dev/null || true
+  fi
+  find "$STAGE" -name ".DS_Store" -delete
+
+  cd "$BUILD_DIR"
+  if [ "$GOOS" = "windows" ]; then
+    zip -qr "${OUTPUT_NAME}.zip" "${OUTPUT_NAME}"
+  else
+    COPYFILE_DISABLE=1 tar czf "${OUTPUT_NAME}.tar.gz" "${OUTPUT_NAME}"
+  fi
+  cd "$ROOT_DIR"
+  rm -rf "$STAGE"
+done
+
+if [ -f deploy/docker-compose.yml ]; then
+  sed "s|techfunways/@NAME@:latest|techfunways/@NAME@:v${VERSION}|g" deploy/docker-compose.yml > "${BUILD_DIR}/docker-compose.v${VERSION}.yml"
+  cp deploy/docker-compose.yml "${BUILD_DIR}/docker-compose.latest.yml"
+fi
+cp CHANGELOG.md "${BUILD_DIR}/CHANGELOG.md"
+if [ -f scripts/RELEASE-README.txt ]; then
+  cp scripts/RELEASE-README.txt "${BUILD_DIR}/"
+fi
+( cd "$BUILD_DIR" && shasum -a 256 *.tar.gz *.zip *.fpk > SHA256SUMS 2>/dev/null || true )
+
+echo "==> 三平台产物完成：${BUILD_DIR}/"
+ls -lh "$BUILD_DIR"
+BUILDALL
+
+chmod +x "$OUT/scripts/build-all.sh"
+
+tpl > "$OUT/scripts/build-docker-multi.sh" <<"BUILDDOCKER"
+#!/usr/bin/env bash
+# 多平台镜像（linux/amd64 + linux/arm64）导出单一 OCI 归档，不推远端。
+# 产物名带 docker- 前缀：有人把它当飞牛包导入过，报「格式错误」（2026-12-02 实测）。
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT_DIR"
+
+IMAGE="techfunways/@NAME@"
+BUILDER="techfunway-@NAME@-multiarch"
+VERSION="$(sed "s/^v//" VERSION | tr -d "[:space:]")"
+OUTPUT_DIR="release/v${VERSION}"
+OUTPUT_FILE="${OUTPUT_DIR}/techfunway-@NAME@-v${VERSION}-docker-multiarch.oci.tar"
+
+command -v docker >/dev/null || { echo "错误：构建镜像需要 Docker（编译 Go 不用 Docker）" >&2; exit 1; }
+mkdir -p "$OUTPUT_DIR"
+rm -f "$OUTPUT_FILE"
+
+# 合并 manifest 的单一 OCI 归档必须用 docker-container 驱动。
+docker buildx inspect "$BUILDER" >/dev/null 2>&1 || docker buildx create --name "$BUILDER" --driver docker-container --use >/dev/null
+
+docker buildx build \
+  --builder "$BUILDER" \
+  --platform linux/amd64,linux/arm64 \
+  --build-arg "VERSION=${VERSION}" \
+  --build-arg "APK_MIRROR=${APK_MIRROR:-}" \
+  -t "${IMAGE}:v${VERSION}" -t "${IMAGE}:latest" \
+  --output "type=oci,dest=${OUTPUT_FILE}" \
+  .
+
+echo "==> 镜像归档：${OUTPUT_FILE}"
+echo "推 Docker Hub：.agents/skills/app-release/scripts/push-dockerhub.sh @NAME@ ${VERSION} ${OUTPUT_FILE}"
+BUILDDOCKER
+
+tpl > "$OUT/scripts/build-fnpack.sh" <<"BUILDFNPACK"
+#!/usr/bin/env bash
+# 飞牛 fpk（x86_64 + arm64、签名），并同时带两套前端（2026-12-07 双入口定调）：
+#   app/www —— 直连端口版：应用自身账号，Vite base 为 /
+#   app/ui  —— 网关前缀版：飞牛注入身份，Vite base 为 @GW@/
+# 用法: ./scripts/build-fnpack.sh [amd64|arm64|both]
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT_DIR"
+export GOCACHE="${GOCACHE:-$ROOT_DIR/tmp/gocache}"
+mkdir -p "$GOCACHE"
+
+fnpack_build() {
+  if ! fnpack cert --help >/dev/null 2>&1; then fnpack build; return; fi
+  if fnpack cert status 2>&1 | grep -qi "not configured"; then
+    echo "⚠️  未导入飞牛开发者证书，改用 --nosign 打调试包（此包不能提交上架）" >&2
+    fnpack build --nosign
+  else
+    fnpack build
+  fi
+}
+
+TARGETS="${1:-both}"
+if [ -z "${ZIG:-}" ]; then
+  for cand in "$ROOT_DIR"/../tmp/tools/zig-*/zig "$HOME/tools/zig/zig" "$(command -v zig 2>/dev/null)"; do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then ZIG="$cand"; break; fi
+  done
+fi
+[ -n "${ZIG:-}" ] && [ -x "$ZIG" ] || { echo "错误：未找到 zig（brew install zig，或设 ZIG=/path/to/zig）" >&2; exit 1; }
+export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$ROOT_DIR/tmp/zig-cache}"
+export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$ROOT_DIR/tmp/zig-cache-local}"
+mkdir -p "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
+
+FNOS_PKG_NAME="techfunway-@NAME@"
+VERSION="$(cat VERSION | tr -d "[:space:]")"
+BUILD_TIME="$(date +%Y-%m-%dT%H:%M:%S)"
+GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+LDFLAGS="-X @MOD@/kit/version.Version=${VERSION} -X @MOD@/kit/version.BuildTime=${BUILD_TIME} -X @MOD@/kit/version.GitCommit=${GIT_COMMIT} -X @MOD@/kit/version.AppName=${FNOS_PKG_NAME}"
+
+[ -d web ] || { echo "错误：飞牛包必须同时带 www/ 与 ui/ 两套前端，先建 web/ 再打包。" >&2; exit 1; }
+for icon in fnpack/ICON.PNG fnpack/ICON_256.PNG; do
+  [ -f "$icon" ] || { echo "错误：缺 $icon，先按技能 icon-design 渲染图标。" >&2; exit 1; }
+done
+
+echo "==> 构建两套前端…"
+rm -rf tmp/fnos-direct-web tmp/fnos-gateway-web
+mkdir -p tmp/fnos-direct-web tmp/fnos-gateway-web
+npm --prefix web ci --no-audit --no-fund >/dev/null
+VITE_FNOS_APP=false npm --prefix web run build >/dev/null
+cp -R web/dist/. tmp/fnos-direct-web/
+VITE_FNOS_APP=true VITE_BASE_PATH="@GW@/" npm --prefix web run build >/dev/null
+cp -R web/dist/. tmp/fnos-gateway-web/
+
+BUILD_DIR="release/v${VERSION}"
+mkdir -p "$BUILD_DIR"
+
+build_one() {
+  ARCH="$1"; FILE_ARCH="$2"; ZTARGET="$3"; FNOS_PLATFORM="$4"
+  echo "==> 编译 linux/${ARCH}（zig cc）…"
+  ( cd server && CGO_ENABLED=1 GOOS=linux GOARCH="${ARCH}" CC="${ZIG} cc -target ${ZTARGET}" \
+      go build -ldflags "${LDFLAGS} -linkmode external -extldflags -static" -o "../tmp/@NAME@-linux-${ARCH}" . )
+
+  PACK="${BUILD_DIR}/@NAME@_${ARCH}"
+  rm -rf "${PACK}"
+  mkdir -p "${PACK}/app"
+  cp -r fnpack/cmd fnpack/config fnpack/wizard "${PACK}/"
+  cp -r fnpack/app/ui "${PACK}/app/"
+  cp fnpack/ICON.PNG fnpack/ICON_256.PNG "${PACK}/"
+  cp "tmp/@NAME@-linux-${ARCH}" "${PACK}/app/@NAME@"
+  chmod +x "${PACK}/app/@NAME@"
+  cp -R tmp/fnos-direct-web/. "${PACK}/app/www/"
+  cp -R tmp/fnos-gateway-web/. "${PACK}/app/ui/"
+  sed "s|^platform.*|platform                   = ${FNOS_PLATFORM}|" fnpack/manifest > "${PACK}/manifest"
+  if ! sed -i "" "s|^version.*|version                    = ${VERSION#v}|" "${PACK}/manifest" 2>/dev/null; then
+    sed -i "s|^version.*|version                    = ${VERSION#v}|" "${PACK}/manifest"
+  fi
+  find "${PACK}" -name ".DS_Store" -delete
+
+  ( cd "${PACK}" && fnpack_build )
+  if [ -f "${PACK}/${FNOS_PKG_NAME}.fpk" ]; then
+    mv "${PACK}/${FNOS_PKG_NAME}.fpk" "${BUILD_DIR}/${FNOS_PKG_NAME}_${VERSION}_${FILE_ARCH}.fpk"
+  elif [ -f "${BUILD_DIR}/${FNOS_PKG_NAME}.fpk" ]; then
+    mv "${BUILD_DIR}/${FNOS_PKG_NAME}.fpk" "${BUILD_DIR}/${FNOS_PKG_NAME}_${VERSION}_${FILE_ARCH}.fpk"
+  else
+    echo "错误：没找到打出来的 fpk" >&2
+    return 1
+  fi
+  rm -rf "${PACK}" "tmp/@NAME@-linux-${ARCH}"
+  echo "完成 ${FNOS_PKG_NAME}_${VERSION}_${FILE_ARCH}.fpk"
+}
+
+case "${TARGETS}" in
+  amd64|x86) build_one amd64 x86 x86_64-linux-musl x86 ;;
+  arm64)     build_one arm64 arm64 aarch64-linux-musl arm ;;
+  both)      build_one amd64 x86 x86_64-linux-musl x86 && build_one arm64 arm64 aarch64-linux-musl arm ;;
+  *) echo "用法: $0 [amd64|arm64|both]" >&2; exit 1 ;;
+esac
+
+rm -rf tmp/fnos-direct-web tmp/fnos-gateway-web
+echo "==> 飞牛包完成：" && ls -lh "${BUILD_DIR}"/*.fpk
+BUILDFNPACK
+
+chmod +x "$OUT/scripts/build-docker-multi.sh" "$OUT/scripts/build-fnpack.sh"
+
+tpl > "$OUT/scripts/RELEASE-README.txt" <<"RELREADME"
+这是 @DISPLAY@（@NAME@）的发行目录。每个文件是什么、哪个能装飞牛：
+
+  techfunway-@NAME@-v<版本>-windows-amd64.zip        Windows：解压后跑「启动.bat」，或命令行 @NAME@ start
+  techfunway-@NAME@-v<版本>-macos-<架构>.tar.gz      macOS：解压后 ./@NAME@ start（这是网页服务，不是双击运行的程序）
+  techfunway-@NAME@-v<版本>-linux-<架构>.tar.gz      Linux：解压后 ./@NAME@ start
+  techfunway-@NAME@_v<版本>_x86.fpk / _arm64.fpk      飞牛 fnOS 应用中心安装包：只有 .fpk 能装飞牛
+  techfunway-@NAME@-v<版本>-docker-multiarch.oci.tar  Docker 镜像归档：不是飞牛包，别导入应用中心
+  docker-compose.v<版本>.yml                         Docker 编排，钉死本版本（推荐）
+  docker-compose.latest.yml                          Docker 编排，跟随最新版
+  CHANGELOG.md                                       本版本更新日志
+  SHA256SUMS                                         校验和：shasum -a 256 -c SHA256SUMS
+
+第一次用请先跑交互式 setup（逐项确认端口与数据目录），或直接看 README 的「安装与使用（零基础照着做）」。
+RELREADME
+
+tpl > "$OUT/Dockerfile" <<"DOCKERFILE"
+# 多阶段：Node 构建前端 → Go 构建后端（CGO + SQLite）→ Alpine 运行。
+# 只有构建镜像才用 Docker；日常编译走本机工具链（scripts/build-all.sh）。
+ARG VERSION=dev
+ARG APK_MIRROR=
+
+FROM node:22-alpine AS frontend
+WORKDIR /src/web
+COPY web/package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+ENV VITE_FNOS_APP=false
+RUN npm run build
+
+FROM golang:1.26-alpine AS backend
+ARG VERSION
+ARG APK_MIRROR=
+RUN if [ -n "$APK_MIRROR" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#$APK_MIRROR#" /etc/apk/repositories; fi \
+    && apk add --no-cache gcc musl-dev
+WORKDIR /src/server
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+COPY server/ ./
+RUN CGO_ENABLED=1 go build \
+    -ldflags "-s -w -X @MOD@/kit/version.Version=${VERSION} -X @MOD@/kit/version.AppName=techfunway-@NAME@" \
+    -o /out/@NAME@ .
+
+FROM alpine:3.20
+ARG APK_MIRROR=
+ENV TZ=Asia/Shanghai
+RUN if [ -n "$APK_MIRROR" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#$APK_MIRROR#" /etc/apk/repositories; fi \
+    && apk add --no-cache ca-certificates tzdata wget \
+    && adduser -D -u 1000 appuser
+WORKDIR /app
+COPY --from=backend /out/@NAME@ ./@NAME@
+COPY --from=frontend /src/web/dist ./www
+RUN mkdir -p /app/data && chown -R appuser:appuser /app
+USER appuser
+EXPOSE @PORT@
+VOLUME ["/app/data"]
+ENTRYPOINT ["/app/@NAME@"]
+CMD ["-port", "@PORT@", "-data-dir", "/app/data", "-web-dir", "/app/www", "-device-type", "docker"]
+DOCKERFILE
+
+tpl > "$OUT/deploy/docker-compose.yml" <<"COMPOSEV"
+services:
+  @NAME@:
+    image: techfunways/@NAME@:latest
+    container_name: @NAME@
+    restart: unless-stopped
+    ports:
+      - "@PORT@:@PORT@"
+    volumes:
+      - ./data:/app/data
+    environment:
+      TZ: Asia/Shanghai
+      DEVICE_TYPE: docker
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:@PORT@/api/health | grep -q ok"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+COMPOSEV
+
+tpl > "$OUT/deploy/docker-compose.latest.yml" <<"COMPOSEL"
+services:
+  @NAME@:
+    image: techfunways/@NAME@:latest
+    container_name: @NAME@
+    restart: unless-stopped
+    ports:
+      - "@PORT@:@PORT@"
+    volumes:
+      - ./data:/app/data
+    environment:
+      TZ: Asia/Shanghai
+      DEVICE_TYPE: docker
+COMPOSEL
+
 tpl > "$OUT/.gitignore" <<"GOSRC"
 tmp/*
 !tmp/.gitkeep
@@ -342,6 +813,24 @@ cd server && go mod tidy && go run . -port @PORT@ -data-dir ../data -log-console
 make build && make run   # 构建前自动校验打包元数据与 appmanifest.json 一致
 make gen                 # 从 server/appmanifest.json 重新派生 VERSION / app.json / fnpack/manifest
 ```
+
+## 安装与使用（零基础照着做）
+
+> 它是一个**网页服务**，不是双击就能用的程序：装完先启动，再用浏览器打开页面。
+> 下面是骨架，起仓后请按技能 `readme-install-guide` 把九节补全（破除「双击」误解 →
+> 选安装方式 → Windows → macOS → Linux → Docker → 飞牛 fpk → 启动参数逐项大白话 →
+> 数据备份与升级 → 常见问题）。
+
+| 方式 | 拿到的文件 | 启动后访问 |
+|---|---|---|
+| Windows | `techfunway-@NAME@-v<版本>-windows-amd64.zip` | 解压后运行 `启动.bat`，浏览器开 `http://localhost:@PORT@` |
+| macOS | `techfunway-@NAME@-v<版本>-macos-<架构>.tar.gz` | `tar xzf …` → `./@NAME@ setup` → `./@NAME@ start --open` |
+| Linux | `techfunway-@NAME@-v<版本>-linux-<架构>.tar.gz` | 同上 |
+| Docker | `docker-compose.v<版本>.yml` | `docker compose up -d` |
+| 飞牛 fnOS | `techfunway-@NAME@_v<版本>_x86.fpk` 或 `_arm64.fpk` | 应用中心手动安装，从飞牛桌面打开 |
+
+**只有 `.fpk` 能装飞牛**；`-docker-multiarch.oci.tar` 是 Docker 镜像归档，
+导入应用中心会报「格式错误」。
 GOSRC
 
 tpl > "$OUT/AGENTS.md" <<"GOSRC"
@@ -357,6 +846,34 @@ tpl > "$OUT/AGENTS.md" <<"GOSRC"
 - fnpack 全目录（manifest + 生命周期脚本 + wizard + 桌面入口）都是清单派生产物，禁止手改；
   只有图标需要人工按技能 `icon-design` 放入 fnpack/ICON*.PNG 与 app/ui/images/。
 - 提交备注：`类型(@DISPLAY@)：备注`，全中文两字类型，见技能 `commit-notes`。
+
+## 家族硬约束（起仓第一天就要对，别等 review 返工）
+
+- **飞牛双入口**（2026-12-07）：直连 TCP 只跑 `/api/*` 与 www/ 前端（应用自身账号，
+  主动剥离 `X-Trim-*`，未知 API 一律 404 不回落 SPA）；网关 socket 只跑 `@GW@/api/*`
+  与 ui/ 前端（飞牛注入身份）。底座已内建：同时传 `-web-dir` 与 `-gateway-web-dir`
+  且两者不同即自动启用，**应用侧不要再自己拆路由**。
+- **交互式 setup 与后台守护**（2026-12-09，技能 app-setup）：`setup / start / stop /
+  restart / status` 与 `start --open`；配置存 `@NAME@.config.json`（0600、原子写），
+  PID 与日志落数据目录，启动后轮询 `/api/health` 就绪才算起来；停止前核对 PID 不误杀；
+  Windows 用 `启动.bat / setup.bat / 停止.bat`。
+- **前端**：禁止 `alert() / confirm() / prompt()`（用 ConfirmDialog / Toast / Modal）；
+  手机端一切控件紧凑（按钮 32~36px、卡片 p-2.5、输入框字号仍 ≥16px、触控热区 ≥40px）；
+  宽屏内页铺满侧栏之外的全部宽度，不要收窄成窄栏居中；登录用原生 `<form @submit.prevent>`
+  + `type="submit"` 让回车可提交（同表单其他按钮写 `type="button"`）；注册页
+  「首次使用说明」默认折叠。见技能 `mobile-ui`。
+- **打包与发版**（技能 app-release）：每次打包都要 Windows/Linux/macOS 三平台产物 +
+  签名飞牛包（x86/arm64），缺任一平台不得交付；产物名用 `macos-` 不用 `darwin-`；
+  镜像归档名带 `docker-` 前缀；发版必须推 Docker Hub 的 `v<版本>` 与 `latest` 两个 tag
+  并回拉验证；飞牛更新日志首行写版本号、四节齐全、不写「支持作者」。
+- **数据**：备份必须可恢复且支持本地上传恢复（技能 `backup-restore`）；迁移与升级要
+  整目录保护（库 + uploads/附件一起）、可校验、可回滚（2026-12-09）。
+- **差异化需求用业务配置控制**（2026-12-10）：同一功能因房东/场景不同要开关或调参时，
+  加一条业务配置，不要写死、不要复制两套逻辑，默认值必须保持现有行为。
+- **验收顺序**（2026-12-05）：先用默认端口 @PORT@ 本机起服务、无头浏览器真实点击，
+  再打飞牛包装到 151 x86 与 30 ARM 复核；本机 `99xx` 常驻实例不能代替 `89xx` 验收。
+- **交付前七维复查**：对需求 / 看边界 / 查安全 / 评性能 / 审可维护性 / 补测试 / 做监控，
+  证据写进需求清单与应用档案（父仓库 AGENTS.md 第十节）。
 GOSRC
 
 tpl > "$OUT/Makefile" <<"GOSRC"
@@ -364,7 +881,10 @@ GO ?= go
 APP := @NAME@
 LDFLAGS := -s -w -X @MOD@/kit/version.Version=$(shell cat VERSION) -X @MOD@/kit/version.AppName=techfunway-@NAME@
 
-.PHONY: build run test vet tidy gen check-meta
+# APPFORGE_DIR：底座仓库的本地位置，用来调前端门禁脚本；换机器时改这里或传变量。
+APPFORGE_DIR ?= ../appforge
+
+.PHONY: build build-web build-linux build-all build-docker build-docker-multi fnpack run setup start stop restart status test test-race web-check vet tidy gen check-meta
 # gen：从 server/appmanifest.json（+ CHANGELOG.md）派生 VERSION / app.json / fnpack/manifest
 gen:
 @TAB@cd server && $(GO) run @MOD@/cmd/gen-manifest -dir .. -write
@@ -373,10 +893,50 @@ check-meta:
 @TAB@cd server && $(GO) run @MOD@/cmd/gen-manifest -dir .. -check
 build: check-meta
 @TAB@cd server && CGO_ENABLED=1 $(GO) build -ldflags "$(LDFLAGS)" -o ../tmp/$(APP) .
+# build-web：只构建直连版前端（桌面与 Docker 的静态资源都来自这里）
+build-web:
+@TAB@VITE_FNOS_APP=false npm --prefix web ci --no-audit --no-fund
+@TAB@VITE_FNOS_APP=false npm --prefix web run build
+@TAB@rm -rf server/static/dist
+@TAB@mkdir -p server/static/dist
+@TAB@cp -R web/dist/. server/static/dist/
+# build-linux：本机架构 Linux 二进制，快速验证迁移与 CGO；正式产物走 build-all
+build-linux:
+@TAB@cd server && CGO_ENABLED=1 GOOS=linux GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS)" -o ../tmp/$(APP)-linux-amd64 .
+# build-all：Windows / Linux / macOS 三平台产物（2026-12-09 硬要求，测试包也不豁免）
+build-all: check-meta
+@TAB@bash scripts/build-all.sh
+# 只有构建镜像才用 Docker；编译 Go 一律本机工具链（2026-12-06 定调）
+build-docker:
+@TAB@docker build -t techfunways/@NAME@:$(shell sed 's/^v//' VERSION) -t techfunways/@NAME@:latest .
+build-docker-multi:
+@TAB@bash scripts/build-docker-multi.sh
+# fnpack：飞牛 x86_64 + arm64 签名包，带 www/ 与 ui/ 两套前端（2026-12-07 双入口）
+fnpack: check-meta
+@TAB@bash scripts/build-fnpack.sh both
 run: build
 @TAB@./tmp/$(APP) -port @PORT@ -data-dir ./data -log-console
+# setup：交互式配置向导（监听地址、端口、数据目录、前端目录、上传目录、日志模式…），
+# 实现全在底座 kit/daemon 里，本仓库不写守护代码（技能 app-setup）。
+setup: build
+@TAB@./tmp/$(APP) setup
+start: build
+@TAB@./tmp/$(APP) start --open
+stop:
+@TAB@./tmp/$(APP) stop
+restart:
+@TAB@./tmp/$(APP) restart
+status:
+@TAB@./tmp/$(APP) status
 test:
 @TAB@cd server && $(GO) test ./...
+# test-race：并发件（实时、调度、备份、通知）必须过竞态
+test-race:
+@TAB@cd server && $(GO) test -race -count=1 ./...
+# web-check：跑家族前端硬约束门禁（禁原生弹窗、登录回车提交、输入框字号、图标热区）。
+# 命中就按报告逐条改，不要关掉门禁。
+web-check:
+@TAB@node $(APPFORGE_DIR)/scripts/check-web-conventions.mjs web/src
 vet:
 @TAB@cd server && $(GO) vet ./...
 tidy:
@@ -407,7 +967,21 @@ jobs:
       - name: 打包元数据与真源一致性门禁
         run: cd server && go run @MOD@/cmd/gen-manifest -dir .. -check
       - run: cd server && go build ./...
-      - run: cd server && go test ./...
+      - name: 单测（含竞态）
+        run: cd server && go test -race -count=1 ./...
+      - name: 前端硬约束门禁（找不到底座脚本就明确跳过）
+        run: |
+          DIR="${APPFORGE_DIR:-../appforge}"
+          if [ -f "$DIR/scripts/check-web-conventions.mjs" ]; then
+            node "$DIR/scripts/check-web-conventions.mjs" web/src
+          else
+            echo "跳过前端门禁：把 APPFORGE_DIR 指到 appforge 仓库即可启用"
+          fi
+      - name: 桌面交叉编译冒烟（CGO 关掉只验语法与依赖）
+        run: |
+          cd server
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./...
 GOSRC
 
 # 顺序有讲究：go run 依赖 go.sum，必须先 tidy 再调 gen-manifest。
@@ -423,7 +997,30 @@ go mod tidy || self_check_failed "go mod tidy"
 gen_manifest -write || self_check_failed "派生打包元数据"
 go build ./... || self_check_failed "go build ./..."
 gen_manifest -check || self_check_failed "打包元数据一致性校验"
-echo "==> 通过（VERSION / app.json / fnpack/manifest 已从清单派生）"
+# 发行工具链自检：文件齐、脚本能过 bash -n、模板占位符没有漏网的。
+# 只验脚手架自己产出的文件；VERSION / app.json / fnpack 全目录由 gen-manifest 派生，
+# 上面已经用 gen_manifest -check 验过一致性。
+for required in CHANGELOG.md README.md AGENTS.md Dockerfile Makefile \
+  scripts/build-all.sh scripts/build-docker-multi.sh scripts/build-fnpack.sh scripts/RELEASE-README.txt \
+  deploy/docker-compose.yml deploy/docker-compose.latest.yml; do
+  [[ -f "$OUT/$required" ]] || self_check_failed "缺生成文件 $required"
+done
+for script in "$OUT"/scripts/*.sh "$OUT"/scripts/platform/*.sh; do
+  bash -n "$script" || self_check_failed "脚本语法 $script"
+done
+# Windows 入口必须是 CRLF，且三个脚本齐备（技能 app-setup 的平台入口一节）。
+for bat in "启动.bat" "setup.bat" "停止.bat"; do
+  [[ -f "$OUT/scripts/platform/$bat" ]] || self_check_failed "缺 $bat"
+  if [[ "$(head -1 "$OUT/scripts/platform/$bat" | tr -d '\r')" == "$(head -1 "$OUT/scripts/platform/$bat")" ]]; then
+    self_check_failed "$bat 不是 CRLF 换行"
+  fi
+done
+for derived in "$OUT"/Dockerfile "$OUT"/deploy/docker-compose.yml "$OUT"/deploy/docker-compose.latest.yml "$OUT"/Makefile "$OUT"/.gitea/workflows/ci.yml "$OUT"/scripts/build-all.sh "$OUT"/scripts/build-fnpack.sh "$OUT"/scripts/build-docker-multi.sh; do
+  if grep -q "@NAME@\|@MOD@\|@PORT@\|@GW@\|@DISPLAY@" "$derived"; then
+    self_check_failed "模板占位符残留 $derived"
+  fi
+done
+echo "==> 通过（VERSION / app.json / fnpack 全目录 / 发行脚本 / compose 都已生成并校验）"
 
 cat <<"GOSRC"
 
@@ -433,12 +1030,32 @@ cat <<"GOSRC"
   server/<包名>/            业务包：模型 + 分页列表 + 增改删 + 审计
   VERSION / app.json / fnpack/**（派生产物：manifest + 生命周期脚本 + wizard + 桌面入口，
   全部由 gen-manifest 从清单渲染，改清单后 make gen）
-  Makefile（gen / check-meta）/ CI（含一致性门禁）/ CHANGELOG / README / AGENTS / .gitignore / tmp/
+  Makefile（gen / check-meta / build-all / fnpack / setup / start / stop / restart / status）
+  scripts/build-all.sh + build-docker-multi.sh + build-fnpack.sh + platform/*.sh 与 启动.bat
+  Dockerfile / deploy/docker-compose*.yml / CHANGELOG / README / AGENTS / .gitignore / tmp/
+  server/main.go 已接 kit/daemon 守护子命令；业务包已示范 kit/businessconfig 注册与读取
 
-还没做（公共库不提供，必须人工补）：
-  1. 前端 web/：目前未抽包，从 smallgo/web 起步，按技能 mobile-ui 与 icon-design 调整
-  2. 图标：fnpack/ICON*.PNG 与 app/ui/images/icon_*.png（按技能 icon-design 渲染后放入）
-  3. 自建 Gitea 建仓并推送（见记忆 sub-repositories.md）
-  4. 父仓库 .gitignore 第 1 节补一行；按技能 app-analysis 建档案、更新 INDEX 总表与端口家族
-  5. 门户 techfunway-web 补介绍页；按技能 local-app-instance 建本机 99xx 实例
+还没做（底座不代劳，按顺序补齐）：
+  1. 前端 web/：底座不抽运行时组件库，但给了**可复制的模板与纯模块**（都在底座仓库 web/ 下）：
+     web/vue/ 六个 SFC（ConfirmDialog、Toast、Modal、SupportModal、LoginView、RegisterView）
+     复制进 web/src/components 与 web/src/views；web/api-response.js（统一响应解包与业务码文案，
+     含「HTTP 200 但回 HTML」的 SPA 回落拦截）、web/app-url.js（网关前缀 appHref：新窗口/整页
+     跳转必须走它，否则丢前缀）、web/control-sizes.js（手机端紧凑尺寸常量表）、
+     web/support-policy.js、web/sse-client.js 复制进 web/src/utils；写完跑 `make web-check`
+     过门禁。飞牛双入口要两套构建产物：直连版（VITE_FNOS_APP=false，base=/）与网关版
+     （VITE_FNOS_APP=true，VITE_BASE_PATH=@GW@/）——build-fnpack.sh 已按这个口径写好
+  2. 图标：design/ 母版 + web/public/ + fnpack/ICON*.PNG + fnpack/app/ui/images/ 四处分发
+     （技能 icon-design，scripts/build-fnpack.sh 会因缺图标直接拒绝打包）
+  3. 未发版能力的引用口径（**重要**）：双入口、启动就绪门禁、kit/daemon、kit/businessconfig
+     都只在底座 main 分支上，还没打 tag。直接按 @LIB@ 生成会拿到旧模板：飞牛包仍是
+     「单入口 + 起进程就返回」的老架构。所以要么先发 v0.0.7（并同步这里的 LIB_VERSION），
+     要么用 APPFORGE_LOCAL=$PWD/../appforge 生成、开发期保留 replace，
+     **提交前把 replace 行删掉换成正式版本号引用**（父仓库记忆 appforge-library.md 口径）
+  4. 父仓库建档：.gitignore 第 1 节加一行 <仓库名>/、.agents/apps/<仓库名>.md 档案、
+     .agents/requirements/apps/<仓库名>.md 需求清单、.agents/apps/INDEX.md 端口表登记
+  5. 建仓与推送：内网 Gitea 建仓（内网身份 + --local），发版库 GitHub/Gitee 用 techfunway 身份；
+     推外网前必须跑 .agents/skills/app-release/scripts/scan-public.py，退出码非 0 不许推
+  6. 本机常驻实例：用 .agents/skills/local-app-instance/scripts/new-local-instance.sh
+     建 develop/apps/<仓库名>/，端口按 89xx→99xx 换算（技能 local-app-instance）
+  7. 门户 techfunway-web 补介绍页；首个功能按技能 app-analysis 复核一致性后再打包
 GOSRC

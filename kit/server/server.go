@@ -17,6 +17,7 @@ import (
 	"github.com/TechFunWay/appforge/kit/apps"
 	"github.com/TechFunWay/appforge/kit/audit"
 	"github.com/TechFunWay/appforge/kit/backup"
+	"github.com/TechFunWay/appforge/kit/businessconfig"
 	"github.com/TechFunWay/appforge/kit/config"
 	"github.com/TechFunWay/appforge/kit/database"
 	"github.com/TechFunWay/appforge/kit/logger"
@@ -83,10 +84,21 @@ func Start() {
 	}
 	defer database.CloseDB(db)
 
+	// 业务配置（2026-12-10 全应用口径：差异化需求靠加一条配置，不是改代码或分叉版本）：
+	// 表随底座一起建，应用只需在自己的 init() 里 RegisterDefaults，不必再手写建表迁移。
+	businessconfig.RegisterModels()
+
 	if err := database.AutoMigrate(db); err != nil {
 		fmt.Printf("Failed to migrate database: %v\n", err)
 		os.Exit(1)
 	}
+	if err := businessconfig.Migrate(db); err != nil {
+		fmt.Printf("Failed to seed business configs: %v\n", err)
+		os.Exit(1)
+	}
+	// 业务配置表要进整目录数据包的必备表：缺了这张表的包不允许恢复，
+	// 否则应用回来一看配置全没了，等于把「可回滚」变成「回滚到坏状态」。
+	backup.RegisterBundleRequiredTable(businessconfig.TableName())
 
 	if err := database.RunUpgrades(db, version.Version, database.Upgrades); err != nil {
 		fmt.Printf("Failed to run upgrades: %v\n", err)
@@ -126,7 +138,12 @@ func Start() {
 		os.Exit(1)
 	}
 
-	r := NewRouter(cfg, db, jwtSecret)
+	// 飞牛双入口（2026-12-07 全应用口径）：显式给出与直连不同的 -gateway-web-dir
+	// 时，直连 TCP 与网关 socket 各用一套路由与前端——直连只提供 /api/* 与直连前端、
+	// 走应用自身账号；网关只提供 <前缀>/api/* 与网关前端、走飞牛注入身份。
+	// 只给一套前端时保持旧的单路由行为（直连端口把 / 重定向到网关前缀），
+	// 存量应用升级底座不会改变既有访问方式。
+	directRouter, gatewayRouter, dualEntry := entryRouters(cfg, db, jwtSecret)
 
 	// 匿名使用统计：即使启动级退出也初始化身份，确保赞赏端点不会空名上报。
 	// 启动禁用时不起心跳；运行时每次心跳都检查 stats_enabled。
@@ -144,9 +161,14 @@ func Start() {
 	logger.Info("========================================")
 	logger.Info("  %s %s", version.AppName, version.Version)
 	logger.Info("========================================")
+	logger.Info("  Listen:      %s", ListenAddress(cfg.Host, cfg.Port))
 	logger.Info("  Data Dir:    %s", cfg.DataDir)
 	logger.Info("  Database:    %s", cfg.DBPath)
-	logger.Info("  Web Dir:     %s", cfg.WebDir)
+	if dualEntry {
+		logger.Info("  Web Dir:     %s（直连） / %s（网关）", cfg.WebDir, cfg.GatewayWebDir)
+	} else {
+		logger.Info("  Web Dir:     %s", cfg.WebDir)
+	}
 	logger.Info("  Upload Dir:  %s", cfg.UploadDir)
 	if cfg.FnOSApp {
 		logger.Info("  Gateway:     %s", cfg.GatewayPrefix)
@@ -178,9 +200,13 @@ func Start() {
 
 	servers := make([]*http.Server, 0, len(listeners))
 	for _, listener := range listeners {
-		handler := http.Handler(r)
-		if !listener.IsFnOSGateway {
-			handler = newDirectHandler(r, cfg)
+		var handler http.Handler
+		if listener.IsFnOSGateway {
+			handler = gatewayRouter
+		} else if dualEntry {
+			handler = newDualDirectHandler(directRouter, cfg)
+		} else {
+			handler = newDirectHandler(directRouter, cfg)
 		}
 		srv := newHTTPServer(handler, listener.IsFnOSGateway)
 		servers = append(servers, srv)
@@ -223,6 +249,7 @@ func newDirectHandler(handler http.Handler, cfg config.Config) http.Handler {
 	}
 	prefix := strings.TrimSuffix(cfg.GatewayPrefix, "/") + "/"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stripGatewayHeaders(r)
 		if apps.RootFallback != nil && apps.RootFallback(w, r) {
 			return
 		}
@@ -232,6 +259,76 @@ func newDirectHandler(handler http.Handler, cfg config.Config) http.Handler {
 		}
 		handler.ServeHTTP(w, r)
 	})
+}
+
+// ListenAddress 把「监听地址 + 端口」拼成 net.Listen 要用的形式：
+// 空值与 0.0.0.0 / :: / * 一律按全部网卡（":端口"，与底座历史行为完全一致），
+// 其余按具体地址绑定（填 127.0.0.1 就只允许本机访问）。
+// 调用时机：listen() 绑端口；应用侧要打印访问地址时也可以复用。
+func ListenAddress(host string, port int) string {
+	h := strings.TrimSpace(host)
+	if h == "" || h == "0.0.0.0" || h == "::" || h == "*" {
+		return fmt.Sprintf(":%d", port)
+	}
+	return net.JoinHostPort(h, strconv.Itoa(port))
+}
+
+// entryRouters builds the routers for both fnOS entries.
+// In dual-entry mode the
+// direct listener gets its own router (own frontend, /api/* only) and the
+// gateway listener gets a gateway-scoped router; otherwise a single router
+// serves both, exactly as before.
+func entryRouters(cfg config.Config, db *gorm.DB, jwtSecret string) (direct, gateway *gin.Engine, dual bool) {
+	directCfg, gatewayCfg, dual := entryConfigs(cfg)
+	direct = NewRouterWithOptions(directCfg, db, jwtSecret, RouterOptions{FnOSDirectSide: dual})
+	if !dual {
+		return direct, direct, false
+	}
+	return direct, NewRouter(gatewayCfg, db, jwtSecret), true
+}
+
+// entryConfigs 按双入口口径拆出两套配置。dual 为 false 时两个返回值都等于入参，
+// 调用方继续用同一路由服务两个监听器（旧行为）。
+func entryConfigs(cfg config.Config) (direct, gateway config.Config, dual bool) {
+	if !cfg.DualEntry() {
+		return cfg, cfg, false
+	}
+	direct = cfg
+	direct.FnOSApp = false
+	direct.GatewaySocket = ""
+	direct.GatewayWebDir = ""
+	// 前缀本身留着：一是让直连侧能认出并拒绝网关命名空间，二是登出时要按
+	// 同一路径清掉网关注入的会话 Cookie（Cookie 不分端口）。
+	gateway = cfg
+	gateway.WebDir = cfg.GatewayWebDir
+	return direct, gateway, true
+}
+
+// newDualDirectHandler serves the direct TCP listener in dual-entry mode: the
+// gateway-prefixed namespace is not mounted here at all, so the listener only
+// exposes /api/* plus the direct frontend build. fnOS identity headers are
+// stripped because the direct port authenticates with the application's own
+// accounts (JWT / API key), never with injected gateway identity.
+func newDualDirectHandler(handler http.Handler, cfg config.Config) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stripGatewayHeaders(r)
+		if apps.RootFallback != nil && apps.RootFallback(w, r) {
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+}
+
+// stripGatewayHeaders removes every fnOS gateway identity header from a
+// direct-port request. The gateway socket marks its connections server-side
+// (see newHTTPServer), so a client that forges X-Trim-* on the TCP listener
+// must never reach the identity resolution code.
+func stripGatewayHeaders(r *http.Request) {
+	for name := range r.Header {
+		if strings.HasPrefix(strings.ToLower(name), "x-trim-") {
+			delete(r.Header, name)
+		}
+	}
 }
 
 type listenerBinding struct {
@@ -256,7 +353,7 @@ func newHTTPServer(handler http.Handler, fnOSGateway bool) *http.Server {
 }
 
 func listen(cfg config.Config) ([]listenerBinding, error) {
-	tcpListener, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Port))
+	tcpListener, err := net.Listen("tcp", ListenAddress(cfg.Host, cfg.Port))
 	if err != nil {
 		return nil, err
 	}
@@ -309,6 +406,12 @@ func removeGatewaySocket(path string) error {
 // API JSON responses keep their existing identity encoding.
 type RouterOptions struct {
 	CompressAPIJSON bool
+	// FnOSDirectSide marks the direct-listener half of the fnOS dual-entry
+	// split (2026-12-07 family rule). Such a router must not expose anything
+	// that belongs to the gateway: neither the login trampoline page nor the
+	// gateway-prefixed namespace. Only entryRouters sets it; applications
+	// building a single router leave it false and keep the old behavior.
+	FnOSDirectSide bool
 }
 
 // NewRouter builds the full API router (all middleware, routes and registered
@@ -331,6 +434,21 @@ func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts
 	r.Use(gin.Recovery())
 	r.Use(middleware.CORS(cfg.CORSOrigin))
 	r.Use(middleware.LimitJSONBody(1 << 20))
+
+	// 双入口的直连侧不挂网关命名空间：带着 /app/<包名>/ 前缀打直连端口一律 404，
+	// 既不回落 SPA，也不与网关侧路由重叠（2026-12-07 双入口验收项）。
+	if opts.FnOSDirectSide && cfg.GatewayPrefix != "" {
+		namespace := strings.TrimSuffix(cfg.GatewayPrefix, "/")
+		r.Use(func(c *gin.Context) {
+			path := c.Request.URL.Path
+			if path == namespace || strings.HasPrefix(path, namespace+"/") {
+				response.ErrorNotFound(c, "接口不存在")
+				c.Abort()
+				return
+			}
+			c.Next()
+		})
+	}
 
 	apiPrefix := "/api"
 	if cfg.FnOSApp {
@@ -410,6 +528,9 @@ func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts
 	// Config: public read is rate-limited; user config read & write require
 	// auth; system config read & metadata require admin.
 	sysconfig.RegisterRoutes(publicGroup, authGroup, adminGroup, db)
+
+	// 业务配置管理面：GET 给登录用户读渲染元数据，PUT 只给管理员改值（键与类型不可改）。
+	businessconfig.RegisterRoutes(authGroup, adminGroup, db)
 
 	// Security questions: forgot-password flow is public (rate limited); managing
 	// one's own questions requires auth.
@@ -491,17 +612,27 @@ func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts
 		// page exchanges the gateway session for a one-time ticket and hands the
 		// browser to the direct listener, injected here with the real service
 		// port, so every later API call stays authenticated.
-		appGroup.GET("/fnos-entry.html", func(c *gin.Context) {
-			data, err := os.ReadFile(filepath.Join(cfg.WebDir, "fnos-entry.html"))
-			if err != nil {
-				c.String(http.StatusNotFound, "未找到飞牛登录跳板页")
+		// 双入口的直连侧不得暴露 /fnos-entry.html（2026-12-07 双入口口径）；
+		// 单路由形态（普通部署与旧飞牛包）保持原样可访问。
+		if !opts.FnOSDirectSide {
+			appGroup.GET("/fnos-entry.html", func(c *gin.Context) {
+				data, err := os.ReadFile(filepath.Join(cfg.WebDir, "fnos-entry.html"))
+				if err != nil {
+					c.String(http.StatusNotFound, "未找到飞牛登录跳板页")
+					return
+				}
+				page := strings.ReplaceAll(string(data), "__APP_PORT__", strconv.Itoa(cfg.Port))
+				c.Header("Cache-Control", "no-store")
+				c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(page))
+			})
+		}
+		r.NoRoute(func(c *gin.Context) {
+			// 未知接口一律 404，绝不回落 SPA：前端 fetch 拿到 HTML 只会解析失败，
+			// 网关侧还会把不存在的路径当成页面暴露（2026-12-07 双入口验收项）。
+			if isAPIRequest(c) {
+				response.ErrorNotFound(c, "接口不存在")
 				return
 			}
-			page := strings.ReplaceAll(string(data), "__APP_PORT__", strconv.Itoa(cfg.Port))
-			c.Header("Cache-Control", "no-store")
-			c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(page))
-		})
-		r.NoRoute(func(c *gin.Context) {
 			if !cfg.FnOSApp || c.Request.URL.Path == strings.TrimSuffix(cfg.GatewayPrefix, "/") || strings.HasPrefix(c.Request.URL.Path, strings.TrimSuffix(cfg.GatewayPrefix, "/")+"/") {
 				// 带扩展名的路径只可能对应静态资源：缺失必须 404，不能把 SPA 壳
 				// 回给 JS/CSS 请求，让浏览器把 HTML 当脚本执行（存量应用升级白屏教训）。

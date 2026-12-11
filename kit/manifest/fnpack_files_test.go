@@ -68,7 +68,7 @@ func TestRenderFnpackFilesParameterizedLines(t *testing.T) {
 		"cmd/main": {
 			"./medcare",
 			`-gateway-prefix "/app/techfunway-medcare"`,
-			"Starting 用药管理 through the fnOS unified gateway and port ",
+			"Starting 用药管理 direct port ${PORT} and fnOS unified gateway ...",
 			"Stopping 用药管理 ...",
 			"TRIM_PKGVAR",
 		},

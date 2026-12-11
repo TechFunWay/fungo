@@ -17,7 +17,7 @@ func TestNewAppScaffoldDefaultDescriptionAndSelfCheck(t *testing.T) {
 		t.Skip("脚手架依赖 bash")
 	}
 	display := "审查笔记"
-	result := runNewApp(t, "review-notes", display, "8914")
+	result := runNewApp(t, "review-notes", display, "8921")
 
 	var manifest struct {
 		DisplayName string `json:"displayName"`
@@ -26,7 +26,7 @@ func TestNewAppScaffoldDefaultDescriptionAndSelfCheck(t *testing.T) {
 	}
 	readJSON(t, filepath.Join(result.output, "server", "appmanifest.json"), &manifest)
 	wantDesc := display + "：基于 AppForge 底座的应用（登录、权限、审计、备份、实时、统计由底座提供）"
-	if manifest.DisplayName != display || manifest.Desc != wantDesc || manifest.Port != 8914 {
+	if manifest.DisplayName != display || manifest.Desc != wantDesc || manifest.Port != 8921 {
 		t.Fatalf("生成清单不符: %#v", manifest)
 	}
 	if !strings.Contains(result.goLog, "run github.com/TechFunWay/appforge/cmd/gen-manifest -dir .. -write") ||
@@ -37,7 +37,46 @@ func TestNewAppScaffoldDefaultDescriptionAndSelfCheck(t *testing.T) {
 		t.Fatalf("自检命令残留模板占位符:\n%s", result.goLog)
 	}
 	assertFileContains(t, filepath.Join(result.output, "AGENTS.md"), "fnpack 全目录")
-	assertFileContains(t, filepath.Join(result.output, "Makefile"), "8914")
+	assertFileContains(t, filepath.Join(result.output, "Makefile"), "8921")
+
+	// 家族硬约束必须随骨架一起落地：飞牛双入口两套前端、三平台打包、启动参数口径。
+	// fnpack/cmd/main 本身由库模板派生（就绪门禁与 -gateway-web-dir），
+	// 那部分断言在 kit/manifest 的 fnpack_lifecycle_test.go 里，本用例只验脚手架自有产物。
+	fnpackScript := readFile(t, filepath.Join(result.output, "scripts", "build-fnpack.sh"))
+	for _, want := range []string{"tmp/fnos-direct-web", "tmp/fnos-gateway-web", "VITE_BASE_PATH=\"/app/techfunway-review-notes/\"", "fnpack_build"} {
+		if !strings.Contains(fnpackScript, want) {
+			t.Fatalf("生成的 build-fnpack.sh 缺 %q（双入口两套前端与签名口径）", want)
+		}
+	}
+	allScript := readFile(t, filepath.Join(result.output, "scripts", "build-all.sh"))
+	for _, want := range []string{"darwin/amd64", "windows/amd64", "linux/arm64", "LABEL=\"${GOOS/darwin/macos}\"", "zig", "SHA256SUMS"} {
+		if !strings.Contains(allScript, want) {
+			t.Fatalf("生成的 build-all.sh 缺 %q（三平台与校验和口径）", want)
+		}
+	}
+	for _, tc := range []struct{ rel, want string }{
+		{"scripts/build-all.sh", "techfunway-review-notes"},
+		{"scripts/build-docker-multi.sh", "techfunways/review-notes"},
+		{"scripts/build-fnpack.sh", "techfunway-review-notes"},
+		{"scripts/RELEASE-README.txt", "@DISPLAY@ 已渲染: 审查笔记"},
+		{"Dockerfile", "techfunway-review-notes"},
+		{"deploy/docker-compose.yml", "review-notes"},
+		{"deploy/docker-compose.latest.yml", "review-notes"},
+	} {
+		want := tc.want
+		if strings.HasPrefix(want, "@DISPLAY@ 已渲染: ") {
+			want = strings.TrimPrefix(want, "@DISPLAY@ 已渲染: ")
+		}
+		assertFileContains(t, filepath.Join(result.output, filepath.FromSlash(tc.rel)), want)
+	}
+	for _, want := range []string{"飞牛双入口", "交互式 setup", "macos-", "Docker Hub", "业务配置", "七维复查"} {
+		if !strings.Contains(readFile(t, filepath.Join(result.output, "AGENTS.md")), want) {
+			t.Fatalf("生成的 AGENTS.md 缺家族硬约束 %q", want)
+		}
+	}
+	if !strings.Contains(readFile(t, filepath.Join(result.output, "README.md")), "安装与使用（零基础照着做）") {
+		t.Fatal("生成的 README 缺零基础安装章节（父仓库 2026-12-02 硬要求）")
+	}
 }
 
 func TestNewAppScaffoldEscapesTemplateAndJSONValues(t *testing.T) {
@@ -46,7 +85,7 @@ func TestNewAppScaffoldEscapesTemplateAndJSONValues(t *testing.T) {
 	}
 	display := `研发 "A&B" | C:\笔记`
 	desc := `一句话 "甲&乙" | D:\apps\笔记`
-	result := runNewApp(t, "escaped-notes", display, "08914", desc)
+	result := runNewApp(t, "escaped-notes", display, "08921", desc)
 
 	var manifest struct {
 		DisplayName string `json:"displayName"`
@@ -54,7 +93,7 @@ func TestNewAppScaffoldEscapesTemplateAndJSONValues(t *testing.T) {
 		Port        int    `json:"port"`
 	}
 	readJSON(t, filepath.Join(result.output, "server", "appmanifest.json"), &manifest)
-	if manifest.DisplayName != display || manifest.Desc != desc || manifest.Port != 8914 {
+	if manifest.DisplayName != display || manifest.Desc != desc || manifest.Port != 8921 {
 		t.Fatalf("特殊字符未按原值进入清单: %#v", manifest)
 	}
 	assertFileContains(t, filepath.Join(result.output, "README.md"), display)
@@ -82,7 +121,7 @@ func TestNewAppScaffoldRejectsInvalidPortAndNewline(t *testing.T) {
 	}
 
 	output := filepath.Join(t.TempDir(), "must-not-exist")
-	cmd := exec.Command("bash", newAppScript(t), "newline-note", "第一\n第二", "8914", output)
+	cmd := exec.Command("bash", newAppScript(t), "newline-note", "第一\n第二", "8921", output)
 	if message, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(message), "不能包含换行") {
 		t.Fatalf("换行显示名未被明确拒绝: err=%v output=%s", err, message)
 	}
@@ -162,4 +201,71 @@ func assertFileContains(t *testing.T, path, want string) {
 	if !strings.Contains(string(data), want) {
 		t.Fatalf("%s 缺少 %q", path, want)
 	}
+}
+
+// 家族端口表里登记过的端口一律拒绝：新应用一建仓就撞端口，本机 99xx 换算与
+// 飞牛验收口径会一起错。FORCE_PORT=1 是显式越过的后门。
+func TestNewAppScaffoldPortGate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("脚手架依赖 bash")
+	}
+	blocked := filepath.Join(t.TempDir(), "must-not-exist")
+	message, err := exec.Command("bash", newAppScript(t), "dup-port", "测试", "8914", blocked).CombinedOutput()
+	if err == nil || !strings.Contains(string(message), "已在父仓库端口家族表里登记") {
+		t.Fatalf("已占用端口 8914 应被拒绝: err=%v output=%s", err, message)
+	}
+	if _, err := os.Stat(blocked); !os.IsNotExist(err) {
+		t.Fatalf("端口校验失败时不应创建目标目录: %v", err)
+	}
+
+	forced := filepath.Join(t.TempDir(), "forced")
+	cmd := exec.Command("bash", newAppScript(t), "forced-port", "测试", "8914", forced)
+	cmd.Env = append(scaffoldEnv(t), "FORCE_PORT=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("FORCE_PORT=1 应越过端口门禁: %v\n%s", err, out)
+	}
+	var manifest struct{ Port int }
+	readJSON(t, filepath.Join(forced, "server", "appmanifest.json"), &manifest)
+	if manifest.Port != 8914 {
+		t.Fatalf("强制复用的端口没进清单: %#v", manifest)
+	}
+}
+
+// 不传端口时取家族下一个可用位 8915（8914 已被家庭管家占用）。
+func TestNewAppScaffoldDefaultPortIsNextFree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("脚手架依赖 bash")
+	}
+	output := filepath.Join(t.TempDir(), "default-port")
+	cmd := exec.Command("bash", newAppScript(t), "default-port-app", "默认端口", "-", output)
+	cmd.Env = scaffoldEnv(t)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("默认端口生成失败: %v\n%s", err, out)
+	}
+	var manifest struct{ Port int }
+	readJSON(t, filepath.Join(output, "server", "appmanifest.json"), &manifest)
+	if manifest.Port != 8915 {
+		t.Fatalf("默认端口 = %d, want 8915", manifest.Port)
+	}
+}
+
+// scaffoldEnv 用假 go 让脚手架自检走完全程：本用例只验生成物，不真编译。
+func scaffoldEnv(t *testing.T) []string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeExecutable(t, filepath.Join(bin, "go"), "#!/bin/sh\nexit 0\n")
+	writeExecutable(t, filepath.Join(bin, "gofmt"), "#!/bin/sh\nexit 0\n")
+	return append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

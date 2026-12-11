@@ -7,7 +7,7 @@
 
 ## 为什么要有它
 
-TechFunWay 家族有 18 个自建应用，其中 9 个是 smallgo 框架实例。它们的 `server/go.mod` 模块名至今仍是
+TechFunWay 家族现有 19 个应用目录（含门户 techfunway-web 与内容库 self-media），其中 9 个是 smallgo 框架实例。它们的 `server/go.mod` 模块名至今仍是
 `smallgo/server`，框架层靠**复制**分发：2026-11-13 实测，22 个框架文件（3,407 行）在 9 个仓库里各存一份，
 与基线同源的代码合计约 4.9 万行，占这 9 个应用后端代码的 **47%**。改一处公共逻辑要改 9 遍，
 漂移靠 `check-sync.sh` 人工比对。
@@ -72,7 +72,7 @@ curl -s localhost:8080/api/version
 | 包 | 提供什么 |
 |---|---|
 | `kit/response` | 统一响应体 `{code, message, data}` |
-| `kit/config` | 启动参数与环境变量（`-port`、`-data-dir`、`-fnos-app`、`-gateway-prefix` 等） |
+| `kit/config` | 启动参数与环境变量（`-port`、`-data-dir`、`-web-dir`、`-gateway-web-dir`、`-fnos-app`、`-gateway-socket`、`-gateway-prefix` 等）；前端目录自动探测与 `DualEntry()` 双入口判据 |
 | `kit/version` | 构建信息、应用身份（`Identity` / `Configure`）与严格 SemVer `Compare` |
 | `kit/manifest` | **应用清单唯一真源**：`appmanifest.json` 的解析、大小写敏感校验、身份注入与打包元数据派生；JSON/shell 分上下文转义 |
 | `cmd/gen-manifest` | 构建期工具：从清单 + CHANGELOG.md 派生 `VERSION` / `app.json` 与**整个 fnpack 目录**（manifest、生命周期脚本、wizard、桌面入口、数据共享声明），`-check` 做一致性门禁 |
@@ -85,7 +85,7 @@ curl -s localhost:8080/api/version
 | `kit/sysconfig` | 运行期配置注册表（system/user 两级作用域、四种类型、internal 键不外泄） |
 | `kit/authz` | **「模块:动作」逐格权限决策引擎**：能力矩阵、角色默认、显式勾选覆盖、旧键展开、超管不可削减、gin 守卫（源自用药管理 2026-11-14 落地模式） |
 | `kit/audit` | 操作审计与导出 |
-| `kit/backup` | `VACUUM INTO` 快照、可配置自动备份频率、下载删除与**本地上传恢复**；上传和恢复共用 SQLite 头、完整性与 `users` 表校验，替换失败保留原库及 WAL/SHM |
+| `kit/backup` | `VACUUM INTO` 快照、可配置自动备份频率、下载删除与**本地上传恢复**；上传和恢复共用 SQLite 头、完整性与 `users` 表校验，替换失败保留原库及 WAL/SHM；**整目录数据包**（库 + uploads 等文件目录一起归档，逐文件 SHA256、必备表与引用核对、恢复前自动快照、失败逆序回滚、中断现场启动归位；默认关闭） |
 | `kit/update` | 版本检查（Gitee → GitHub 多渠道）与 fpk **自更新**（原子换装、回滚、re-exec） |
 | `kit/scheduler` | 定时任务（panic 恢复、启停顺序） |
 | `kit/realtime` | 每用户 SSE 推送（慢客户端丢弃旧帧，事件/心跳自动续期写超时） |
@@ -100,9 +100,81 @@ curl -s localhost:8080/api/version
 | `kit/recurrence` | **周期任务语义层**：interval/weekly/monthly/after_completion 纯函数推算（月末收敛）与每日扫描补算 |
 | `kit/ical` | **iCalendar 订阅出站**：RFC 5545 构建器（转义、75 字节折行）、只读订阅令牌（可吊销） |
 | `kit/cryptfield` | **字段加密**：AES-256-GCM，敏感列落库前 Seal、读出后 Open，域分隔防挪用 |
+| `kit/businessconfig` | **业务配置**：应用 `RegisterDefaults` 声明开关/参数，管理页按元数据自动渲染，管理员**只改值**；六种类型（含一条配置多字段的 json）、三层回落读取、写操作留审计。差异化需求优先加配置而不是改代码（2026-12-10 全应用口径） |
+| `kit/daemon` | **交互式 setup 与后台守护**：`<应用> setup / start [--open] / stop / restart / status`，配置 `<短名>.config.json`（绝对路径、0600、原子写）、PID 与日志落数据目录、启动轮询 `/api/health` 就绪、停止前核对可执行文件；Unix `Setsid`、Windows `DETACHED_PROCESS`（技能 `app-setup`） |
+| `kit/server` | **一键装配**：迁移、调度、实时、优雅退出；中间件与框架路由挂载；**飞牛双入口**（2026-12-07 口径）——给了不同的 `-gateway-web-dir` 就自动拆成直连 TCP（只 `/api/*` + 直连前端、剥离 `X-Trim-*`、不注册飞牛专属端点）与网关 socket（只 `<前缀>/api/*` + 网关前端）两套路由，未知 API 一律 404 不回落 SPA；只给一版前端时保持旧的单路由行为 |
 | `web/support-policy.js` | 无框架支持提示频次与按目标版本关闭策略（应用命名空间隔离、旧键迁移、存储失败降级） |
 | `web/sse-client.js` | 无框架 SSE 流解析与可取消有限重连（任意拆包、中文、CRLF、多行 data、401/403 不重试） |
+| `web/api-response.js` | 统一响应解包与错误映射：非 2xx、**HTTP 200 但回 HTML（SPA 回落）**、非法 JSON、业务码 1001–1007 全部翻成中文文案 + 动作建议（跳登录 / 提示 / 静默）；后端原始错误只进 `detail`，不直抛 UI |
+| `web/app-url.js` | 网关前缀下的地址拼接 `appHref()`：`window.open("/x")` 在 `@GW@/` base 下会丢前缀（contract 2026-10-11 打印页实测坑）；支持 query/hash、外链不误加、`__FNOS_GATEWAY__` 与显式 base 两种来源 |
+| `web/control-sizes.js` | 手机端紧凑口径的**常量表**（按钮/输入框/卡片/列表行/页头/底栏/徽标 + 输入框 ≥16px、热区 ≥40px、底栏 ≥44px），组件模板与门禁共用同一份数 |
+| `web/vue/` | 6 个 Vue3 SFC **模板**（ConfirmDialog / Toast / Modal / SupportModal / LoginView / RegisterView）：起仓时复制进应用 `web/src`，不是运行时依赖；合并 rental 与 medcare 两家能力并按家族规范补齐 |
+| `scripts/check-web-conventions.mjs` | 前端硬约束可执行门禁：原生弹窗、认证表单缺 `type="submit"`、同表单多 submit、输入元素小字号、纯图标按钮热区不足；纯 Node 零依赖，`make web-check WEB_TARGET=../<应用>/web/src` 可对任意应用跑 |
 
+## 飞牛双入口（新应用默认架构）
+
+2026-12-07 起所有新应用一律「直连 TCP + 网关 Unix socket」两套入口分开，底座已内建，
+应用侧只要**同时传两个前端目录**就自动启用（飞牛包模板 `fnpack/cmd/main` 已经这么传）：
+
+```bash
+./<应用> -fnos-app \
+  -web-dir "${APPDEST}/www" \          # 直连端口版：应用自身账号（JWT）
+  -gateway-web-dir "${APPDEST}/ui" \   # 网关前缀版：飞牛注入身份
+  -gateway-prefix "/app/techfunway-<仓库名>" -gateway-socket "${APPDEST}/app.sock"
+```
+
+启用后底座保证（`kit/server/dual_entry_test.go` 逐条锁死）：
+
+- 直连只提供 `/api/*` 与直连前端；网关只提供 `<前缀>/api/*` 与网关前端，两侧路径与鉴权边界不重叠；
+- 直连主动剥离客户端伪造的 `X-Trim-*`，且**不注册** `/api/auth/fnos/*` 与 `/fnos-entry.html`；
+- 两个入口的未知 API 一律返回 404 JSON，绝不把 SPA 壳回给 `fetch`；
+- 只给一版前端（不给 `-gateway-web-dir`）时保持旧的单路由行为：直连端口把 `/` 重定向到网关前缀。
+
+## 交互式 setup 与后台守护
+
+`server/main.go` 里一行接入（脚手架生成的应用已经带好）：
+
+```go
+manifest.MustParse(manifestData).Inject()   // 身份必须先注入：端口、文件名都从它派生
+
+if handled, err := daemon.HandleCommand(os.Args[1:]); handled {
+	if err != nil { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
+	return
+}
+config.Parse()
+server.Start()
+```
+
+```bash
+./<应用> setup            # 逐项确认端口、数据目录、前端目录…，默认后台启动并开浏览器
+./<应用> start --open     # 后台启动，轮询 /api/health 就绪才返回
+./<应用> status           # 是否在跑、访问地址、PID 与日志位置
+./<应用> stop / restart
+```
+
+PID、配置文件名与默认端口全部由应用身份派生（`kit/daemon/identity.go`），包内不写死任何
+应用名；Windows 用 `启动.bat` 双击即首次进 setup（脚手架生成 `scripts/platform/` 一套脚本）。
+
+## 业务配置（差异化需求靠加配置，不靠改代码）
+
+```go
+// 应用 init()：默认值 = 现有行为
+businessconfig.RegisterDefaults(businessconfig.Def{
+	Key: "meter_display", Name: "读数显示", Type: businessconfig.TypeJSON,
+	Enabled: true, Default: `{"amount_decimals":2}`,
+	Options: businessconfig.Options{Mode: businessconfig.JSONModeFixed, Fields: []businessconfig.JSONField{
+		{Key: "amount_decimals", Label: "小数位", Type: businessconfig.TypeNumber, Default: json.RawMessage("2")},
+	}},
+})
+
+// 业务代码：一行取到强类型值，脏值自动回落默认并记日志
+decimals := businessconfig.IntField(db, "meter_display", "amount_decimals", 2)
+```
+
+管理端点 `GET/PUT /api/business-configs` 由底座挂载：`GET` 返回渲染元数据（页面自动出控件），
+`PUT` 只接受 `{"items":[{"key":…,"value":…}]}`，改键、改类型、改标签一律 400。
+与 `kit/sysconfig` 的分工写在 `kit/businessconfig/doc.go`：部署/运维/底座自身 → sysconfig；
+本应用的业务开关 → businessconfig。
 ## 写业务模块
 
 ```go

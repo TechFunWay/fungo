@@ -83,7 +83,7 @@ func RequireSpaceRole(roles ...string) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		response.ErrorForbidden(c, "只有家庭管理员可以做这件事")
+		response.ErrorForbidden(c, AdminRequiredMessage)
 		c.Abort()
 	}
 }

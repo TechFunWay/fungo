@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-
 jobs:
   go:
     runs-on: ubuntu-latest
@@ -24,16 +23,44 @@ jobs:
         run: go vet ./...
       - name: build
         run: go build ./...
-      - name: 自更新 Windows 交叉编译
-        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./kit/update
-      - name: test
-        run: go test ./...
-      - name: 前端公共模块测试
-        run: node --test web/*.test.mjs
+      - name: 依赖整理无漂移
+        run: |
+          cp go.mod /tmp/go.mod.bak; cp go.sum /tmp/go.sum.bak
+          go mod tidy
+          diff -u /tmp/go.mod.bak go.mod && diff -u /tmp/go.sum.bak go.sum
+      - name: 自更新与守护 Windows 交叉编译
+        run: |
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./kit/update
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./kit/daemon/...
+      - name: 三平台编译冒烟
+        run: |
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./kit/daemon
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./kit/daemon
+      - name: 单测（含竞态；底座并发件多，race 是硬门槛）
+        run: go test -race -count=1 ./...
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: 前端公共模块与门禁测试
+        run: |
+          TESTS="$(ls web/*.test.mjs scripts/*.test.mjs 2>/dev/null)"
+          test -n "$TESTS" || { echo "没找到前端测试文件" >&2; exit 1; }
+          node --test $TESTS
+      - name: 前端硬约束门禁（底座自己的前端件）
+        run: node scripts/check-web-conventions.mjs web
+      - name: 外网脱敏门禁（本库公开，内网地址与真实工作区路径不许出现）
+        run: |
+          PATTERN="172[.]18[.][0-9]+[.][0-9]+|/Users/[A-Za-z0-9_.-]+/develop"
+          if grep -rnE "$PATTERN" kit cmd scripts web examples 2>/dev/null; then
+            echo "上面命中的内容含内网地址或真实工作区路径，必须先清掉" >&2; exit 1
+          fi
       - name: 示例应用可启动冒烟
         run: |
           go build -o /tmp/minimal ./examples/minimal
           /tmp/minimal -port 18080 -data-dir /tmp/d -disable-stats > /tmp/boot.log 2>&1 &
           sleep 3
           curl -fsS http://127.0.0.1:18080/api/version
+          curl -fsS http://127.0.0.1:18080/api/health
           kill %1
+      - name: 脚手架离线自测（假 go，只验生成物）
+        run: go test -count=1 ./scripts/...

@@ -1,0 +1,43 @@
+# vue/ 组件模板（复制进应用，不是运行时依赖）
+
+定位：起仓时把需要的文件复制成 `<应用>/web/src/components/<同名>.vue`
+（`LoginView.vue` / `RegisterView.vue` 复制到 `web/src/views/`）。
+**不发布成 npm 包、应用里不许 import 本目录**，复制后归应用自己维护、可继续按业务改。
+
+为什么是模板而不是运行时依赖：同名组件（ConfirmDialog / Toast / Modal / SupportModal）现在在 10 个仓库
+各存一份且正在漂移，而底座是 Go 库 + 零依赖纯 JS，不能把 Vue SFC 变成运行时耦合。
+先把「一份最成熟语义 + 全部硬约束」定成模板，新应用从此起步，存量应用改造时逐个对照收敛。
+
+## 文件清单
+
+| 文件 | 抄谁 | 合并/补了什么 |
+|---|---|---|
+| `ConfirmDialog.vue` | rental + medcare | v-model 与 Promise 式 `open()` 两套都用；`hideCancel`、`confirmType` 分色；自带引用计数滚动锁（不再依赖 utils/scroll-lock） |
+| `Toast.vue` | rental + medcare | 真正的**队列**（最多 3 条，两家原来都只有一条）、4 类语义色、重复消息 500ms 合并、模块级总线（api 层也能提示） |
+| `Modal.vue` | rental + medcare sheet | `size=small/md/lg`、`closable`、`sheetOnMobile`、footer 插槽；详情表格统一加边框与左右内边距 + 长文本换行；面板强制不透明 |
+| `SupportModal.vue` | rental 定稿版 | 按 2026-12-09 文案与一屏要求；消费底座 `support-policy.js` 的频次策略；金额步骤收进同一面板（medcare 原来是两层弹窗，装不进一屏） |
+| `LoginView.vue` | 各家拼 | 原生 `<form @submit.prevent>` + 按钮 `type="submit"`（回车可提交），同表单其它按钮 `type="button"`；手机端整卡紧凑、首屏居中；输入框 16px |
+| `RegisterView.vue` | rental 首次提示 | 「首次使用说明」默认折叠（`aria-expanded` + `v-show`），并记住展开选择；同样是 form + type=submit |
+
+## CSS 变量约定
+
+模板只用带 `--af-` 前缀的变量，并在**基础规则**里给兜底色值：
+`--af-surface` `--af-text` `--af-muted` `--af-border` `--af-primary` `--af-on-primary`
+`--af-danger` `--af-overlay` `--af-radius` `--af-shadow`（Toast 另用 `--af-success` `--af-error` `--af-warn` `--af-info`）。
+
+接入应用自己的深色 / 品牌主题时，在 `<应用>/web/src/styles/themes.css` 里把这些变量映射到应用令牌即可，**不用改组件内部**。
+
+## 已固化的三条硬约束
+
+1. **跨端都要生效的视觉写在基础规则**，媒体查询里只写「仅手机 / 仅桌面」的差异 ——
+   rental 曾把 `.dialog-panel` 写进 `@media (max-width: 767px)`，结果桌面端弹窗整体透明（记忆 modal-style-not-in-media-query.md）；
+2. **弹窗面板必须不透明**，玻璃拟态不许用在需要完全遮挡的浮层上；详情列有边框与内边距、长文本可换行（记忆 ui-delivery-review.md）；
+3. **输入框字号 >=16px、纯图标按钮热区 >=40px、底栏项 >=44px** 不随紧凑缩小（尺寸档位统一取 `../control-sizes.js`）。
+
+## 验收点（每个组件顶部注释里各写了一份）
+
+- 375x667：一屏装下，操作按钮第一屏可见，`scrollWidth <= clientWidth`（无横向滚动）；
+- 1280 桌面：面板不透明、有 1px 边框，桌面无回归；
+- 登录 / 注册：光标在用户名框、密码框分别按一次回车都要提交成功（无头浏览器各点一次）；
+- 支持作者：二维码 200px、容器 `max-w-[320px]`、说明与匿名计数各压成单行小字；
+- 复制完成后在应用里跑 `node <底座路径>/scripts/check-web-conventions.mjs web/src`，必须 0 命中。

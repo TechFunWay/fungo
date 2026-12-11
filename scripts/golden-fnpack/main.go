@@ -22,6 +22,17 @@ func main() {
 		os.Exit(2)
 	}
 	refDir := os.Args[1]
+
+	// 模板有意领先金样（medcare 线上文件）的位置：这些模板改动对应父仓库
+	// 后续定调，存量应用不迁移、不改代码，所以金样还是旧版；对照时单独计数，
+	// 不计入漂移，但必须打印出来让人看见，避免"金样永远不一致"变成无人过问的债。
+	intentionalAhead := map[string]string{
+		"cmd/main":             "就绪门禁改判健康响应体 code:0 + status:ok、去掉「网关 socket 建好即就绪」的短路、直连/网关两套前端目录（www 与 ui）与就绪超时可配（FNOS_READY_TIMEOUT）",
+		"cmd/install_callback": "安装回调显式 exec main start 并等待就绪（2026-12-07 飞牛就绪门禁）",
+		"cmd/upgrade_callback": "升级回调显式 exec main start 并等待就绪（2026-12-07 飞牛就绪门禁）",
+		"cmd/config_callback":  "配置回调改用 exec main restart，把退出码透传给飞牛（2026-12-07 飞牛就绪门禁）",
+	}
+
 	bad := 0
 	for _, name := range []string{"cmd/main", "cmd/config_callback", "cmd/config_init", "cmd/install_callback", "cmd/install_init", "cmd/port_config", "cmd/uninstall_callback", "cmd/uninstall_init", "cmd/upgrade_callback", "cmd/upgrade_init", "config/privilege", "config/resource", "app/ui/config", "wizard/config", "wizard/install", "wizard/uninstall", "wizard/upgrade"} {
 		want, err := os.ReadFile(filepath.Join(refDir, name))
@@ -38,6 +49,10 @@ func main() {
 		}
 		if string(got.Data) == string(want) {
 			fmt.Printf("一致    %s\n", name)
+			continue
+		}
+		if reason, ok := intentionalAhead[name]; ok {
+			fmt.Printf("领先    %s（金样 %d 字节 / 渲染 %d 字节）— 有意差异：%s\n", name, len(want), len(got.Data), reason)
 			continue
 		}
 		bad++

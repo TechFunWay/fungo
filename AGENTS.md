@@ -2,7 +2,8 @@
 
 - 定位：TechFunWay 家族的 **Go 应用底座库**，不是可部署应用；不监听端口、不打飞牛包、不发 Docker 镜像。
 - 模块：`github.com/TechFunWay/appforge`，Go 1.26，公共 API 全在 `kit/` 下。
-- 来源：2026-11-13 从 `smallgo/server` 基线分叉（21 个包、7,020 非测试行），除下表外代码原样保留；
+- 来源：2026-11-13 从 `smallgo/server` 基线分叉（**分叉时点**数字：21 个包、7,020 非测试行；
+  2026-12-11 实际为 31 个 `kit/*` 包），除下表外代码原样保留；
   **`smallgo` 仓库本身不做任何改动**，9 个存量应用也不迁移。
 
 ## 相对 smallgo 基线的改动
@@ -17,7 +18,7 @@
 | `kit/sysconfig` | `ConfigDef.DefaultFunc` + `DefaultValue()`，四处读取点改用 | **包 init() 早于应用 Configure**，`site_title` 会把占位身份写进数据库（已复现并修复） |
 | `kit/manifest` + `cmd/gen-manifest` | 新增（2026-11-15） | 应用清单 `appmanifest.json` 做身份与打包元数据唯一真源；VERSION / app.json / fnpack/manifest 派生 + CI 一致性门禁 |
 | 2026-11-27 审查改进 | 安全、备份、统计、SSE、迁移配置、自更新与脚手架成组修复 | 依据现有应用实测与公开 API 探针；完整清单见父仓库 `docs/appforge-review-2026-11-27.md`，当前未发布 |
-| `kit/qrcode` | 逻辑未改 | 保留为「怎么写业务模块」的范本 |
+| `kit/qrcode` | 2026-12-11 改掉「逐请求永久留存原文」：默认只存 sha256 前 8 位指纹 + 字节数 + 尺寸，原文留存改成 `qrcode_retain_content` 开关（默认关；打开后也有默认 7 天、硬上限 30 天），并按 `kit/audit` 模式挂清理任务 | 仍是「怎么写业务模块」的范本，且顺手示范「留存必须有保留期」 |
 | `examples/minimal` | 新增 | 演示注入身份 + 空白导入注册模块 |
 | 全仓 | `gofmt -w` | 基线有 3 个文件未过 gofmt，本仓库要求为零 |
 
@@ -25,7 +26,10 @@
 
 ```bash
 export GOCACHE=/tmp/gocache GOMODCACHE=/Users/<用户名>/go/pkg/mod   # 本机 HOME 被重定向，指到真实家目录的缓存
-make vet && make build && make test && make test-web
+make vet && make build && make test-race && make test-web
+make golden            # fnpack 模板与线上金样逐字节对照（GOLDEN_REF=../medcare/fnpack）
+make tidy-check        # go.mod / go.sum 与源码一致
+node scripts/check-web-conventions.mjs ../<应用>/web/src   # 对某个应用前端跑家族硬约束门禁
 gofmt -l kit examples cmd scripts   # 必须为空
 make run                     # 起 examples/minimal，默认 8080
 ```
@@ -41,4 +45,40 @@ make run                     # 起 examples/minimal，默认 8080
   `encoding/json` 的大小写不敏感匹配已被 Parse 显式拦截。
 - 默认值可能在 `Configure` 之前被读取的，一律用 `DefaultFunc` 延迟解析。
 - `kit/*` 导出符号遵守 semver；破坏性变更必须升主版本并在 CHANGELOG 写明迁移方法。
-- 本仓库不产飞牛包；CI 做 gofmt / vet / build / Go 测试、前端公共模块 Node 测试与自更新 Windows 交叉编译。
+- 本仓库不产飞牛包；CI 做 gofmt / vet / build / `go mod tidy` 漂移检查 / **`go test -race -count=1`** /
+  Windows 与 darwin、linux 交叉编译 / 前端公共模块 Node 测试 / 外网脱敏 grep 门禁。
+
+## 依赖分层（硬规矩，新增包先对号入座）
+
+```
+L0  response · version · utils · logger
+L1  config · database · sysconfig · auth · authz · cryptfield · eventbus · recurrence · audit
+     · daemon（只依赖 version，文件名与端口全部调用时解析）
+L2  middleware · user · security · upload · backup · update · stats · notify · ical · space
+     · apps · businessconfig（依赖 database/audit/sysconfig，仍是业务无关件）
+L3  server（唯一可 import 上面全部）
+L4  kit/qrcode：教学用「业务模块范本」，允许依赖 apps + sysconfig + scheduler；除 examples 与应用外别被引
+```
+
+- **只允许上层 import 下层，禁止向上 import、禁止成环**；同层之间尽量不 import。
+- `kit/*` 一律不许 import 任何应用仓库代码；业务示例只放 `examples/` 与 `kit/qrcode`。
+- 新增包先判「业务无关吗」，无关才进 `kit/`，并按上表放对层级，同时更新 README 包清单。
+- 违反分层等于给未来「某包毕业成独立模块仓」埋雷（父仓库口径：包→仓便宜，仓→包昂贵）。
+
+## 发版与推送
+
+**双远端与发版门禁全部写在 [RELEASE.md](RELEASE.md)**（2026-11-30 用户更正过：GitHub 是发版库，
+非发版绝不推送；发版时在 `github/main` 上合并 Gitea 链，不许强推；已推 tag 不可移动；
+发版必须同步 `scripts/new-app.sh` 的 `LIB_VERSION`）。
+
+## 全应用约定在底座的落点（改动前先确认别破坏）
+
+| 约定 | 底座落点 |
+|---|---|
+| 飞牛双入口（2026-12-07） | `kit/config`（`-gateway-web-dir` + `DualEntry()`）与 `kit/server`（`entryRouters`、直连剥离 `X-Trim-*`、未知 API 一律 404）；`tmpl/fnpack/cmd/main` 同时传 www 与 ui |
+| 启动必须等就绪（2026-12-07） | `tmpl/fnpack/cmd/main` 的 `probe_ready`/`wait_ready`（判 `code:0`+`status:"ok"`，socket 存在不算就绪，僵尸态算已退出）；`kit/daemon.WaitForHealthy`；有 `kit/manifest/fnpack_lifecycle_test.go` 三条脚本级回归 |
+| 交互式 setup 与守护（2026-12-09） | `kit/daemon` + 脚手架 `scripts/platform/`；文件名用身份**短名**（`<短名>.config.json`），别退回包名 |
+| 备份可恢复 + 整目录保护（2026-12-09） | `kit/backup` 单库恢复 + bundle 数据包（逐文件 SHA256、必备表、引用核对、恢复前快照、失败回滚、启动归位） |
+| 差异化用业务配置（2026-12-10） | `kit/businessconfig`（默认值 = 现有行为；PUT 只改值）；与 `kit/sysconfig` 的分工见 `kit/businessconfig/doc.go` |
+| 业务码分段 | `kit/response` 统一登记 1001–1099 归底座，应用从 2001 起；kit 包内不得再写裸字面量或硬编码业务身份词 |
+| 前端硬约束（禁原生弹窗、手机紧凑、登录回车） | `web/` 纯模块 + `web/vue/` 模板 + `scripts/check-web-conventions.mjs` 门禁（尚未接进应用 CI） |

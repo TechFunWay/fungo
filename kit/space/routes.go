@@ -195,9 +195,9 @@ func mapSpaceError(c *gin.Context, err error) {
 	case errors.Is(err, ErrSpaceNotFound):
 		response.ErrorNotFound(c, ErrSpaceNotFound.Error())
 	case errors.Is(err, ErrAlreadyInSpace):
-		response.Error(c, http.StatusConflict, 1006, ErrAlreadyInSpace.Error())
+		response.Error(c, http.StatusConflict, CodeAlreadyInSpace, ErrAlreadyInSpace.Error())
 	case errors.Is(err, ErrAlreadyInHome):
-		response.Error(c, http.StatusConflict, 1007, ErrAlreadyInHome.Error())
+		response.Error(c, http.StatusConflict, CodeSingleFamilySpace, ErrAlreadyInHome.Error())
 	case errors.Is(err, ErrInvalidRole):
 		response.ErrorBadRequest(c, err.Error())
 	case errors.Is(err, gorm.ErrRecordNotFound):

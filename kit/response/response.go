@@ -24,6 +24,19 @@ const (
 	CodeRegisterDisabled   = 1003
 )
 
+// 底座业务码集中登记处：1001–1099 归 AppForge，应用自定义码从 2001 起，
+// 不要在各 kit 包里再散开新常量（口径见父仓库 .agents/memory/api-error-messages.md）。
+const (
+	// CodeModuleDisabled 是被禁用模块的响应码（HTTP 404 + 本码，2026-11-29 设计 3.1）。
+	CodeModuleDisabled = 1004
+	// CodeLastSpaceAdmin 是「最后一个空间管理员不可降级/移除」（HTTP 422）。
+	CodeLastSpaceAdmin = 1005
+	// CodeAlreadyInSpace 是「该成员已在此空间中」（HTTP 409）。
+	CodeAlreadyInSpace = 1006
+	// CodeSingleFamilySpace 是「已属于一个家庭空间」（当前版本限一个，HTTP 409）。
+	CodeSingleFamilySpace = 1007
+)
+
 func Success(c *gin.Context, data interface{}) {
 	c.JSON(http.StatusOK, Response{
 		Code:    CodeSuccess,
