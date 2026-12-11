@@ -54,6 +54,84 @@
   - `cmd/install_callback`、`cmd/upgrade_callback` 显式 `exec main start` 并等待就绪
     （命令行 `install-fpk` 没有 `TRIM_*` 环境时跳过），`cmd/config_callback` 改 `exec main restart`
     把退出码透传给飞牛。
+- 新增 `kit/timeline`：**家庭时间线聚合件**（M2+）。一张全家族共用的 `timeline_events`
+  表把各模块的领域事件汇成一条可翻的历史；`Install(db, bus)` 订阅 `kit/eventbus` 自动镜像
+  （回调内 panic 隔离、落库失败只 WARN，绝不影响发布方），`Append(db, Entry)` 供业务显式写入。
+  **默认关闭**（`timeline_enabled` 默认 false）：开关关的是「自动留痕」，不是让数据永久留存——
+  `Append` 与保留期清理不受开关限制，否则「关了就永远不清」变成变相永久留存。
+  幂等用 `(space_id, dedup_key)` 唯一键 + `ON CONFLICT DO NOTHING`（dedup_key 可由 outbox 传入，
+  没给就按字段派生 sha256），重复投递只落一行。分页用 `(occurred_at, id)` 复合游标而不是
+  offset（翻页期间有新行进来不会漂移也不会重读）；`occurred_at` 写入侧统一收敛 UTC，
+  因为 SQLite 存的是文本、同偏移下字典序才等于时间序。
+  读取 `GET /api/timeline?space_id=` 与 `GET /api/spaces/:spaceId/timeline` 两条形状等价，
+  成员校验完全委托 `space.SpaceScope`（非成员与不存在的空间 **404 响应体逐字节一致**，
+  不暴露存在性）；开关关闭时 404 + 业务码 1004。保留期 `timeline_retention_days` 默认 90、
+  0=永久，清理任务每天 03:45 跑（与 audit 03:15、qrcode 03:35 错开夜间写峰）。覆盖率 94.4%。
+- 新增 `kit/search`：**全局搜索内核件**（M2+，需求 FR-107）。一个输入框搜遍全部启用模块，
+  第一版 LIKE 聚合、FTS5 作为可选后端预留（带 `-tags sqlite_fts5` 编译并跑通过，覆盖率 84.9%）。
+  模块在自己的 `SetupAuth` 里 `search.RegisterTable(search.Spec{...})` 声明「哪张表哪几列算正文、
+  谁能看到这一行」；底座 `GET /api/search?q=&module=&kind=&limit=&backend=` 限并发 4、每源独立
+  超时 1500ms、panic 隔离，**单源失败只降级**（响应带 `partial` 与逐源原因，不整单失败）。
+  权限口径是「**底座不猜权限**」：`Spec.Visible` 必填，没给可见性过滤直接 panic，
+  全员可见必须显式写 `Public: true`——杜绝「忘了加 space_id 条件，把全家数据搜给游客」；
+  被 `kit/apps` 停用的模块（含依赖链传递）不进结果且在 `skippedModules` 如实上报。
+  LIKE 安全：`EscapeLike` 转义 `% _ [ ]` 与转义符、SQL 一律带 `ESCAPE`、检索词归一（含全角与
+  NBSP）限 64 rune / 8 词、值全部参数绑定、表名列名走白名单正则（标识符没法绑定，只能挡），
+  注入用例跑完断言表行数不变。`contract_test.go` 用 gorm logger 断言「每源恰好一条 SQL」，
+  把「禁止 N+1」变成会红的测试而不是口头约定。性能是实测：2 万行单源 2ms、5 源并发 10ms、
+  20 万行 1ms（候选窗口截住，成本函数是「窗口×行宽」不是表大小），100 个测试 + 4 个基准，
+  覆盖率 82.5%；`layering_test.go` 钉死本包不许 import server/space/authz/config、
+  不许读 `version.Ident`、不许出现 `func init()`、不许写裸业务码。
+
+- `kit/server` 默认装配接上本轮四件：时间线（模型/配置/路由/清理，并把 `eventbus.Default`
+  镜像进去——应用自己 new 的总线仍可显式 `timeline.Install`）、全局搜索（`GET /api/search`）、
+  权限模板（建 `authz_templates` 表并在启动时回灌，回灌失败只 WARN 不拦启动：模板是管理页的
+  便利件，读不到只是少几个可套用的名字，判定链路照旧按成员 permissions 走）、
+  当前空间（`GET|PUT|DELETE /api/spaces/current`）。
+- **搜索的空间上下文用「尽力解析」而不是硬守卫**：`space.CurrentSpaceOptional` 解得出当前空间
+  就写进上下文、解不出原样放行。直接挂会 404 的 `CurrentSpaceScope` 会把不用空间语义的应用
+  （备忘录、用药管理这类单租户小工具）的搜索入口一起打死——那是把新功能做成破坏性变更。
+- `kit/backup` 数据包新增表改成**两档**：硬必备（缺失拒绝恢复）与「运行时提示表」
+  （缺失只 WARN）。此前底座把自己每轮新增的表登记成了硬必备，后果是用户升级应用后
+  再拿**升级前**打的备份包恢复会被整体拒绝（旧包里当然没有新表）——等于底座一升级
+  就把用户的历史备份判成废文件。现在底座新增表走 `RegisterBundleAdvisoryTable`，
+  `users`/`system_configs` 与业务模块的首日表仍是硬必备，两条都有回归用例。
+
+- `kit/authz` 新增**权限模板**（M2+，纯新增，`authz.go`/`guard.go` 一行未改）：把常用的一组
+  「模块:动作」能力键起个名字，逐格勾选界面一键套用、跨空间克隆成员显式勾选。
+  内置三件套 `follow_role`（permissions 写空串）/ `none`（写 `[]`）/ `all`（按矩阵权威顺序
+  展开全量键）不可覆盖不可删除；自定义模板 `RegisterTemplate` / `ReplaceTemplate` /
+  `UnregisterTemplate` / `GetTemplate` / `Templates`，可选落库（表 `authz_templates`，
+  **opt-in**：`authz.RegisterModels()` 才进底座迁移名单，只 import authz 用守卫的存量应用
+  升级后不会凭空多一张表；`LoadTemplates(db)` 启动回灌，脏行跳过记 WARN）。
+  展开与克隆**完全复用既有 `Encode`/`ParseOverride` 原语**，不造第二套 resolver——
+  `TemplatePermissions(key)` 展开结果与管理员手工勾选再 `Encode` 的结果逐字节一致，
+  `TemplateFromPermissions(raw)` + `RegisterTemplateFromPermissions` 一步把 A 空间成员的
+  显式勾选克隆成模板再套到 B 空间成员。登记时不对矩阵校验能力键（同一份模板可服务
+  家庭/个人两套清单），坏模板在 `GET /api/authz/templates` 里显示 `valid=false` + 原因，
+  而不是从界面消失。HTTP：`RegisterRoutes`（只读）/ `RegisterRoutesWithStore`（+维护）。
+  覆盖率 96.3%（31 用例，含 8 写 4 读并发登记/覆盖/删除/展开的 -race 演练）。
+
+- 新增 `kit/refuri`：**实体引用 URI 内核件**（M2+）。跨模块引用以前是一列自由文本
+  （通知的 `ref_uri` 就是这样），各模块各写格式，前端要跳转只能猜前缀。现在统一成
+  `模块:实体:ID` 三段：`Parse` 严格校验（小写名、ID 段大小写敏感因为可能是令牌、总长 160 /
+  ID 64 上限、非法字符一律拒），`RegisterEntityType` 让模块声明「我有哪些可引用实体、
+  中文名、详情页路由模板 `{id}`」，`RegisterResolver` 注册解析器把引用翻成标题与存在性。
+  失败语义分三档（未知类型 / 未注册解析器 / 解析器自身报错），调用方必须能区分
+  「对象已删（显示已失效）」与「查库失败（降级）」。**只 import 标准库**，属 L0 谁都能用。
+- `kit/apps` 模块装配协议扩展（M2+）：`App` 新增四个可选字段（零值安全，既有模块一行不用改）
+  ——`Requires`（依赖的模块 ID）、`Events`（发布/订阅的事件主题声明）、`Jobs`（定时任务声明）、
+  `Summary`（一句话说明）。配套新增：`Check()` 装配期校验（模块 ID 缺失/重复、依赖不存在、
+  自我依赖、依赖成环、路由前缀冲突、事件主题不合 `模块.实体.动作` 口径，**一次报全部**）；
+  `Ordered()` 按依赖拓扑排序（同层保持注册顺序，稳定可复现），`SetupAll` / `SetupProtectedAll` /
+  `MigrateAll` / `ShutdownAll` 全部改走这个顺序，关停按依赖倒序；`Unavailable(id)` 把「停用」沿
+  依赖链传递（依赖被停用 → 本模块事实不可用），`DisableGuard` 改用它并在 1004 文案里点名缺哪些
+  依赖；`MissingDependencies` / `DependencyGraph` 供前端提示「需要先开启 X」；
+  `GET /api/modules` 的每个模块新增 `available`/`missing`/`summary`/`requires`/`events`/`jobs` 字段，
+  `enabled`（自身开关）与 `available`（真的能用）分开，避免前端把「依赖没开」显示成正常入口。
+- `kit/server` 启动链路加一步 `apps.Check()`：装配有问题**直接启动失败**，不留到运行期随机 404
+  （依赖没装配好的模块继续跑只会写坏数据）。
+
 - `kit/config` 与 `kit/server` 新增 **`-host` 监听地址参数**（默认 `0.0.0.0` 全网卡，填 `127.0.0.1`
   只允许本机；环境变量 `HOST`，启动横幅打印实际绑定地址）。这是给 `kit/daemon` 交互式 setup
   「监听地址」那一问补的落点——底座原先没有 `-host`，问了也不生效。

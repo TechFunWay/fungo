@@ -83,7 +83,7 @@ curl -s localhost:8080/api/version
 | `kit/middleware` | 认证（Bearer / X-API-Key / 网关 Cookie）、限流、CORS、静态缓存头与 gzip 压缩 |
 | `kit/security` | 登录保护与安全问题 |
 | `kit/sysconfig` | 运行期配置注册表（system/user 两级作用域、四种类型、internal 键不外泄） |
-| `kit/authz` | **「模块:动作」逐格权限决策引擎**：能力矩阵、角色默认、显式勾选覆盖、旧键展开、超管不可削减、gin 守卫（源自用药管理 2026-11-14 落地模式） |
+| `kit/authz` | 能力矩阵与逐格授权（`模块:动作`），角色默认 + 成员显式覆盖两层判定、`Require` / `Guard` 中间件、**权限模板**（内置跟随角色 / 零权限 / 全部，自定义可落库与跨空间克隆，`GET /api/authz/templates`） |
 | `kit/audit` | 操作审计与导出 |
 | `kit/backup` | `VACUUM INTO` 快照、可配置自动备份频率、下载删除与**本地上传恢复**；上传和恢复共用 SQLite 头、完整性与 `users` 表校验，替换失败保留原库及 WAL/SHM；**整目录数据包**（库 + uploads 等文件目录一起归档，逐文件 SHA256、必备表与引用核对、恢复前自动快照、失败逆序回滚、中断现场启动归位；默认关闭） |
 | `kit/update` | 版本检查（Gitee → GitHub 多渠道）与 fpk **自更新**（原子换装、回滚、re-exec） |
@@ -93,13 +93,16 @@ curl -s localhost:8080/api/version
 | `kit/upload` | 上传目录与静态服务 |
 | `kit/utils` | 分页、CSV/JSON 导出（Excel 安全 BOM、公式注入防护、可信数值单元格与时间戳文件名） |
 | `kit/qrcode` | 二维码模块，同时是「怎么写一个业务模块」的范本 |
-| `kit/apps` | 模块注册表：`Setup` / `Migrate` / `Shutdown` 生命周期；可选 `RootFallback` 直连根路径扩展；模块装配运行面（`GET /api/modules` 导航元数据、管理员启停端点、`DisableGuard` 禁用守卫 404+1004、`IsDisabled` 空转检查） |
+| `kit/apps` | 模块注册表与装配运行面：`Setup/SetupAuth/SetupAdmin/Migrate/Shutdown` 生命周期、**依赖声明 `Requires` + 事件/任务声明 + `Check()` 装配期校验**（ID 重复、依赖缺失、成环、前缀冲突一次报全部）、按依赖拓扑排序装配与倒序关停、`GET /api/modules` 导航元数据、管理员启停端点、`DisableGuard` 404+1004（停用沿依赖链传递）、`IsDisabled` / `Unavailable` 空转检查、可选 `RootFallback` 直连根路径扩展 |
 | `kit/space` | **空间域**：用户↔空间↔成员↔角色（软删除复活、最后一名管理员守卫）；`SpaceScope` 两层守卫第一层（非成员 404 不暴露存在性） |
 | `kit/eventbus` | **领域事件总线**：`module.entity.action` 三段主题、同步分发 + panic 隔离、通配订阅（时间线落库） |
 | `kit/notify` | **通知中心**：站内 + Webhook 渠道、配置加密、偏好开关、节流合并、投递落库与重启续跑重试 |
 | `kit/recurrence` | **周期任务语义层**：interval/weekly/monthly/after_completion 纯函数推算（月末收敛）与每日扫描补算 |
 | `kit/ical` | **iCalendar 订阅出站**：RFC 5545 构建器（转义、75 字节折行）、只读订阅令牌（可吊销） |
 | `kit/cryptfield` | **字段加密**：AES-256-GCM，敏感列落库前 Seal、读出后 Open，域分隔防挪用 |
+| `kit/refuri` | **实体引用 URI**：`模块:实体:ID` 三段式的解析与校验、可引用类型注册（中文名 + 路由模板）、解析器注册（把引用翻成标题与存在性）；跨模块引用不再各写自由文本 |
+| `kit/timeline` | **家庭时间线**：一张跨模块共用的 `timeline_events`，订阅事件总线自动镜像 + 业务显式 `Append`；`GET /api/timeline` 按空间 + 复合游标分页读取，默认关闭、按保留期自动清理 |
+| `kit/search` | **全局搜索**：模块注册可搜索源（表/列/可见性回调必填），底座聚合 `GET /api/search`；LIKE 第一版 + FTS5 可选后端自动降级，单源失败只降级不整单失败 |
 | `kit/businessconfig` | **业务配置**：应用 `RegisterDefaults` 声明开关/参数，管理页按元数据自动渲染，管理员**只改值**；六种类型（含一条配置多字段的 json）、三层回落读取、写操作留审计。差异化需求优先加配置而不是改代码（2026-12-10 全应用口径） |
 | `kit/daemon` | **交互式 setup 与后台守护**：`<应用> setup / start [--open] / stop / restart / status`，配置 `<短名>.config.json`（绝对路径、0600、原子写）、PID 与日志落数据目录、启动轮询 `/api/health` 就绪、停止前核对可执行文件；Unix `Setsid`、Windows `DETACHED_PROCESS`（技能 `app-setup`） |
 | `kit/server` | **一键装配**：迁移、调度、实时、优雅退出；中间件与框架路由挂载；**飞牛双入口**（2026-12-07 口径）——给了不同的 `-gateway-web-dir` 就自动拆成直连 TCP（只 `/api/*` + 直连前端、剥离 `X-Trim-*`、不注册飞牛专属端点）与网关 socket（只 `<前缀>/api/*` + 网关前端）两套路由，未知 API 一律 404 不回落 SPA；只给一版前端时保持旧的单路由行为 |

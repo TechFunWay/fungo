@@ -350,6 +350,13 @@ func prepareBundleRestore(db *gorm.DB, dataDir, source string) (string, *BundleM
 		_ = os.RemoveAll(staging)
 		return "", nil, fmt.Errorf("暂存数据库校验失败: %w", err)
 	}
+
+	// 「运行时提示表」缺失只告警不阻断：底座每加一张新表，都不该把升级之前打的
+	// 历史备份判成废文件（2026-12-11 定口径）。真正必须有的表（users / system_configs
+	// 与业务模块自己从第一天就有的表）仍由 inspectBundleDatabase 硬拦。
+	if missing := bundleMissingTables(stagedDB, bundleAdvisoryTablesSnapshot()); len(missing) > 0 {
+		logger.Warn("数据包里没有这些表（多半是旧版本打的包，恢复后会自动补建）：%s", strings.Join(missing, "、"))
+	}
 	missing, err := checkBundleReferences(stagedDB, func(tree string) (string, bool) {
 		for _, declared := range manifest.Trees {
 			if declared.Name == tree {

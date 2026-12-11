@@ -23,9 +23,15 @@
 //
 // All optional fields are zero-value safe; an app that only needs Setup is
 // fine. The dispatcher skips nil callbacks.
+//
+// Wiring order (M2+): routes, migrations and shutdown hooks all follow the
+// dependency order derived from App.Requires (registration order is the stable
+// tiebreaker). Call Check() before wiring so a missing dependency or a cycle
+// fails the boot instead of surfacing as a random 404 later.
 package apps
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -47,6 +53,18 @@ type App struct {
 	SetupAdmin  func(api *gin.RouterGroup, db *gorm.DB) // administrator-only route registration
 	Migrate     func(db *gorm.DB) error                 // optional one-off data migration (runs after AutoMigrate)
 	Shutdown    func()                                  // optional cleanup at process exit
+
+	// --- M2+ 装配协议扩展（全部可选，零值安全，既有模块一行不用改）---
+
+	// Requires 是本模块工作所依赖的其它模块 ID。装配顺序按依赖拓扑排序，
+	// 依赖缺失或成环由 Check 在启动阶段报错；停用会沿依赖链传递（见 Unavailable）。
+	Requires []string
+	// Events 声明本模块发布/订阅的事件主题，让跨模块联动在装配期可见。
+	Events []EventSpec
+	// Jobs 声明本模块注册的定时任务，便于「为什么 03:35 会动我的数据」可查。
+	Jobs []JobSpec
+	// Summary 是一句话功能说明，给 GET /api/modules 与前端模块管理页用。
+	Summary string
 }
 
 var registered []App
@@ -71,7 +89,7 @@ func All() []App {
 // without a Setup callback are skipped, so partially registered apps remain
 // valid during incremental migration.
 func SetupAll(api *gin.RouterGroup, db *gorm.DB) {
-	for _, a := range registered {
+	for _, a := range Ordered() {
 		if a.Setup != nil {
 			a.Setup(api, db)
 		}
@@ -83,7 +101,7 @@ func SetupAll(api *gin.RouterGroup, db *gorm.DB) {
 // separate preserves the original public Setup extension point while making
 // authorization requirements explicit for modular apps.
 func SetupProtectedAll(auth, admin *gin.RouterGroup, db *gorm.DB) {
-	for _, a := range registered {
+	for _, a := range Ordered() {
 		if a.SetupAuth != nil {
 			a.SetupAuth(auth, db)
 		}
@@ -97,10 +115,10 @@ func SetupProtectedAll(auth, admin *gin.RouterGroup, db *gorm.DB) {
 // migrations distinct from schema migration). Returns the first error; later
 // apps are not run.
 func MigrateAll(db *gorm.DB) error {
-	for _, a := range registered {
+	for _, a := range Ordered() {
 		if a.Migrate != nil {
 			if err := a.Migrate(db); err != nil {
-				return err
+				return fmt.Errorf("模块 %q 的数据迁移失败: %w", a.Name, err)
 			}
 		}
 	}
@@ -110,9 +128,10 @@ func MigrateAll(db *gorm.DB) error {
 // ShutdownAll invokes each app's optional Shutdown callback in reverse
 // registration order so dependencies that registered later clean up first.
 func ShutdownAll() {
-	for i := len(registered) - 1; i >= 0; i-- {
-		if registered[i].Shutdown != nil {
-			registered[i].Shutdown()
+	items := Ordered()
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Shutdown != nil {
+			items[i].Shutdown()
 		}
 	}
 }

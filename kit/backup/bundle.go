@@ -91,6 +91,9 @@ var (
 	bundleMetaMu           sync.RWMutex
 	bundleRegisteredDirs   []BundleDirSpec
 	bundleRegisteredTables []string
+	// bundleAdvisoryTables 是「运行时提示表」：本版本应用里有、旧包里没属正常，
+	// 缺失只记 WARN 不拦恢复（历史备份必须继续可用，2026-12-11 定口径）。
+	bundleAdvisoryTables []string
 
 	// bundleMaxUploadBytes 是上传数据包的请求体上限（2 GiB）。做成变量仅便于测试
 	// 用小上限覆盖；生产默认与 rental 全盘备份口径一致。
@@ -130,22 +133,49 @@ func RegisterBundleDir(name string, root ...string) {
 	bundleRegisteredDirs = append(bundleRegisteredDirs, BundleDirSpec{Name: name, Root: resolved})
 }
 
-// RegisterBundleRequiredTable 追加一张「数据包主库里必须存在」的表。
+// RegisterBundleRequiredTable 追加一张「数据包主库里必须存在」的表（硬必备）。
 // 调用时机：业务模块 init()（例如合同管家把 contracts 加进来）。
 // 失败语义：非法名忽略并打错误日志；表在待恢复的包里缺失时，校验阶段直接报错、不换库。
+//
+// 不要用这一档登记底座自己新增的表：硬必备会卡住「升级之前打的旧包」的恢复
+// （旧包里当然没有新表），等于底座一升级就把用户的历史备份判成废文件。
+// 底座新增表走 RegisterBundleAdvisoryTable；这一档只留给「本应用从第一天起就该有、
+// 缺了就说明这个包压根不是本应用的」业务表。
 func RegisterBundleRequiredTable(table string) {
+	registerBundleTable(&bundleRegisteredTables, table, "必需")
+}
+
+// RegisterBundleAdvisoryTable 追加一张「运行时提示表」：缺失只在恢复前记一条 WARN、
+// **不阻断恢复**。底座把自己每轮新增的表登记在这里（业务config 表、时间线表等），
+// 既保留「这个包比当前版本旧」的可见性，又不会把老备份变成装不回去的死档。
+//
+// 调用时机：底座装配（kit/server）或业务模块 init()。
+func RegisterBundleAdvisoryTable(table string) {
+	registerBundleTable(&bundleAdvisoryTables, table, "提示")
+}
+
+// registerBundleTable 是两档清单共用的去重追加。表名会被当标识符查 sqlite_master，
+// 非法名一律拒绝并记日志，绝不让一个坏名字影响恢复主流程。
+func registerBundleTable(list *[]string, table, label string) {
 	if !bundleTreeNamePattern.MatchString(table) {
-		logger.Error("忽略非法的数据包必需表名: %q", table)
+		logger.Error("忽略非法的数据包%s表名: %q", label, table)
 		return
 	}
 	bundleMetaMu.Lock()
 	defer bundleMetaMu.Unlock()
-	for _, existing := range bundleRegisteredTables {
+	for _, existing := range *list {
 		if existing == table {
 			return
 		}
 	}
-	bundleRegisteredTables = append(bundleRegisteredTables, table)
+	*list = append(*list, table)
+}
+
+// bundleAdvisoryTablesSnapshot 返回当前登记的提示表副本（调用方可安全持有）。
+func bundleAdvisoryTablesSnapshot() []string {
+	bundleMetaMu.RLock()
+	defer bundleMetaMu.RUnlock()
+	return append([]string(nil), bundleAdvisoryTables...)
 }
 
 // bundleRequiredTables 返回底座核心表 + 业务追加表。底座只要求 users 与 system_configs：
@@ -1140,6 +1170,48 @@ func inspectBundleDatabase(dbPath string, required []string) (integrity string, 
 		}
 	}
 	return results[0], tableCount, nil
+}
+
+// bundleMissingTables 只读探测一份 SQLite 库里缺了哪些给定表，用于「运行时提示表」告警。
+//
+// 与 inspectBundleDatabase 的硬校验刻意分开：这里**永不报错**，缺失只是信息，
+// 由调用方决定是记日志还是回给前端。任何打开/查询失败（库文件本身有问题、
+// 被别的进程锁住）一律返回 nil —— 提示性检查不该让恢复流程多出新的失败面，
+// 真正该拦的问题硬校验那一关已经拦下了。
+func bundleMissingTables(dbPath string, tables []string) []string {
+	if len(tables) == 0 {
+		return nil
+	}
+	dsn, err := bundleReadOnlyDSN(dbPath)
+	if err != nil {
+		return nil
+	}
+	probe, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
+	if err != nil {
+		return nil
+	}
+	sqlDB, err := probe.DB()
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = sqlDB.Close() }()
+	sqlDB.SetMaxOpenConns(1)
+
+	pattern := bundleTreeNamePattern
+	var missing []string
+	for _, table := range tables {
+		if !pattern.MatchString(table) {
+			continue
+		}
+		var n int
+		if err := sqlDB.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&n); err != nil {
+			continue
+		}
+		if n == 0 {
+			missing = append(missing, table)
+		}
+	}
+	return missing
 }
 
 // bundleReadOnlyDSN 把任意路径转成只读 file: URI。与 verifyBackupFile 同一套处理：

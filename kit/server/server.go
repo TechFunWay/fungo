@@ -16,20 +16,24 @@ import (
 
 	"github.com/TechFunWay/appforge/kit/apps"
 	"github.com/TechFunWay/appforge/kit/audit"
+	"github.com/TechFunWay/appforge/kit/authz"
 	"github.com/TechFunWay/appforge/kit/backup"
 	"github.com/TechFunWay/appforge/kit/businessconfig"
 	"github.com/TechFunWay/appforge/kit/config"
 	"github.com/TechFunWay/appforge/kit/database"
+	"github.com/TechFunWay/appforge/kit/eventbus"
 	"github.com/TechFunWay/appforge/kit/logger"
 	"github.com/TechFunWay/appforge/kit/middleware"
 	"github.com/TechFunWay/appforge/kit/notify"
 	"github.com/TechFunWay/appforge/kit/realtime"
 	"github.com/TechFunWay/appforge/kit/response"
 	"github.com/TechFunWay/appforge/kit/scheduler"
+	"github.com/TechFunWay/appforge/kit/search"
 	"github.com/TechFunWay/appforge/kit/security"
 	"github.com/TechFunWay/appforge/kit/space"
 	"github.com/TechFunWay/appforge/kit/stats"
 	"github.com/TechFunWay/appforge/kit/sysconfig"
+	"github.com/TechFunWay/appforge/kit/timeline"
 	"github.com/TechFunWay/appforge/kit/update"
 	"github.com/TechFunWay/appforge/kit/upload"
 	"github.com/TechFunWay/appforge/kit/user"
@@ -88,6 +92,10 @@ func Start() {
 	// 表随底座一起建，应用只需在自己的 init() 里 RegisterDefaults，不必再手写建表迁移。
 	businessconfig.RegisterModels()
 
+	// 权限模板（M2+）：自定义模板可以落库，表随底座一起建，
+	// 不打算用模板的应用只是多一张空表，行为完全不变（semver 只增不改）。
+	authz.RegisterModels()
+
 	if err := database.AutoMigrate(db); err != nil {
 		fmt.Printf("Failed to migrate database: %v\n", err)
 		os.Exit(1)
@@ -96,9 +104,21 @@ func Start() {
 		fmt.Printf("Failed to seed business configs: %v\n", err)
 		os.Exit(1)
 	}
+
+	// 把落库的权限模板回灌进内存注册表。这一步**刻意不拦启动**：
+	// 表刚建时是空的，老库升级时也允许读失败（模板是管理页的便利件，
+	// 读不到只是少几个可套用的名字，判定链路照旧按成员 permissions 走）。
+	if loaded, err := authz.LoadTemplates(db); err != nil {
+		logger.Warn("读取已保存的权限模板失败，本轮只用代码里登记的模板：%v", err)
+	} else if loaded > 0 {
+		logger.Info("已装载 %d 份权限模板", loaded)
+	}
 	// 业务配置表要进整目录数据包的必备表：缺了这张表的包不允许恢复，
 	// 否则应用回来一看配置全没了，等于把「可回滚」变成「回滚到坏状态」。
-	backup.RegisterBundleRequiredTable(businessconfig.TableName())
+	// 底座自己新增的表登记为「提示表」而不是硬必备：否则老版本打的数据包恢复不了。
+	backup.RegisterBundleAdvisoryTable(businessconfig.TableName())
+	backup.RegisterBundleAdvisoryTable("timeline_events")
+	backup.RegisterBundleAdvisoryTable("authz_templates")
 
 	if err := database.RunUpgrades(db, version.Version, database.Upgrades); err != nil {
 		fmt.Printf("Failed to run upgrades: %v\n", err)
@@ -131,6 +151,9 @@ func Start() {
 	// Keep database-backed operation history aligned with the administrator's
 	// log retention policy. The job is registered before scheduler.Start.
 	audit.RegisterCleanup(db)
+	// 时间线保留期清理（M2+）：sync.Once 幂等；不看开关——停用只是不再新增，
+	// 已有历史行照样按 timeline_retention_days 收，避免「关了就永远不清」。
+	timeline.RegisterCleanup(db)
 
 	jwtSecret, err := sysconfig.GetConfig(db, "jwt_secret", 0)
 	if err != nil || jwtSecret == "" {
@@ -551,6 +574,27 @@ func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts
 
 	// 空间域：建空间、成员管理（业务模块在各自路由上挂 space.SpaceScope）。
 	space.RegisterRoutes(authGroup, db)
+	// 当前空间（M2+）：/api/spaces/current 的读、切、清三件事。
+	// 必须挂在 space.RegisterRoutes 之后——两组路由在 /spaces 下
+	// 一个用静态段 current、一个用参数段 :spaceId，gin 1.7+ 支持这种同层混合；
+	// 顺序本身不影响匹配，但换 gin 大版本时要回来验一次（有冒烟用例兜着）。
+	space.RegisterCurrentSpaceRoutes(authGroup, db)
+	// 家庭时间线（M2+）：默认只挂查询端点；是否落库由 sysconfig 的 timeline_enabled
+	// 控制（默认关闭，存量应用零变化），事件镜像要应用把自己那条 bus 交给
+	// timeline.Install(db, bus) 才生效——底座不自造 bus，避免与应用自己的总线分裂成两条。
+	// 事件镜像：把底座默认事件总线（eventbus.Default，应用用 eventbus.Publish 就是它）
+	// 上的领域事件镜像成时间线行。开关 timeline_enabled 默认关闭，所以这一步对
+	// 存量应用是纯空转；Install 幂等，重复装配不会装出两份订阅。
+	timeline.Install(db, eventbus.Default)
+	timeline.RegisterRoutes(authGroup, db)
+
+	// 全局搜索（M2+）：一个输入框搜遍全部启用模块。挂在自己的子组上并串
+	// space.CurrentSpaceOptional —— 用「尽力解析」而不是 CurrentSpaceScope：
+	// 后者在用户不属于任何空间时 404，会打掉不用空间语义的应用的搜索入口。
+	// 解不出空间时搜索照旧可用，只是带空间语义的源返回空（失败关闭）。
+	searchGroup := authGroup.Group("")
+	searchGroup.Use(space.CurrentSpaceOptional(db))
+	search.RegisterRoutes(searchGroup, db)
 
 	// 通知中心：站内 + Webhook 渠道、偏好与重试任务（medcare 模式下沉）。
 	notify.RegisterRoutes(authGroup, adminGroup, db)

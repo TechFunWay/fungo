@@ -3,7 +3,7 @@
 - 定位：TechFunWay 家族的 **Go 应用底座库**，不是可部署应用；不监听端口、不打飞牛包、不发 Docker 镜像。
 - 模块：`github.com/TechFunWay/appforge`，Go 1.26，公共 API 全在 `kit/` 下。
 - 来源：2026-11-13 从 `smallgo/server` 基线分叉（**分叉时点**数字：21 个包、7,020 非测试行；
-  2026-12-11 实际为 31 个 `kit/*` 包），除下表外代码原样保留；
+  2026-12-11 实际为 34 个 `kit/*` 包），除下表外代码原样保留；
   **`smallgo` 仓库本身不做任何改动**，9 个存量应用也不迁移。
 
 ## 相对 smallgo 基线的改动
@@ -51,16 +51,18 @@ make run                     # 起 examples/minimal，默认 8080
 ## 依赖分层（硬规矩，新增包先对号入座）
 
 ```
-L0  response · version · utils · logger
+L0  response · version · utils · logger · refuri（只 import 标准库，跨模块引用统一格式）
 L1  config · database · sysconfig · auth · authz · cryptfield · eventbus · recurrence · audit
      · daemon（只依赖 version，文件名与端口全部调用时解析）
 L2  middleware · user · security · upload · backup · update · stats · notify · ical · space
-     · apps · businessconfig（依赖 database/audit/sysconfig，仍是业务无关件）
-L3  server（唯一可 import 上面全部）
+     · apps · businessconfig（仍是业务无关件）
+L3  server · timeline · search —— 跨模块聚合/装配件：允许 import L2（timeline 要 space 的
+     空间守卫、search 要 apps 的停用快照），除 server 与各应用外，任何 kit/* 不许 import 它们。
+     server 启动时先跑 apps.Check()，装配有问题直接失败
 L4  kit/qrcode：教学用「业务模块范本」，允许依赖 apps + sysconfig + scheduler；除 examples 与应用外别被引
 ```
 
-- **只允许上层 import 下层，禁止向上 import、禁止成环**；同层之间尽量不 import。
+- **只允许上层 import 下层，禁止向上 import、禁止成环**；同层之间尽量不 import（L3 的两个聚合件是显式例外，写在这里而不是悄悄发生）。
 - `kit/*` 一律不许 import 任何应用仓库代码；业务示例只放 `examples/` 与 `kit/qrcode`。
 - 新增包先判「业务无关吗」，无关才进 `kit/`，并按上表放对层级，同时更新 README 包清单。
 - 违反分层等于给未来「某包毕业成独立模块仓」埋雷（父仓库口径：包→仓便宜，仓→包昂贵）。
@@ -80,5 +82,34 @@ L4  kit/qrcode：教学用「业务模块范本」，允许依赖 apps + sysconf
 | 交互式 setup 与守护（2026-12-09） | `kit/daemon` + 脚手架 `scripts/platform/`；文件名用身份**短名**（`<短名>.config.json`），别退回包名 |
 | 备份可恢复 + 整目录保护（2026-12-09） | `kit/backup` 单库恢复 + bundle 数据包（逐文件 SHA256、必备表、引用核对、恢复前快照、失败回滚、启动归位） |
 | 差异化用业务配置（2026-12-10） | `kit/businessconfig`（默认值 = 现有行为；PUT 只改值）；与 `kit/sysconfig` 的分工见 `kit/businessconfig/doc.go` |
+| 跨模块引用（M2+） | `kit/refuri`（`模块:实体:ID` 三段式 + 类型注册表 + 解析器），时间线与搜索的 `subject_ref`/`route` 都走它 |
+| 模块装配与依赖（M2+） | `kit/apps` 的 `Requires`/`Events`/`Jobs` + `Check()`（`kit/server` 启动即校验）+ `Unavailable` 依赖链停用传递 |
+| 权限模板（M2+） | `kit/authz` 模板注册表与 `authz_templates` 落库；展开结果与手工勾选逐字节等价（`Encode`/`ParseOverride` 同一套原语） |
 | 业务码分段 | `kit/response` 统一登记 1001–1099 归底座，应用从 2001 起；kit 包内不得再写裸字面量或硬编码业务身份词 |
-| 前端硬约束（禁原生弹窗、手机紧凑、登录回车） | `web/` 纯模块 + `web/vue/` 模板 + `scripts/check-web-conventions.mjs` 门禁（尚未接进应用 CI） |
+| 前端硬约束（禁原生弹窗、手机紧凑、登录回车） | `web/` 纯模块 + `web/vue/` 模板 + `scripts/check-web-conventions.mjs` 门禁（应用 CI 需自行指向底座脚本） |
+
+## 模块装配协议（M2+，新增业务模块必读）
+
+```go
+apps.Register(apps.App{
+	Name:     "chores", DisplayName: "家务", RoutePrefix: "/chores",
+	Summary:  "家务轮值与积分",            // 模块管理页直接展示
+	Requires: []string{"space"},          // 依赖：装配顺序按它拓扑排序，依赖停用则本模块不可用
+	Events: []apps.EventSpec{             // 声明对外主题，排查联动时不必翻代码
+		{Topic: "chores.task.created", Publish: true, Description: "新建任务"},
+	},
+	Jobs: []apps.JobSpec{                 // 声明定时任务（名字与 scheduler.Job.Name 对齐）
+		{Name: "chores_daily", Schedule: "每天 03:30", Description: "生成当日任务"},
+	},
+})
+```
+
+- 事件主题必须是 `模块.实体.动作` 三段（与表前缀、路由前缀同用一个模块 ID，设计口径「模块 ID 是单一真源」）。
+- ID 重复、依赖不存在、自我依赖、成环、路由前缀冲突：`apps.Check()` 一次全报，`kit/server` 启动即失败。
+- 需要引用别的模块的对象时用 `kit/refuri`（`chores:task:42`），不要再发明自由文本格式。
+- 想让模块的行为在时间线里留痕：发事件即可（`eventbus.Publish`），底座 `kit/timeline` 会镜像；
+  不要自己在业务表上攒「操作历史」再各自开一个查询接口。
+- 搜索的可见性回调 `Spec.Visible` 必填、全员可见要显式 `Public: true`；空间上下文用
+  `space.CurrentSpaceOptional`（尽力解析），不要用会 404 的硬守卫，否则单租户应用入口被打死。
+- 数据包里新增表只登记 `backup.RegisterBundleAdvisoryTable`（提示档），
+  硬必备 `RegisterBundleRequiredTable` 只留给本应用首日就该有的表——否则老备份包恢复会被拒。

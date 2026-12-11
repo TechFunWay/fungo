@@ -25,8 +25,11 @@ type Event struct {
 	SpaceID    uint      `json:"space_id"`
 	ActorID    uint      `json:"actor_id"`
 	OccurredAt time.Time `json:"occurred_at"`
-	// RefURI 指向领域实体的统一引用（如 "chore_occurrence:42"），
-	// 让消费方不用 import 发布方的包就能回查。
+	// RefURI 指向领域实体的统一引用，形态必须是 kit/refuri 的三段式
+	// 「模块:实体:ID」（如 "chores:task:42"），让消费方不用 import 发布方的包就能回查。
+	// 本包不 import kit/refuri（总线要保持极低的依赖面），所以这里不校验形态；
+	// 需要收紧或反查标题时用 refuri.Parse / refuri.Resolve。
+	// 旧文档里的两段式示例（"chore_occurrence:42"）已废弃：底座里只允许一种引用写法。
 	RefURI string `json:"ref_uri"`
 	Data   any    `json:"data,omitempty"`
 }

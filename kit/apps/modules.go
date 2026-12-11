@@ -153,9 +153,16 @@ func DisableGuard() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		if state.snapshot()[segment] {
-			response.Error(c, http.StatusNotFound, CodeModuleDisabled,
-				"该模块已被管理员停用，需要的话请到系统设置里开启")
+		// Unavailable 而不是只看自身：依赖被停用时，本模块同样不可用
+		// （只判自身会放行到业务层，得到一串「依赖没装配」的内部错误）。
+		if Unavailable(segment) {
+			reason := "该模块已被管理员停用，需要的话请到系统设置里开启"
+			if !IsDisabled(segment) {
+				if missing := MissingDependencies(segment); len(missing) > 0 {
+					reason = "该模块依赖的功能未启用或缺失：" + strings.Join(missing, "、") + "；请到系统设置里开启后重试"
+				}
+			}
+			response.Error(c, http.StatusNotFound, CodeModuleDisabled, reason)
 			c.Abort()
 			return
 		}
@@ -170,21 +177,59 @@ type ModuleView struct {
 	Icon        string `json:"icon"`
 	RoutePrefix string `json:"route_prefix"`
 	NavPosition int    `json:"nav_position"`
-	Enabled     bool   `json:"enabled"`
+	// Enabled 只表示「自身未被停用」；Available 才是前端该不该显示入口——
+	// 依赖被停用时 Enabled 仍为 true、Available 为 false，界面可以提示原因，
+	// 而不是点进去吃一个 404。
+	Enabled   bool `json:"enabled"`
+	Available bool `json:"available"`
+	// Missing 是当下缺失或已停用的依赖模块 ID；前端据此提示「需要先开启 X」。
+	Missing []string `json:"missing,omitempty"`
+	// Summary / Requires / Events / Jobs 来自模块声明，供模块管理页解释「这个模块是什么、
+	// 依赖谁、会发哪些事件、跑哪些定时任务」，不用翻代码。
+	Summary  string      `json:"summary,omitempty"`
+	Requires []string    `json:"requires,omitempty"`
+	Events   []EventView `json:"events,omitempty"`
+	Jobs     []JobView   `json:"jobs,omitempty"`
+}
+
+// EventView 是事件声明的对外视图（结构体而不是原始 EventSpec，避免把内部字段外泄）。
+type EventView struct {
+	Topic       string `json:"topic"`
+	Publish     bool   `json:"publish"`
+	Description string `json:"description,omitempty"`
+}
+
+// JobView 是定时任务声明的对外视图。
+type JobView struct {
+	Name        string `json:"name"`
+	Schedule    string `json:"schedule,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 func listModuleViews() []ModuleView {
 	disabled := state.snapshot()
 	out := make([]ModuleView, 0, len(registered))
 	for _, a := range registered {
-		out = append(out, ModuleView{
+		view := ModuleView{
 			ID:          a.Name,
 			DisplayName: a.DisplayName,
 			Icon:        a.Icon,
 			RoutePrefix: a.RoutePrefix,
 			NavPosition: a.NavPosition,
 			Enabled:     !disabled[a.Name],
-		})
+			Available:   !Unavailable(a.Name),
+			Summary:     a.Summary,
+			Requires:    normalizeDeps(a.Name, a.Requires),
+		}
+		for _, e := range a.Events {
+			view.Events = append(view.Events, EventView{Topic: e.Topic, Publish: e.Publish, Description: e.Description})
+		}
+		for _, j := range a.Jobs {
+			view.Jobs = append(view.Jobs, JobView{Name: j.Name, Schedule: j.Schedule, Description: j.Description})
+		}
+		// Missing 依赖链解析要走一遍注册表，放在最后算一次就够（模块数量级很小）。
+		view.Missing = MissingDependencies(a.Name)
+		out = append(out, view)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].NavPosition != out[j].NavPosition {

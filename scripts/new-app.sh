@@ -229,6 +229,9 @@ import (
 @TAB@"@MOD@/kit/apps"
 @TAB@"@MOD@/kit/businessconfig"
 @TAB@"@MOD@/kit/database"
+@TAB@"@MOD@/kit/refuri"
+@TAB@"@MOD@/kit/search"
+@TAB@"@MOD@/kit/space"
 @TAB@"@MOD@/kit/sysconfig"
 
 @TAB@"github.com/gin-gonic/gin"
@@ -272,15 +275,58 @@ func init() {
 @TAB@@TAB@DisplayName: "@DISPLAY_JSON@",
 @TAB@@TAB@RoutePrefix: "/@PKG@",
 @TAB@@TAB@NavPosition: 100,
+@TAB@@TAB@Summary:     "@DESC_JSON@",
+@TAB@@TAB@// 依赖别的模块时才写 Requires，值必须是**已注册的应用自身模块 ID**：
+@TAB@@TAB@// 底座会按它做拓扑排序，被依赖模块停用则本模块一并不可用（GET /api/modules
+@TAB@@TAB@// 里 available=false 并给出 missing）。指向一个没注册的模块会启动即失败。
+@TAB@@TAB@// Requires: []string{"@PKG@_core"},
+@TAB@@TAB@// 发布/订阅的事件主题一律「模块.实体.动作」三段，与表前缀、路由前缀同源。
+@TAB@@TAB@// 发出去的事件会被底座 kit/timeline 自动镜像成家庭时间线行（开关默认关）。
+@TAB@@TAB@Events: []apps.EventSpec{
+@TAB@@TAB@@TAB@{Topic: "@PKG@.item.created", Publish: true, Description: "新建条目"},
+@TAB@@TAB@@TAB@{Topic: "@PKG@.item.deleted", Publish: true, Description: "删除条目"},
+@TAB@@TAB@},
 @TAB@@TAB@// SetupAuth 挂到认证组：未登录请求由底座中间件直接 401。
 @TAB@@TAB@// 公开接口用 Setup，仅管理员接口用 SetupAdmin。
 @TAB@@TAB@SetupAuth:     setupRoutes,
 @TAB@})
+
+@TAB@// 引用类型登记：别的模块要指向本模块的一条记录时，写 "@PKG@:item:42"（三段式，
+@TAB@// kit/refuri 统一解析与校验）。通知与时间线的跳转地址由这里的 Route 自动补，
+@TAB@// 前端不必硬编码各模块的路由形状。
+@TAB@refuri.RegisterEntityType(refuri.Type{
+@TAB@@TAB@Module: "@PKG@", Entity: "item", DisplayName: "@DISPLAY_JSON@条目",
+@TAB@@TAB@Route: "/@PKG@?id={id}", Description: "本模块的一条记录",
+@TAB@})
+
+@TAB@// 全局搜索源：登记之后用户在任何页面搜关键词都能命中本模块。
+@TAB@// Visible 是**必填**的——底座不猜权限，谁能看到哪一行必须与列表接口同口径，
+@TAB@// 否则搜索就成了越权读取的旁路。全员可见要显式写 Public: true。
+@TAB@search.RegisterTable(search.Spec{
+@TAB@@TAB@Module: "@PKG@", Kind: "item", Table: "@PKG@_items",
+@TAB@@TAB@Title: "title", Subtitle: "note",
+@TAB@@TAB@Columns: []search.Column{
+@TAB@@TAB@@TAB@{Name: "title", Weight: 3, MaxRunes: 120},
+@TAB@@TAB@@TAB@{Name: "note", Weight: 1, MaxRunes: 80},
+@TAB@@TAB@},
+@TAB@@TAB@Visible: func(tx *gorm.DB, q search.Request) *gorm.DB {
+@TAB@@TAB@@TAB@// 与 handleList 同一条口径：只看自己的条目。
+@TAB@@TAB@@TAB@return tx.Where("user_id = ?", q.UserID)
+@TAB@@TAB@},
+@TAB@})
+}
+
+// spaceIDOf 取当前空间：空间型应用由底座的当前空间/空间守卫中间件写进上下文，
+// 不用空间的单租户应用拿到 0，时间线会把它当「无空间维度」的行处理。
+func spaceIDOf(c *gin.Context) uint {
+@TAB@return c.GetUint("spaceID")
 }
 
 // setupRoutes 收到的 api 已由底座挂好认证与审计中间件。
 func setupRoutes(api *gin.RouterGroup, db *gorm.DB) {
-@TAB@g := api.Group("/@PKG@")
+@TAB@// CurrentSpaceOptional：能解析出当前空间就写进上下文（空间型应用），
+@TAB@// 解析不出也照常放行（单租户小工具）——本模块发事件时带 space_id 全靠它。
+@TAB@g := api.Group("/@PKG@", space.CurrentSpaceOptional(db))
 @TAB@g.GET("", handleList(db))
 @TAB@g.POST("", handleCreate(db))
 @TAB@g.PUT("/:id", handleUpdate(db))
@@ -303,14 +349,22 @@ type Item struct {
 @TAB@CreatedAt time.Time `json:"created_at"`
 @TAB@UpdatedAt time.Time `json:"updated_at"`
 }
+
+// TableName 用模块 ID 做前缀（设计口径：模块 ID 是单一真源——表前缀、路由前缀、
+// 事件主题、引用类型全用同一个 ID）。不显式声明的话 GORM 会给出一张叫 items 的表，
+// 多模块共用一个库时迟早撞名。
+func (Item) TableName() string { return "@PKG@_items" }
 GOSRC
 
 tpl > "$OUT/server/$PKG/handler.go" <<"GOSRC"
 package @PKG@
 
 import (
+@TAB@"strconv"
+
 @TAB@"@MOD@/kit/audit"
 @TAB@"@MOD@/kit/businessconfig"
+@TAB@"@MOD@/kit/eventbus"
 @TAB@"@MOD@/kit/response"
 @TAB@"@MOD@/kit/utils"
 
@@ -370,6 +424,16 @@ func handleCreate(db *gorm.DB) gin.HandlerFunc {
 @TAB@@TAB@@TAB@return
 @TAB@@TAB@}
 @TAB@@TAB@audit.Log(db, c, "@PKG@_create", "Item", item.ID, p.Title)
+@TAB@@TAB@// 发领域事件：主题与 kit/apps 里声明的一致，底座的 kit/timeline 会自动把它
+@TAB@@TAB@// 镜像成时间线行（开关默认关闭）；引用用 kit/refuri 的三段式，别的模块不必
+@TAB@@TAB@// import 本模块就能回查。事件发失败不影响业务写入——总线自己吞 panic 与错误。
+@TAB@@TAB@eventbus.Publish(eventbus.Event{
+@TAB@@TAB@@TAB@Topic:   "@PKG@.item.created",
+@TAB@@TAB@@TAB@SpaceID: spaceIDOf(c),
+@TAB@@TAB@@TAB@ActorID: userID,
+@TAB@@TAB@@TAB@RefURI:  "@PKG@:item:" + strconv.FormatUint(uint64(item.ID), 10),
+@TAB@@TAB@@TAB@Data:    map[string]interface{}{"title": item.Title},
+@TAB@@TAB@})
 @TAB@@TAB@response.Success(c, item)
 @TAB@}
 }
@@ -412,6 +476,12 @@ func handleDelete(db *gorm.DB) gin.HandlerFunc {
 @TAB@@TAB@@TAB@return
 @TAB@@TAB@}
 @TAB@@TAB@audit.Log(db, c, "@PKG@_delete", "Item", uint(id), "")
+@TAB@@TAB@eventbus.Publish(eventbus.Event{
+@TAB@@TAB@@TAB@Topic:   "@PKG@.item.deleted",
+@TAB@@TAB@@TAB@SpaceID: spaceIDOf(c),
+@TAB@@TAB@@TAB@ActorID: userID,
+@TAB@@TAB@@TAB@RefURI:  "@PKG@:item:" + strconv.Itoa(id),
+@TAB@@TAB@})
 @TAB@@TAB@response.Success(c, gin.H{"id": id})
 @TAB@}
 }
