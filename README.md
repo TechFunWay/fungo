@@ -104,6 +104,7 @@ curl -s localhost:8080/api/version
 | `core/dbdriver/drvsqlite` | SQLite 实现（默认链接）：PRAGMA 连接串、`VACUUM INTO` 快照、`wal_checkpoint`、`sqlite_master` 结构指纹与表/列/完整性内省 |
 | `core/dbdriver/drvmysql` | MySQL 实现（按需）：`information_schema` 结构指纹、多写连接池、DSN 缺 `charset=utf8mb4` 直接拒绝启动；物理快照报不支持（走 mysqldump / cmd/dbmigrate） |
 | `core/dbdriver/drvpostgres` | PostgreSQL 实现（按需）：`information_schema` + `pg_indexes` 结构指纹、`pg_advisory_lock` 类能力如实标注；物理快照同样报不支持 |
+| `core/migrate` | **跨库迁移引擎 + 管理端点**：逐表「清空→拷贝→双向行数核对→序列重置」，界面 API（drivers/plan/run）、cmd/dbmigrate、应用内 tools 三个入口共用；类型差异全部经驱动层逻辑类型词消化 |
 | `core/model` | **表元数据注册表**（纯件）：每张表在一处声明归属与数据包档位（必需/提示/不校验），备份校验、`GET /api/tables` 诊断、将来的 `cmd/dbmigrate` 都读这一份事实；重复冲突登记当场 panic |
 | `core/codes` | **业务码唯一真源**（纯件，零第三方依赖）：0 与 1001–1099 归底座、应用从 2001 起；命令行与单元测试引它而不是引 `core/response`（后者带 gin） |
 | `core/export` | **导出物纯逻辑**（纯件）：UTF-8 BOM、RFC 5987 下载文件名、CSV 转义与公式注入防护、时间戳文件名；`core/utils` 的 gin 封装只是它薄薄一层皮 |

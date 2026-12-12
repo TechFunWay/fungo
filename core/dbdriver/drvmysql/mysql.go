@@ -17,6 +17,7 @@ package drvmysql
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"sort"
@@ -133,4 +134,76 @@ func (driver) CountTables(db *gorm.DB) (int, error) {
 	var count int
 	err := db.Raw("SELECT count(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'").Scan(&count).Error
 	return count, err
+}
+
+// Columns 用 information_schema 取列并映射逻辑类型。
+//
+// extra 里的 auto_increment 标成 serial，与 pg 驱动同一逻辑类型词，
+// 迁移引擎据此在拷完后把计数器顶到 max+1。
+func (driver) Columns(sqlDB *sql.DB, table string) ([]dbdriver.Column, error) {
+	rows, err := sqlDB.Query("SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COALESCE(EXTRA, '') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION", table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []dbdriver.Column
+	for rows.Next() {
+		var name, dtype, nullable, extra string
+		if err := rows.Scan(&name, &dtype, &nullable, &extra); err != nil {
+			return nil, err
+		}
+		logical := mysqlLogicalType(dtype)
+		if strings.Contains(strings.ToLower(extra), "auto_increment") {
+			logical = "serial"
+		}
+		out = append(out, dbdriver.Column{Name: name, Type: logical, Nullable: strings.EqualFold(nullable, "YES")})
+	}
+	return out, rows.Err()
+}
+
+func mysqlLogicalType(dtype string) string {
+	switch strings.ToLower(dtype) {
+	case "tinyint", "smallint", "mediumint", "int", "bigint":
+		return "integer"
+	case "decimal":
+		return "numeric"
+	case "float", "double":
+		return "real"
+	case "char", "varchar":
+		return "text"
+	case "enum", "set":
+		return "text"
+	case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
+		return "bytes"
+	case "tinytext", "text", "mediumtext", "longtext":
+		return "text"
+	case "date":
+		return "date"
+	case "datetime", "timestamp":
+		return "datetime"
+	case "json":
+		return "json"
+	default:
+		return "other"
+	}
+}
+
+// bool 在 MySQL 是 tinyint(1)：按 DATA_TYPE=tinyint 归 integer，
+// 值转换层会结合目标列再判（见 core/migrate 的 convert 逻辑）。
+
+func (driver) AllTables(sqlDB *sql.DB) ([]string, error) {
+	rows, err := sqlDB.Query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
 }

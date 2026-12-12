@@ -232,3 +232,73 @@ func safeIdentifier(s string) bool {
 	}
 	return true
 }
+
+// Columns 读 PRAGMA table_info 并映射逻辑类型（未识别的归 other，迁移原值透传）。
+func (driver) Columns(sqlDB *sql.DB, table string) ([]dbdriver.Column, error) {
+	if !safeIdentifier(table) {
+		return nil, fmt.Errorf("sqlite: 非法表名 %q", table)
+	}
+	rows, err := sqlDB.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, table))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []dbdriver.Column
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt interface{}
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		out = append(out, dbdriver.Column{Name: name, Type: logicalType(ctype), Nullable: notnull == 0})
+	}
+	return out, rows.Err()
+}
+
+// logicalType 把声明类型文本归到逻辑类型词（affinity 口径，按包含判断）。
+func logicalType(decl string) string {
+	u := strings.ToUpper(decl)
+	switch {
+	case strings.Contains(u, "BOOL"):
+		return "bool"
+	case strings.Contains(u, "DATETIME"), strings.Contains(u, "TIMESTAMP"), strings.Contains(u, "TIME"):
+		return "datetime"
+	case strings.Contains(u, "DATE"):
+		return "date"
+	case strings.Contains(u, "CHAR"), strings.Contains(u, "TEXT"), strings.Contains(u, "CLOB"):
+		return "text"
+	case strings.Contains(u, "BLOB"):
+		return "bytes"
+	case strings.Contains(u, "JSON"):
+		return "json"
+	case strings.Contains(u, "UUID"):
+		return "uuid"
+	case strings.Contains(u, "INT"):
+		return "integer"
+	case strings.Contains(u, "DECIMAL"), strings.Contains(u, "NUMERIC"):
+		return "numeric"
+	case strings.Contains(u, "REAL"), strings.Contains(u, "FLOA"), strings.Contains(u, "DOUB"):
+		return "real"
+	default:
+		return "other"
+	}
+}
+
+func (driver) AllTables(sqlDB *sql.DB) ([]string, error) {
+	rows, err := sqlDB.Query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}

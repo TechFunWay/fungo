@@ -3,7 +3,7 @@
 - 定位：TechFunWay 家族的 **Go 应用底座库**，不是可部署应用；不监听端口、不打飞牛包、不发 Docker 镜像。
 - 模块：`github.com/TechFunWay/appforge`，Go 1.26，公共 API 全在 `core/` 下。
 - 来源：2026-11-13 从 `smallgo/server` 基线分叉（**分叉时点**数字：21 个包、7,020 非测试行；
-  2026-12-12 实际为 42 个 `core/*` 包（含驱动层 4 个）），除下表外代码原样保留；
+  2026-12-12 实际为 43 个 `core/*` 包（含驱动层 4 个与迁移引擎）），除下表外代码原样保留；
   **`smallgo` 仓库本身不做任何改动**，9 个存量应用也不迁移。
 
 ## 相对 smallgo 基线的改动
@@ -59,7 +59,7 @@ T2  驱动实现        dbdriver/drvsqlite（默认内置）· drvmysql · drvpo
 T3  底座基础件  config · daemon · database · eventbus · manifest · response · scheduler · utils
 T4  平台服务件  authz · ical · middleware · security · sysconfig · upload
 T5  领域能力件  apps · audit · notify · space · stats
-T6  业务与聚合件（可插拔件都在这里）  backup · businessconfig · qrcode · search · timeline · update · user
+T6  业务与聚合件（可插拔件都在这里）  backup · businessconfig · migrate · qrcode · search · timeline · update · user
 T7  装配件      server（只认 core/feature 注册表，一律不许直接 import T6 的可插拔件）
 ```
 
@@ -172,3 +172,19 @@ apps.Register(apps.App{
   老路（qrcode 手抄错表名静默漏删索引是本轮真机教训）。
 - 诊断：`GET /api/tables`（管理员）看全部声明；测试里污染性登记用
   `model.Snapshot()/Restore()` 做用例隔离（业务禁用 Restore）。
+
+## 跨库迁移纪律（core/migrate）
+
+- 迁移引擎只搬数据不造 DDL：目标表结构永远由应用模型 AutoMigrate 产生（结构单一真源）。
+- 引擎里**不许出现方言字面量**：跨库差异全部经 `dbdriver.SchemaIntrospector` 的逻辑类型词
+  （text/integer/bool/datetime/bytes/json/serial…）表达；新驱动必须实现 Columns/AllTables，
+  否则迁移对它是关闭的（宁可拒绝不可猜）。
+- serial 判定要同时认 pg 的 nextval 默认值与 identity 列（is_identity）——只认 nextval
+  会漏掉 GORM 新版建的 identity 表，迁移后第一条插入必撞主键（真机实测）。
+- MySQL 的 DATETIME 不接受零值时间：迁移后的应用插数据要写真实时间（测试数据同理），
+  这是数据库的约束不是引擎的锅，文档要写明。
+- 管理端点三条挂在 admin 组（前缀是 /api 本身：`/api/migrate/{drivers,plan,run}`，
+  与 backups 同层）；DSN 绝不留存——不回显、不落库、不进日志，错误消息统一 redact。
+- 目标非空一律拒绝；源库迁移期间被写过则该表回滚重跑——**宁可失败，不交半致数据**。
+- preset/dbswitch 是「换库能力」的一行开关（migrate + 两个服务型驱动），与 preset/standard 正交；
+  preset 两个包都已纳入 corecheck 治理（go list 扫 ./core/... ./preset/...，白名单登记依赖边）。

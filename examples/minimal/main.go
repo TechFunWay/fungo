@@ -19,6 +19,7 @@ import (
 	_ "github.com/TechFunWay/appforge/core/qrcode"
 	// 标准全家桶：空白导入即装配全部可插拔件（空间域、业务配置、时间线、搜索、
 	// 通知、备份、自更新、匿名统计）。不要哪件就删掉对应件——见 appforge/preset/standard。
+	_ "github.com/TechFunWay/appforge/preset/dbswitch"
 	_ "github.com/TechFunWay/appforge/preset/standard"
 	// 多数据库演示：应用代码与业务件完全不感知库种类，只要空白导入部署要用的驱动，
 	// 运行时靠 -db-driver / -db-dsn 切换（用户装哪个配哪个，业务代码一行不改）。

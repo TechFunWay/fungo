@@ -77,25 +77,30 @@ var Packages = []Pkg{
 	// T5
 	{"apps", 5, []string{"response", "sysconfig"}, false},
 	{"audit", 5, []string{"database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
-	{"notify", 5, []string{"cryptfield", "database", "feature", "logger", "realtime", "response", "scheduler", "sysconfig"}, false},
-	{"space", 5, []string{"authz", "database", "feature", "response", "sysconfig"}, false},
+	{"notify", 5, []string{"cryptfield", "database", "feature", "logger", "model", "realtime", "response", "scheduler", "sysconfig"}, false},
+	{"space", 5, []string{"authz", "database", "feature", "model", "response", "sysconfig"}, false},
 	{"stats", 5, []string{"feature", "response", "sysconfig", "version"}, false},
 
 	// T6
 	{"backup", 6, []string{"audit", "config", "database", "dbdriver", "dbdriver/drvsqlite", "feature", "model", "logger", "response", "scheduler", "sysconfig", "version"}, false},
 	{"businessconfig", 6, []string{"audit", "database", "feature", "model", "logger", "response", "version"}, false},
-	{"qrcode", 6, []string{"apps", "database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
+	{"qrcode", 6, []string{"apps", "database", "logger", "model", "response", "scheduler", "sysconfig", "utils"}, false},
 	{"search", 6, []string{"apps", "feature", "logger", "refuri", "response", "utils"}, false},
 	{"timeline", 6, []string{"database", "eventbus", "feature", "model", "logger", "response", "scheduler", "space", "sysconfig"}, false},
-	{"update", 6, []string{"audit", "config", "database", "feature", "logger", "response", "scheduler", "sysconfig", "version"}, false},
+	{"migrate", 6, []string{"database", "dbdriver", "feature", "logger", "model", "response"}, false},
+	{"update", 6, []string{"audit", "config", "database", "feature", "logger", "model", "response", "scheduler", "sysconfig", "version"}, false},
 	{"user", 6, []string{"audit", "auth", "database", "feature", "response", "sysconfig", "utils"}, false},
 
 	// T7
+	// preset 是「一行开关」聚合包：只允许空白导入，本身不导其他东西。
+	// 治理收编它们，preset 想多装件时会强制在这里登记依赖边。
+	{"preset/standard", 7, []string{"authz", "backup", "businessconfig", "notify", "search", "space", "stats", "timeline", "update"}, false},
+	{"preset/dbswitch", 7, []string{"migrate", "dbdriver/drvmysql", "dbdriver/drvpostgres"}, false},
 	{"server", 7, []string{"apps", "audit", "auth", "config", "database", "feature", "logger", "middleware", "model", "realtime", "response", "scheduler", "security", "sysconfig", "upload", "user", "version"}, false},
 }
 
 // OptionalFeatures 是可插拔件名单：core/server 直接 import 其中任何一个都算违规。
-var OptionalFeatures = []string{"authz", "backup", "businessconfig", "eventbus", "notify", "search", "space", "stats", "timeline", "update"}
+var OptionalFeatures = []string{"authz", "backup", "businessconfig", "eventbus", "migrate", "notify", "search", "space", "stats", "timeline", "update"}
 
 // Budget 是装配预算。数字来自实测，调上限必须同时写理由。
 type budget struct {
@@ -139,7 +144,7 @@ type Problem struct {
 // examples/ 的 import 以 "!outside:路径" 形式混在里面，由 Check 报错。
 // 失败语义：go list 跑不动就返回错误——拿不到真数据时绝不假装全绿。
 func LoadImports(root string) (map[string][]string, error) {
-	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{join .Imports \" \"}}", "./core/...")
+	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{join .Imports \" \"}}", "./core/...", "./preset/...")
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
@@ -148,17 +153,22 @@ func LoadImports(root string) (map[string][]string, error) {
 	deps := map[string][]string{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		parts := strings.SplitN(line, "\t", 2)
-		if len(parts) != 2 || !strings.HasPrefix(parts[0], SelfModule+"/core/") {
+		if len(parts) != 2 || !strings.HasPrefix(parts[0], SelfModule+"/") {
 			continue
 		}
-		self := strings.TrimPrefix(parts[0], SelfModule+"/core/")
+		self := strings.TrimPrefix(parts[0], SelfModule+"/")
+		if !strings.HasPrefix(self, "core/") && !strings.HasPrefix(self, "preset/") {
+			continue // cmd/ 与仓内其他包不纳入件治理
+		}
+		self = strings.TrimPrefix(self, "core/")
 		if _, ok := deps[self]; !ok {
 			deps[self] = nil
 		}
 		for _, imp := range strings.Fields(parts[1]) {
 			switch {
-			case strings.HasPrefix(imp, SelfModule+"/core/"):
-				if to := strings.TrimPrefix(imp, SelfModule+"/core/"); to != self {
+			case strings.HasPrefix(imp, SelfModule+"/core/") || strings.HasPrefix(imp, SelfModule+"/preset/"):
+				to := strings.TrimPrefix(strings.TrimPrefix(imp, SelfModule+"/"), "core/")
+				if to != self {
 					deps[self] = append(deps[self], to)
 				}
 			case strings.HasPrefix(imp, SelfModule+"/"):

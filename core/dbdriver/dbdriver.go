@@ -269,6 +269,9 @@ func Capabilities(db *gorm.DB) (Caps, error) {
 // 换库时逐个找容易找漏，找漏一次就是"校验通过但库是坏的"。
 type Introspector interface {
 	TableCount(sqlDB *sql.DB) (int, error)
+	Columns(sqlDB *sql.DB, table string) ([]Column, error)
+	// AllTables 返回库里全部用户表（升序，排除内部对象）——迁移以真实存在的表为准。
+	AllTables(sqlDB *sql.DB) ([]string, error)
 	TableExists(sqlDB *sql.DB, table string) (bool, error)
 	ColumnExists(sqlDB *sql.DB, table, column string) (bool, error)
 	// IntegrityCheck 返回库自检结论；第一个返回值是"ok"或问题摘要，调用方负责记日志。
@@ -286,4 +289,69 @@ func Introspect(name string) (Introspector, error) {
 		return nil, fmt.Errorf("%w：驱动 %s 未提供元数据内省", ErrUnsupported, name)
 	}
 	return it, nil
+}
+
+// Column 是跨方言的列描述（迁移/比对工具按列类型做值转换）。
+//
+// Type 统一为小写逻辑类型词（text/integer/real/numeric/bool/datetime/date/bytes/json/
+// uuid/other），由各驱动把自家类型名映射进来——上层引擎只认这套词，
+// 不许出现 if mysql 分支（与 Caps 同一原则）。认不出的归 other，迁移时原值透传。
+type Column struct {
+	Name     string
+	Type     string
+	Nullable bool
+}
+
+// SchemaIntrospector 是「结构内省」小接口：表清单与列类型。
+//
+// 为什么和 Introspector 分开：Introspector 含 integrity_check 这类文件库专属能力，
+// 服务型库不该实现整套；但迁移与诊断只需要结构信息——三个驱动都必须提供这两样。
+type SchemaIntrospector interface {
+	AllTables(sqlDB *sql.DB) ([]string, error)
+	Columns(sqlDB *sql.DB, table string) ([]Column, error)
+}
+
+// Columns 按当前连接驱动取某表的列清单。
+func Columns(db *gorm.DB, table string) ([]Column, error) {
+	if db == nil || db.Dialector == nil {
+		return nil, errors.New("dbdriver: 库句柄为空")
+	}
+	d, err := Get(db.Dialector.Name())
+	if err != nil {
+		return nil, err
+	}
+	it, ok := d.(SchemaIntrospector)
+	if !ok {
+		return nil, fmt.Errorf("%w：驱动 %s 未提供列内省", ErrUnsupported, d.Name())
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err2(sqlDB, err)
+	}
+	return it.Columns(sqlDB, table)
+}
+
+// err2 是类型小助手：让上面一行既能返回 sqlDB 又能透传错误。
+func err2(_ *sql.DB, err error) ([]Column, error) {
+	return nil, err
+}
+
+// AllTables 按当前连接驱动列出全部用户表。
+func AllTables(db *gorm.DB) ([]string, error) {
+	if db == nil || db.Dialector == nil {
+		return nil, errors.New("dbdriver: 库句柄为空")
+	}
+	d, err := Get(db.Dialector.Name())
+	if err != nil {
+		return nil, err
+	}
+	it, ok := d.(SchemaIntrospector)
+	if !ok {
+		return nil, fmt.Errorf("%w：驱动 %s 未提供表清单内省", ErrUnsupported, d.Name())
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	return it.AllTables(sqlDB)
 }

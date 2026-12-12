@@ -36,6 +36,14 @@ func RegisterModels(models ...interface{}) {
 	appModels = append(appModels, models...)
 }
 
+// AllModels 返回框架自带 + 各件/应用注册的全部模型（迁移工具据此在目标库 AutoMigrate 建表）。
+//
+// 返回副本：调用方不能改动注册表本体。
+func AllModels() []interface{} {
+	// 无锁：注册全部发生在包 init 阶段（先于 main），运行期只读。
+	return append(append([]interface{}(nil), coreModels...), appModels...)
+}
+
 // UserDeleteGuard lets an app keep the framework from deleting users that its
 // own records still reference (referential integrity the schema cannot
 // express, e.g. business data keyed by username). Guards run inside the user

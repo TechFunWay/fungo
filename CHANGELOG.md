@@ -67,6 +67,30 @@
 - 迁移守卫的隐性缺陷同日修掉：服务型库没有物理快照能力时，旧实现会**拒绝启动**——
   等于"换库后永远不能升级"；现在改为放行并 WARN 提示自行 pg_dump/mysqldump（cmd/dbmigrate 落地后接管）。
 
+### 换库拼图最后一块：cmd/dbmigrate 迁移引擎与界面 API
+
+- 新增 `core/migrate`（T6 件）：跨库数据迁移引擎。逐表在目标事务里「清空→流式批量拷贝→
+  当场核对目标行数→回源二次核对」——迁移期间源表被写过就回滚该表报错，绝不交半致数据；
+  目标非空表一律拒绝覆盖。类型转换经 `dbdriver.SchemaIntrospector` 的逻辑类型词
+  （新增 `Columns`/`AllTables` 内省，三驱动全部实现：sqlite PRAGMA / 两库 information_schema），
+  引擎本体零方言字面量。拷完自动重置目标序列：pg setval（**同时认 nextval 默认值与 identity
+  列**——只认 nextval 会漏 GORM 新版建的 identity 表，真机第一条插入就撞主键，实测抓到）、
+  mysql ALTER AUTO_INCREMENT。
+- 三个入口共用引擎：管理端 API `GET/POST /api/migrate/{drivers,plan,run}`（run 需确认词
+  MIGRATE；DSN 只在请求内存、错误统一脱敏、绝不落日志）；`cmd/dbmigrate`（-dry-run 出
+  逐表计划表，-yes 脚本模式）；应用内 tools 脚本（业务表模型集在应用手里，5 行接线）。
+- `preset/dbswitch`：一行开关=迁移件+MySQL+PG 驱动；与 preset/standard 正交。
+  **preset 两个包首次纳入 corecheck 治理**（go list 扩扫 ./preset/...，白名单登记依赖边——
+  之前 standard 其实是治理盲区，本轮补漏）。
+- `database.AllModels()` 导出：Prepare 模式在目标库重放本进程模型集建表。
+- qrcode/notify/update/space 补齐 model 表声明（迁移计划里 5 张「未登记」表暴露的欠账，
+  各自独立 specs.go，件被导入即登记）。
+- 真库端到端（SQLite 文件→PostgreSQL 16 本机实例，走**管理 API**）：注册+扫码造数据→
+  plan 16 表含归属与挡下原因→ run（prepare=true 自动建表）→ PG 实查 users=mig3|admin、
+  system_configs 24 行、qr_code_stats 1 行、迁移后新插入 id=2 无缝续号；空表全部
+  skip-source-empty。集成测试双真库（sqlite→pg、sqlite→mysql）全链路：12 行含 NULL/bool/
+  bytes/中文、序列撞号检查、重跑被目标非空挡下。
+
 ### core/model：表元数据注册表（模型层的骨架）
 
 - 新增纯件 `core/model`（T0，零第三方依赖）：每张表一处声明 Table/Owner/Bundle(必需·提示·不校验)/

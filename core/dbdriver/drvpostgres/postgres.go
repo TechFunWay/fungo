@@ -15,6 +15,7 @@ package drvpostgres
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"sort"
@@ -134,4 +135,73 @@ func (driver) CountTables(db *gorm.DB) (int, error) {
 	var count int
 	err := db.Raw("SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'").Scan(&count).Error
 	return count, err
+}
+
+// Columns 用 information_schema 取列并映射逻辑类型。
+//
+// serial 有两种形态：column_default 里的 nextval（bigserial），以及 identity 列
+// 迁移后必须 setval 重置序列，dbmigrate 依赖这个标记。
+func (driver) Columns(sqlDB *sql.DB, table string) ([]dbdriver.Column, error) {
+	rows, err := sqlDB.Query("SELECT column_name, data_type, is_nullable, COALESCE(column_default, ''), is_identity FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position", table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []dbdriver.Column
+	for rows.Next() {
+		var name, dtype, nullable, def, identity string
+		if err := rows.Scan(&name, &dtype, &nullable, &def, &identity); err != nil {
+			return nil, err
+		}
+		logical := pgLogicalType(dtype)
+		// serial（默认值 nextval）与 identity（GENERATED ... AS IDENTITY）都要标成 serial：
+		// GORM 新版在 PG 上建的是 identity 列，只认 nextval 会漏掉整个序列重置（真机撞号实测）。
+		if logical == "integer" && (strings.Contains(def, "nextval(") || strings.EqualFold(identity, "YES")) {
+			logical = "serial"
+		}
+		out = append(out, dbdriver.Column{Name: name, Type: logical, Nullable: nullable == "YES"})
+	}
+	return out, rows.Err()
+}
+
+func pgLogicalType(dtype string) string {
+	switch strings.ToLower(dtype) {
+	case "boolean":
+		return "bool"
+	case "smallint", "integer", "bigint":
+		return "integer"
+	case "real", "double precision":
+		return "real"
+	case "numeric":
+		return "numeric"
+	case "character varying", "character", "text", "name":
+		return "text"
+	case "timestamp without time zone", "timestamp with time zone", "date", "time without time zone":
+		return "datetime"
+	case "bytea":
+		return "bytes"
+	case "json", "jsonb":
+		return "json"
+	case "uuid":
+		return "uuid"
+	default:
+		return "other"
+	}
+}
+
+func (driver) AllTables(sqlDB *sql.DB) ([]string, error) {
+	rows, err := sqlDB.Query("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
 }
