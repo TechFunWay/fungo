@@ -262,9 +262,13 @@ func TestSearchEndpointPassesIdentity(t *testing.T) {
 		hits: []Hit{mkHit("memo", "note", "1", 1)}})
 	r := newSearchRouter(t, newTestDB(t))
 	// ctx 取消时不炸：直接返回空结果（不是 500）。
+	// 注意这里必须用**另一个源**（kind=cancelprobe）：Query 对各源是并发调用的，
+	// 取消的那次也可能在稍后才写 fakeSource.got，与下面 HTTP 那次的断言互相覆盖
+	// （这个用例此前就是偶发红的原因——两个写者共用一个变量）。
+	Register(&fakeSource{module: "memo", kind: "cancelprobe", mu: newTestMutex()})
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Query(canceled, nil, "x", Options{Kind: "note"}); err != nil {
+	if _, err := Query(canceled, nil, "x", Options{Kind: "cancelprobe"}); err != nil {
 		t.Fatalf("取消的 ctx 不该整体报错: %v", err)
 	}
 	_, env := doGet(t, r, "/api/search?q=关键词&kind=note", "8")

@@ -3,7 +3,7 @@
 - 定位：TechFunWay 家族的 **Go 应用底座库**，不是可部署应用；不监听端口、不打飞牛包、不发 Docker 镜像。
 - 模块：`github.com/TechFunWay/appforge`，Go 1.26，公共 API 全在 `core/` 下。
 - 来源：2026-11-13 从 `smallgo/server` 基线分叉（**分叉时点**数字：21 个包、7,020 非测试行；
-  2026-12-12 实际为 37 个 `core/*` 包），除下表外代码原样保留；
+  2026-12-12 实际为 41 个 `core/*` 包（含驱动层 4 个）），除下表外代码原样保留；
   **`smallgo` 仓库本身不做任何改动**，9 个存量应用也不迁移。
 
 ## 相对 smallgo 基线的改动
@@ -54,11 +54,13 @@ make run                     # 起 examples/minimal，默认 8080
 ```
 T0  无内部依赖（codes · cryptfield · export · logger · recurrence · refuri · version
      以及 auth · realtime 这两个只带框架的；feature 注册表也在这里）
-T1  底座基础件  config · daemon · database · eventbus · manifest · response · scheduler · utils
-T2  平台服务件  authz · ical · middleware · security · sysconfig · upload
-T3  领域能力件  apps · audit · notify · space · stats
-T4  业务与聚合件  backup · businessconfig · qrcode · search · timeline · update · user
-T5  装配件      server（只认 core/feature 注册表，一律不许直接 import T4 的可插拔件）
+T1  驱动能力层      dbdriver（注册表 + Caps + 内省；只依赖 logger）
+T2  驱动实现        dbdriver/drvsqlite（默认内置）· drvmysql · drvpostgres（后两个按需空白导入）
+T3  底座基础件  config · daemon · database · eventbus · manifest · response · scheduler · utils
+T4  平台服务件  authz · ical · middleware · security · sysconfig · upload
+T5  领域能力件  apps · audit · notify · space · stats
+T6  业务与聚合件（可插拔件都在这里）  backup · businessconfig · qrcode · search · timeline · update · user
+T7  装配件      server（只认 core/feature 注册表，一律不许直接 import T6 的可插拔件）
 ```
 
 **表由 `internal/corecheck` 用真实 import 图校验**（`make boundary` 或 `go test ./internal/...`）：
@@ -119,3 +121,20 @@ apps.Register(apps.App{
   `space.CurrentSpaceOptional`（尽力解析），不要用会 404 的硬守卫，否则单租户应用入口被打死。
 - 数据包里新增表只登记 `backup.RegisterBundleAdvisoryTable`（提示档），
   硬必备 `RegisterBundleRequiredTable` 只留给本应用首日就该有的表——否则老备份包恢复会被拒。
+
+## 数据库驱动纪律（换库不改代码靠这几条）
+
+- **方言字面量只许写在 `core/dbdriver/` 下**：`VACUUM INTO`、`PRAGMA`、`sqlite_master`、
+  `journal_mode(`、`busy_timeout(`、`AUTOINCREMENT`、`wal_checkpoint`。
+  `make boundary` 有一条 `DialectLiteralHits` 在钉（只扫代码不扫注释，避免文档里的解释被误报）。
+- 唯一的例外是 `core/backup/bundle*.go`、`backup/upload.go`、`search/fts5.go`，理由写在
+  `internal/corecheck` 的 `dialectExceptions` 里：前三个只在**文件型库**上可达（入口有
+  `requireDatabaseFile` 的 `DatabaseFile` 能力闸），fts5 整个文件在 `//go:build sqlite_fts5` 之后。
+  新驱动要支持整目录数据包，得先落 `cmd/dbmigrate` 的逻辑导出，再回来消掉这条例外。
+- 件里只问能力：`database.Capable(db, func(c dbdriver.Caps) bool { return ... })`；
+  **不许**写 `if driver == "mysql"`。缺能力时按功能重要性决定降级还是拒绝（备份类必须拒绝）。
+- 新登记驱动要做三件事：`core/dbdriver/<名字>` 一个包（init 里 `dbdriver.Register`）、
+  `Caps` 如实填（没实测过的能力一律 false，谎报比没有更坏）、在 `internal/corecheck` 治理表里
+  登记层级与白名单。
+- **未知驱动绝不兜底**：`-db-driver` 打错字或忘了空白导入必须报错退出。兜底成 SQLite 会把
+  数据写进另一个库，事后查不清写过什么。

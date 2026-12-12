@@ -40,6 +40,7 @@ import (
 
 	"github.com/TechFunWay/appforge/core/audit"
 	"github.com/TechFunWay/appforge/core/config"
+	"github.com/TechFunWay/appforge/core/dbdriver"
 	"github.com/TechFunWay/appforge/core/logger"
 	"github.com/TechFunWay/appforge/core/response"
 	"github.com/TechFunWay/appforge/core/sysconfig"
@@ -475,6 +476,12 @@ func databaseFilePath(dataDir string) string {
 // 通过后才 rename 成正式名。重试幂等：每次尝试都生成新的唯一文件名，不覆盖旧包。
 // 并发语义：同一进程内与恢复互斥；已有打包/恢复在跑时立即返回「正在进行中」错误。
 func CreateBundle(db *gorm.DB, dataDir string, opts BundleOptions) (BundleCreateResult, error) {
+	// 整目录数据包的主库部分是"拍一个库文件、之后原子换回去"，服务型库没有这个对象。
+	// 不在入口挡住，MySQL/PG 上会照常打出一个缺主库的包，用户直到恢复那天才发现——
+	// 这是最坏的一类静默失败。服务型库请走逻辑导出（cmd/dbmigrate，下一批）。
+	if err := requireDatabaseFile(db, "打整目录数据包"); err != nil {
+		return BundleCreateResult{}, err
+	}
 	if !bundleOpMu.TryLock() {
 		return BundleCreateResult{}, errBundleBusy
 	}
@@ -501,9 +508,10 @@ func createBundleLocked(db *gorm.DB, dataDir string, opts BundleOptions) (Bundle
 	}
 	defer func() { _ = os.RemoveAll(work) }()
 
-	// 主库快照沿用 VACUUM INTO：与单库备份同一套一致性语义（WAL 模式也安全）。
+	// 主库快照走驱动能力（SQLite 的实现是 VACUUM INTO）：与单库备份同一套一致性语义。
+	// 驱动没有物理快照能力时明确失败——绝不静默打出一个缺主库的数据包。
 	snapshot := filepath.Join(work, dbName)
-	if err := db.Exec("VACUUM INTO ?", snapshot).Error; err != nil {
+	if err := dbdriver.Snapshot(db, snapshot); err != nil {
 		return result, fmt.Errorf("主库快照失败: %w", err)
 	}
 	integrity, tableCount, err := inspectBundleDatabase(snapshot, bundleRequiredTables())

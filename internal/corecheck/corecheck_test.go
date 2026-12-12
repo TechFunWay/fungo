@@ -99,7 +99,7 @@ func TestRegistryTableIsSelfConsistent(t *testing.T) {
 		if strings.TrimSpace(item.Name) == "" {
 			t.Error("治理表里有空件名")
 		}
-		if item.Tier < 0 || item.Tier > 5 {
+		if item.Tier < 0 || item.Tier > MaxTier() {
 			t.Errorf("%s 的层级 %d 越界", item.Name, item.Tier)
 		}
 		for _, dep := range item.Deps {
@@ -124,4 +124,16 @@ func pureNamed(name string) bool {
 		}
 	}
 	return false
+}
+
+// 方言字面量只许待在驱动层（或写明理由的例外文件）。
+// 这条是"换库不改代码"的地基：一旦有人在业务件里写 PRAGMA/VACUUM，抽象层就白拆了。
+func TestDialectLiteralsStayInDrivers(t *testing.T) {
+	files, err := ReadCoreSources(repoRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hit := range DialectLiteralHits(files) {
+		t.Errorf("core/%s：%s", hit.Pkg, hit.Reason)
+	}
 }

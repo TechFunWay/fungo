@@ -100,6 +100,10 @@ curl -s localhost:8080/api/version
 | `core/recurrence` | **周期任务语义层**：interval/weekly/monthly/after_completion 纯函数推算（月末收敛）与每日扫描补算 |
 | `core/ical` | **iCalendar 订阅出站**：RFC 5545 构建器（转义、75 字节折行）、只读订阅令牌（可吊销） |
 | `core/cryptfield` | **字段加密**：AES-256-GCM，敏感列落库前 Seal、读出后 Open，域分隔防挪用 |
+| `core/dbdriver` | **数据库驱动能力层**：驱动注册表、能力位（`Caps`）、元数据内省接口。默认只内置 SQLite，MySQL / PostgreSQL 靠空白导入选装；未知驱动**绝不兜底回 SQLite** |
+| `core/dbdriver/drvsqlite` | SQLite 实现（默认链接）：PRAGMA 连接串、`VACUUM INTO` 快照、`wal_checkpoint`、`sqlite_master` 结构指纹与表/列/完整性内省 |
+| `core/dbdriver/drvmysql` | MySQL 实现（按需）：`information_schema` 结构指纹、多写连接池、DSN 缺 `charset=utf8mb4` 直接拒绝启动；物理快照报不支持（走 mysqldump / cmd/dbmigrate） |
+| `core/dbdriver/drvpostgres` | PostgreSQL 实现（按需）：`information_schema` + `pg_indexes` 结构指纹、`pg_advisory_lock` 类能力如实标注；物理快照同样报不支持 |
 | `core/codes` | **业务码唯一真源**（纯件，零第三方依赖）：0 与 1001–1099 归底座、应用从 2001 起；命令行与单元测试引它而不是引 `core/response`（后者带 gin） |
 | `core/export` | **导出物纯逻辑**（纯件）：UTF-8 BOM、RFC 5987 下载文件名、CSV 转义与公式注入防护、时间戳文件名；`core/utils` 的 gin 封装只是它薄薄一层皮 |
 | `core/feature` | **可插拔件注册表**：件在自己的 `init()` 里登记建表/迁移后准备/挂路由/启动动作/关停；`core/server` 只认这张表，不认识任何具体件——这是单仓多包能「按需」的支点 |
@@ -117,6 +121,53 @@ curl -s localhost:8080/api/version
 | `web/control-sizes.js` | 手机端紧凑口径的**常量表**（按钮/输入框/卡片/列表行/页头/底栏/徽标 + 输入框 ≥16px、热区 ≥40px、底栏 ≥44px），组件模板与门禁共用同一份数 |
 | `web/vue/` | 6 个 Vue3 SFC **模板**（ConfirmDialog / Toast / Modal / SupportModal / LoginView / RegisterView）：起仓时复制进应用 `web/src`，不是运行时依赖；合并 rental 与 medcare 两家能力并按家族规范补齐 |
 | `scripts/check-web-conventions.mjs` | 前端硬约束可执行门禁：原生弹窗、认证表单缺 `type="submit"`、同表单多 submit、输入元素小字号、纯图标按钮热区不足；纯 Node 零依赖，`make web-check WEB_TARGET=../<应用>/web/src` 可对任意应用跑 |
+
+## 数据库驱动（SQLite / MySQL / PostgreSQL）
+
+底座的模型与查询走 GORM，**方言相关的部分全部收在 `core/dbdriver`**：连接与连接池、
+一致性快照、结构指纹、表/列元数据、能力表。件里只问能力，不写 `if driver == "mysql"`。
+
+```go
+// 默认：SQLite，什么都不用改（core/database 已内置该驱动）
+
+// 换 PostgreSQL：main.go 加一行空白导入 + 两个启动参数
+import _ "github.com/TechFunWay/appforge/core/dbdriver/drvpostgres"
+//   <应用> -db-driver postgres -db-dsn "host=127.0.0.1 port=5432 user=app password=… dbname=app sslmode=disable"
+
+// 换 MySQL：同理（DSN 必须带 charset=utf8mb4，否则中文写坏，驱动会直接拒绝启动）
+import _ "github.com/TechFunWay/appforge/core/dbdriver/drvmysql"
+//   <应用> -db-driver mysql -db-dsn "app:pass@tcp(127.0.0.1:3306)/app?charset=utf8mb4&parseTime=True&loc=Local"
+```
+
+**忘了导入驱动时绝不退回 SQLite**（实测报错，且不会生成任何库文件）：
+
+```
+Failed to connect database: 驱动未登记：postgres（本次构建登记的驱动：sqlite）
+```
+
+能力矩阵（`Caps`，件按它降级；`GET /api/features` 之外还能用 `database.Dialect(db)` 读到）：
+
+| 能力 | sqlite | mysql | postgres |
+|---|---|---|---|
+| 物理一致性快照（备份核心） | ✅ VACUUM INTO | ❌ 需 mysqldump | ❌ 需 pg_dump |
+| 库是**一个文件**（整目录数据包、单库换文件恢复） | ✅ | ❌ | ❌ |
+| 结构指纹（迁移前自动快照的依据） | ✅ sqlite_master（表+索引） | ✅ information_schema 列+索引 | ✅ information_schema + pg_indexes |
+| 多写连接 | ❌ 单写，池子强制限 1 | ✅ | ✅ |
+| 中文全文检索 | 需 `-tags sqlite_fts5` | 需 ngram 解析器 | 需 zhparser |
+| 字符串比较 | 仅 ASCII 不敏感 | **默认不敏感** | **敏感** |
+
+最后一行是换库最容易出事的地方：**同一个"用户名唯一"在三家含义不同**。底座的处理是
+在写入前规范化、并让件按 `Caps.StringEquality` 显式判断；应用不许自己拼 `LOWER()`。
+
+当前边界（诚实清单，都是下一步要补的）：
+
+- `core/backup` 的**整目录数据包**与**单库文件恢复**只对文件型库开放：入口有
+  `DatabaseFile` 能力闸，服务型库会拿到明确错误而不是打出一个缺主库的包。
+- 服务型库的等价能力是逻辑导出/导入，落在 `cmd/dbmigrate`（**待实现**）：结构映射 +
+  全量数据 + 自增序列重置 + 行数与抽样校验和 + 试运行。
+- MySQL / PG 两个驱动**只做过离线单元验证**（能力表、缺参报错、不支持项的提示），
+  尚未连过真实例——因为本机没有跑着的 MySQL/PG、Docker 守护也没起。真连之后
+  才能把 `FulltextCJK` 这类能力位从 false 改成按实际探测。
 
 ## 按需装配（一个仓库、多个包，怎么用得轻）
 

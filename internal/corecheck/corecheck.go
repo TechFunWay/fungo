@@ -34,12 +34,11 @@ type Pkg struct {
 
 // Packages 是全仓件的治理表。Tier 由真实依赖图反推（最长路径），因此每条边严格向下。
 var Packages = []Pkg{
-	// T0 无内部依赖件（其中标 Pure 的是零第三方依赖的纯件）
+	// T0
 	{"auth", 0, nil, false},
 	{"codes", 0, nil, true},
 	{"cryptfield", 0, nil, true},
 	{"export", 0, nil, true},
-	// 注册表：被各层引用，所以自己必须零内部依赖（不 import core/config）。
 	{"feature", 0, nil, false},
 	{"logger", 0, nil, true},
 	{"realtime", 0, nil, false},
@@ -47,43 +46,51 @@ var Packages = []Pkg{
 	{"refuri", 0, nil, true},
 	{"version", 0, nil, true},
 
-	// T1 底座基础件
+	// T1
 	{"config", 1, []string{"version"}, true},
 	{"daemon", 1, []string{"version"}, false},
-	{"database", 1, []string{"logger", "version"}, false},
+	{"dbdriver", 1, []string{"logger"}, false},
 	{"eventbus", 1, []string{"logger"}, true},
 	{"manifest", 1, []string{"version"}, true},
 	{"response", 1, []string{"codes"}, false},
 	{"scheduler", 1, []string{"logger"}, true},
 	{"utils", 1, []string{"export"}, false},
 
-	// T2 平台服务件
-	{"authz", 2, []string{"feature", "database", "logger", "response"}, false},
-	{"ical", 2, []string{"database"}, false},
-	{"middleware", 2, []string{"auth", "database", "logger", "response"}, false},
-	{"security", 2, []string{"auth", "database", "logger", "response"}, false},
-	{"sysconfig", 2, []string{"database", "response", "version"}, false},
-	{"upload", 2, []string{"feature", "response"}, false},
+	// T2
+	{"dbdriver/drvsqlite", 2, []string{"dbdriver"}, false},
+	// 服务型库驱动：按需空白导入，不导入就不进二进制（corecheck 只登记，不代表被链接）。
+	{"dbdriver/drvmysql", 2, []string{"dbdriver"}, false},
+	{"dbdriver/drvpostgres", 2, []string{"dbdriver"}, false},
+	{"upload", 2, []string{"response"}, false},
 
-	// T3 领域能力件
-	{"apps", 3, []string{"response", "sysconfig"}, false},
-	{"audit", 3, []string{"database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
-	{"notify", 3, []string{"feature", "cryptfield", "database", "logger", "realtime", "response", "scheduler", "sysconfig"}, false},
-	{"space", 3, []string{"feature", "authz", "database", "response", "sysconfig"}, false},
-	{"stats", 3, []string{"feature", "response", "sysconfig", "version"}, false},
+	// T3
+	{"database", 3, []string{"dbdriver", "dbdriver/drvsqlite", "logger", "version"}, false},
 
-	// T4 业务与聚合件（可插拔件都在这里）
-	// backup 引 database 是为了迁移前判断"有没有待执行迁移 / 结构指纹变没变"（migrate_guard）。
-	{"backup", 4, []string{"audit", "config", "database", "feature", "logger", "response", "scheduler", "sysconfig", "version"}, false},
-	{"businessconfig", 4, []string{"audit", "database", "feature", "logger", "response", "version"}, false},
-	{"qrcode", 4, []string{"apps", "database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
-	{"search", 4, []string{"apps", "feature", "logger", "refuri", "response", "utils"}, false},
-	{"timeline", 4, []string{"database", "eventbus", "feature", "logger", "response", "scheduler", "space", "sysconfig"}, false},
-	{"update", 4, []string{"audit", "config", "database", "feature", "logger", "response", "scheduler", "sysconfig", "version"}, false},
-	{"user", 4, []string{"audit", "auth", "database", "response", "sysconfig", "utils"}, false},
+	// T4
+	{"authz", 4, []string{"database", "feature", "logger", "response"}, false},
+	{"ical", 4, []string{"database"}, false},
+	{"middleware", 4, []string{"auth", "database", "logger", "response"}, false},
+	{"security", 4, []string{"auth", "database", "logger", "response"}, false},
+	{"sysconfig", 4, []string{"database", "response", "version"}, false},
 
-	// T5 装配件
-	{"server", 5, []string{"apps", "audit", "auth", "config", "database", "feature", "logger", "middleware", "realtime", "response", "scheduler", "security", "sysconfig", "upload", "user", "version"}, false},
+	// T5
+	{"apps", 5, []string{"response", "sysconfig"}, false},
+	{"audit", 5, []string{"database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
+	{"notify", 5, []string{"cryptfield", "database", "feature", "logger", "realtime", "response", "scheduler", "sysconfig"}, false},
+	{"space", 5, []string{"authz", "database", "feature", "response", "sysconfig"}, false},
+	{"stats", 5, []string{"feature", "response", "sysconfig", "version"}, false},
+
+	// T6
+	{"backup", 6, []string{"audit", "config", "database", "dbdriver", "dbdriver/drvsqlite", "feature", "logger", "response", "scheduler", "sysconfig", "version"}, false},
+	{"businessconfig", 6, []string{"audit", "database", "feature", "logger", "response", "version"}, false},
+	{"qrcode", 6, []string{"apps", "database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
+	{"search", 6, []string{"apps", "feature", "logger", "refuri", "response", "utils"}, false},
+	{"timeline", 6, []string{"database", "eventbus", "feature", "logger", "response", "scheduler", "space", "sysconfig"}, false},
+	{"update", 6, []string{"audit", "config", "database", "feature", "logger", "response", "scheduler", "sysconfig", "version"}, false},
+	{"user", 6, []string{"audit", "auth", "database", "feature", "response", "sysconfig", "utils"}, false},
+
+	// T7
+	{"server", 7, []string{"apps", "audit", "auth", "config", "database", "feature", "logger", "middleware", "realtime", "response", "scheduler", "security", "sysconfig", "upload", "user", "version"}, false},
 }
 
 // OptionalFeatures 是可插拔件名单：core/server 直接 import 其中任何一个都算违规。
@@ -91,12 +98,12 @@ var OptionalFeatures = []string{"authz", "backup", "businessconfig", "eventbus",
 
 // Budget 是装配预算。数字来自实测，调上限必须同时写理由。
 type budget struct {
-	// MaxServerKits：import core/server 会拉进的 core 件上限（实测 18）。
+	// MaxServerKits：import core/server 会拉进的 core 件上限（实测 22，含驱动层与内置 SQLite）。
 	MaxServerKits int
 	// MaxServerThirdParty：同一路径的第三方包上限（实测约 136，大头是 gin 自带的
 	// validator/quic/bson，不是我们自己引的）。这条防的是新引一个重依赖。
 	MaxServerThirdParty int
-	// MaxPresetKits：preset/standard（标准全家桶）的上限（实测 24）。
+	// MaxPresetKits：preset/standard（标准全家桶）的上限（实测 28）。
 	// 装配件与全家桶之间的差值，就是「按需」真正省下来的部分。
 	MaxPresetKits       int
 	MaxPresetThirdParty int
@@ -104,18 +111,19 @@ type budget struct {
 }
 
 var Budget = budget{
-	MaxServerKits:       22,
+	MaxServerKits:       25,
 	MaxServerThirdParty: 150,
-	MaxPresetKits:       28,
+	MaxPresetKits:       32,
 	MaxPresetThirdParty: 150,
 	TierNames: map[int]string{
-		0: "无内部依赖件（其中 8 件是纯件）",
-		1: "底座基础件",
-		2: "平台服务件",
-		3: "领域能力件",
-		4: "业务与聚合件",
-		5: "装配件",
-	},
+		0: "无内部依赖件",
+		1: "驱动能力层",
+		2: "驱动实现",
+		3: "底座基础件",
+		4: "平台服务件",
+		5: "领域能力件",
+		6: "业务与聚合件",
+		7: "装配件"},
 }
 
 // Problem 是一条治理违规。
@@ -377,6 +385,75 @@ func RawBusinessCodeHits(files map[string]string) []Problem {
 	return out
 }
 
+// DialectLiterals 是"只对某一个数据库成立"的字面量。
+//
+// 它们只许出现在 core/dbdriver/ 下面（驱动实现），或者出现在同时**声明了例外理由**的文件里
+// （见 dialectExceptions）。理由：本轮改名与驱动拆分过程中，光是 backup 一个包就有
+// VACUUM INTO、wal_checkpoint、sqlite_master、PRAGMA table_info 四类方言语句散在外层，
+// 换库时必须逐个找——找漏一个就是运行时 SQL 报错。散在业务件里的写法一律拦掉。
+var DialectLiterals = []string{"VACUUM INTO", "PRAGMA ", "sqlite_master", "journal_mode(", "busy_timeout(", "AUTOINCREMENT", "wal_checkpoint"}
+
+// dialectExceptions 是允许带方言字面量的文件与理由。加一条要写清把关机制在哪，
+// 没有理由的例外等于没有门禁。
+var dialectExceptions = map[string]string{
+	"search/fts5.go":         "可选后端：整个文件在 //go:build sqlite_fts5 之后，未开标签时根本不参与编译",
+	"search/fts5_test.go":    "同上（测试文件）",
+	"backup/dbfile_guard.go": "只查能力位，不写方言语句",
+	// 这三处是"检查一个刚从磁盘打开的库文件"，而只有文件型库才有库文件这个对象；
+	// 入口已被 requireDatabaseFile 的 DatabaseFile 能力闸挡住，非文件库根本走不进来。
+	// 新驱动要支持整目录数据包，得先在 cmd/dbmigrate 落逻辑导出，再回来消掉这两条例外。
+	"backup/bundle.go":           "文件库专属的主库自检与表计数；入口有 DatabaseFile 能力闸",
+	"backup/bundle_reference.go": "文件库专属的引用核对；入口有 DatabaseFile 能力闸",
+	"backup/upload.go":           "上传文件的 SQLite 头/完整性校验（家族规范只接受 .db）",
+}
+
+// stripComments 去掉行注释与块注释：文档注释里提"PRAGMA"、"sqlite_master"是解释口径，
+// 不是散落的方言代码。不分注释就扫会有一堆假阳性，假阳性一多，真违规就被淹掉了。
+func stripComments(src string) string {
+	lines := strings.Split(src, "\n")
+	inBlock := false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case inBlock:
+			if strings.Contains(trimmed, "*/") {
+				inBlock = false
+			}
+			lines[i] = ""
+		case strings.HasPrefix(trimmed, "/*"):
+			inBlock = !strings.Contains(trimmed, "*/")
+			lines[i] = ""
+		case strings.HasPrefix(trimmed, "//"), strings.HasPrefix(trimmed, "*"):
+			lines[i] = ""
+		default:
+			if idx := strings.Index(line, "//"); idx >= 0 {
+				lines[i] = line[:idx]
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// DialectLiteralHits 扫出散落在驱动层之外的方言字面量。
+func DialectLiteralHits(files map[string]string) []Problem {
+	var out []Problem
+	for _, path := range sortedKeys(files) {
+		if strings.HasSuffix(path, "_test.go") || strings.HasPrefix(path, "dbdriver/") {
+			continue
+		}
+		if _, ok := dialectExceptions[path]; ok {
+			continue
+		}
+		lower := strings.ToLower(stripComments(files[path]))
+		for _, literal := range DialectLiterals {
+			if strings.Contains(lower, strings.ToLower(literal)) {
+				out = append(out, Problem{Pkg: path, Reason: "出现方言字面量 " + literal + "，只能写在 core/dbdriver/ 下或登记例外理由"})
+			}
+		}
+	}
+	return out
+}
+
 // Report 输出人类可读的分层与预算表（make boundary）。
 func Report(serverKits, serverThird, presetKits, presetThird int) string {
 	byTier := map[int][]string{}
@@ -384,7 +461,7 @@ func Report(serverKits, serverThird, presetKits, presetThird int) string {
 		byTier[item.Tier] = append(byTier[item.Tier], item.Name)
 	}
 	var b strings.Builder
-	for tier := 0; tier <= 5; tier++ {
+	for tier := 0; tier <= MaxTier(); tier++ {
 		list := byTier[tier]
 		sort.Strings(list)
 		fmt.Fprintf(&b, "T%d %-12s %2d 件  %s\n", tier, Budget.TierNames[tier], len(list), strings.Join(list, " · "))
@@ -392,6 +469,17 @@ func Report(serverKits, serverThird, presetKits, presetThird int) string {
 	fmt.Fprintf(&b, "\n装配预算\n  core/server     %2d 件 / 第三方 %3d 个（上限 %d / %d）\n", serverKits, serverThird, Budget.MaxServerKits, Budget.MaxServerThirdParty)
 	fmt.Fprintf(&b, "  preset/standard %2d 件 / 第三方 %3d 个（上限 %d / %d）\n", presetKits, presetThird, Budget.MaxPresetKits, Budget.MaxPresetThirdParty)
 	return b.String()
+}
+
+// MaxTier 返回治理表里最深的一层（报告与测试按它循环，加层不用改代码）。
+func MaxTier() int {
+	max := 0
+	for _, item := range Packages {
+		if item.Tier > max {
+			max = item.Tier
+		}
+	}
+	return max
 }
 
 // TierOf 查件层级；未登记返回 -1。

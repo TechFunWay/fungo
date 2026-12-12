@@ -215,33 +215,24 @@ func bundleMissingReferenceError(missing []BundleMissingReference) error {
 // bundleTableExists 判断表是否存在。查询本身出错按「不存在」处理，
 // 由上层日志暴露，绝不因为探测失败就误判恢复可用。
 func bundleTableExists(sqlDB *sql.DB, table string) bool {
-	var n int
-	if err := sqlDB.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&n); err != nil {
+	it, err := fileIntrospector()
+	if err != nil {
 		return false
 	}
-	return n > 0
+	// 探测本身出错按"不存在"处理：绝不因为查不动元数据就认定恢复可用。
+	ok, err := it.TableExists(sqlDB, table)
+	return err == nil && ok
 }
 
 // bundleColumnExists 判断表的某一列是否存在。
 func bundleColumnExists(sqlDB *sql.DB, table, column string) bool {
-	rows, err := sqlDB.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, table))
+	// 元数据查询走驱动实现（PRAGMA 不支持参数绑定，表名要校验后拼接，这种写法不该散在外层）。
+	it, err := fileIntrospector()
 	if err != nil {
 		return false
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull, pk int
-		var dfltValue interface{}
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
-			return false
-		}
-		if name == column {
-			return true
-		}
-	}
-	return false
+	ok, err := it.ColumnExists(sqlDB, table, column)
+	return err == nil && ok
 }
 
 // normalizeBundleReference 把库里的路径值归一成「相对包内目录」的路径。

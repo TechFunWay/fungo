@@ -2,7 +2,7 @@
 // 下载与删除，并按保留数量自动清理。
 //
 // 备份文件放在 <data-dir>/backups 下，命名为 backup_YYYYMMDD_HHMMSS.db，
-// 由 SQLite 的 VACUUM INTO 生成一致性快照（WAL 模式下也安全）。
+// 快照动作走 core/dbdriver：SQLite 的实现是 VACUUM INTO（WAL 模式下也安全）。
 package backup
 
 import (
@@ -21,6 +21,7 @@ import (
 
 	"github.com/TechFunWay/appforge/core/audit"
 	"github.com/TechFunWay/appforge/core/config"
+	"github.com/TechFunWay/appforge/core/dbdriver"
 	"github.com/TechFunWay/appforge/core/logger"
 	"github.com/TechFunWay/appforge/core/response"
 	"github.com/TechFunWay/appforge/core/scheduler"
@@ -70,8 +71,8 @@ func Create(db *gorm.DB, dataDir string) (string, error) {
 			}
 		}
 	}
-	if err := db.Exec("VACUUM INTO ?", target).Error; err != nil {
-		return "", fmt.Errorf("VACUUM INTO 失败: %w", err)
+	if err := dbdriver.Snapshot(db, target); err != nil {
+		return "", fmt.Errorf("库快照失败: %w", err)
 	}
 	return filepath.Base(target), nil
 }

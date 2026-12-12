@@ -48,7 +48,7 @@ func Start() {
 	}
 
 	if cfg.ResetAdminPassword {
-		db, err := database.InitDB(cfg.DBPath)
+		db, err := database.OpenWith(cfg.DBDriver, cfg.DBPath, cfg.DBDSN)
 		if err != nil {
 			fmt.Printf("Failed to connect database: %v\n", err)
 			os.Exit(1)
@@ -72,7 +72,7 @@ func Start() {
 	}
 	defer logger.Close()
 
-	db, err := database.InitDB(cfg.DBPath)
+	db, err := database.OpenWith(cfg.DBDriver, cfg.DBPath, cfg.DBDSN)
 	if err != nil {
 		fmt.Printf("Failed to connect database: %v\n", err)
 		os.Exit(1)
@@ -166,7 +166,7 @@ func Start() {
 	logger.Info("========================================")
 	logger.Info("  Listen:      %s", ListenAddress(cfg.Host, cfg.Port))
 	logger.Info("  Data Dir:    %s", cfg.DataDir)
-	logger.Info("  Database:    %s", cfg.DBPath)
+	logger.Info("  Database:    %s（驱动 %s）", databaseLabel(cfg), cfg.DBDriver)
 	if dualEntry {
 		logger.Info("  Web Dir:     %s（直连） / %s（网关）", cfg.WebDir, cfg.GatewayWebDir)
 	} else {
@@ -353,6 +353,15 @@ func newHTTPServer(handler http.Handler, fnOSGateway bool) *http.Server {
 		}
 	}
 	return srv
+}
+
+// databaseLabel 给启动日志一个能看懂的库位置：服务型库只显示 DSN 的脱敏摘要，
+// 绝不能把带口令的整串打进日志（日志会落盘、会进数据包、可能被截图发到群里）。
+func databaseLabel(cfg config.Config) string {
+	if cfg.DBDSN == "" {
+		return cfg.DBPath
+	}
+	return "外部连接串（已隐去）"
 }
 
 func listen(cfg config.Config) ([]listenerBinding, error) {

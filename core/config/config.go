@@ -21,11 +21,15 @@ type Config struct {
 	// GatewayWebDir 是飞牛网关前缀版前端目录（2026-12-07「双入口拆分」口径）；
 	// WebDir 始终是直连端口版前端目录。两者不同时才启用双入口，相同或留空
 	// 保持旧的单路由行为，存量应用升级底座不受影响。
-	GatewayWebDir      string
-	UploadDir          string
-	LogMode            string
-	JWTSecret          string
-	DBPath             string
+	GatewayWebDir string
+	UploadDir     string
+	LogMode       string
+	JWTSecret     string
+	DBPath        string
+	// DBDriver 选数据库驱动（默认 sqlite）；DBDSN 给服务型库（MySQL/PG）整串连接参数。
+	// 文件型库仍用 DBPath，两者都给时以 DBDSN 为准（由驱动实现判断）。
+	DBDriver           string
+	DBDSN              string
 	ShowVersion        bool
 	ShowHelp           bool
 	ResetAdminPassword bool
@@ -60,6 +64,8 @@ func Parse() Config {
 	flag.StringVar(&C.WebDir, "web-dir", "./", "直连端口版前端静态文件目录（环境变量 WEB_DIR）")
 	flag.StringVar(&C.GatewayWebDir, "gateway-web-dir", "", "飞牛网关前缀版前端目录（仅 -fnos-app；默认与 -web-dir 相同，环境变量 GATEWAY_WEB_DIR）")
 	flag.StringVar(&C.UploadDir, "upload-dir", "", "上传文件目录（默认 <data-dir>/uploads）")
+	flag.StringVar(&C.DBDriver, "db-driver", "sqlite", "数据库驱动：sqlite（默认，文件库）/ mysql / postgres。后两者需要 main.go 空白导入对应驱动包，否则启动即报未登记（环境变量 DB_DRIVER）")
+	flag.StringVar(&C.DBDSN, "db-dsn", "", "服务型库的完整连接串（mysql user:pass@tcp(host:3306)/db?charset=utf8mb4；postgres host=... user=... dbname=... sslmode=disable）。留空则用 -db-path 指向的 SQLite 文件（环境变量 DB_DSN）")
 	flag.StringVar(&C.LogMode, "logmode", "release", "日志模式：release 或 debug（环境变量 ENV）")
 	flag.BoolVar(&C.ShowVersion, "version", false, "显示版本信息后退出")
 	flag.BoolVar(&C.ShowHelp, "help", false, "显示帮助信息")
@@ -121,6 +127,12 @@ func Parse() Config {
 	}
 	if v := os.Getenv("DB_PATH"); v != "" {
 		C.DBPath = v
+	}
+	if v := os.Getenv("DB_DRIVER"); v != "" {
+		C.DBDriver = v
+	}
+	if v := os.Getenv("DB_DSN"); v != "" {
+		C.DBDSN = v
 	}
 	if v := os.Getenv("ENV"); v != "" {
 		C.LogMode = v

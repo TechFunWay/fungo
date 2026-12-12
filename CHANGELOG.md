@@ -10,6 +10,36 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 数据库驱动层（换库不改代码的第一块地基）
+
+- 新增 `core/dbdriver`：**驱动注册表 + 能力位（Caps）+ 元数据内省接口**。
+  默认只内置 SQLite（`core/database` 空白导入 `dbdriver/drvsqlite`，既有应用与测试一行不改）；
+  `drvmysql` 与 `drvpostgres` 按需空白导入，不导入就不进二进制——与本轮按需装配同一原则。
+- 新增启动参数 `-db-driver`（默认 sqlite）与 `-db-dsn`（服务型库连接串），同时支持环境变量
+  `DB_DRIVER` / `DB_DSN`。`database.InitDB(path)` 签名不变，另加 `Open/OpenWith/Dialect/Capable`。
+- 把散在外层的方言语句全部收进驱动：`core/backup` 的 `VACUUM INTO` 改 `dbdriver.Snapshot`、
+  `PRAGMA wal_checkpoint` 改 `dbdriver.Checkpoint`、包内表/列探测与 `integrity_check`
+  改 `dbdriver.Introspect(...)`（顺带把表名送进 `PRAGMA` 前加了标识符校验）。
+  `core/database/fingerprint.go` 改成纯转发，SQLite 专有 SQL 归 `drvsqlite`。
+- **未知驱动绝不兜底**：`-db-driver postgres` 但没导入该驱动时报
+  「驱动未登记：postgres（本次构建登记的驱动：sqlite）」并退出，实测不会生成任何库文件。
+  兜底成 SQLite 会把数据写进另一个库，是最难查的一类事故。
+- MySQL 驱动额外拦一件事：DSN 里没有 `charset=utf8mb4` 直接拒绝启动（否则中文与 emoji
+  静默写坏，恢复出来是问号）。
+- 能力位如实反映现状：`PhysicalSnapshot` / `DatabaseFile` / `CheckpointBeforeSwap` /
+  `FulltextCJK` 在 mysql、postgres 上都报 **false**，`StringEquality` 分别是 `ci` 与 `binary`。
+  整目录数据包与单库文件恢复入口新增 `requireDatabaseFile` 能力闸，服务型库会拿到
+  「请改用逻辑导出 cmd/dbmigrate」的明确错误，而不是打出一个缺主库的空包。
+- `internal/corecheck` 新增 `DialectLiteralHits` 门禁：`VACUUM INTO`、`PRAGMA`、`sqlite_master`、
+  `journal_mode(`、`busy_timeout(`、`AUTOINCREMENT`、`wal_checkpoint` 只许出现在
+  `core/dbdriver/` 下；例外必须写理由（backup 的三个文件因 `DatabaseFile` 闸、search/fts5 因构建标签）。
+  扫描只看代码不看注释——不分注释会一片假阳性，假阳性一多真违规就被淹掉（这条我自己踩了一次）。
+- 新增测试 12 条：驱动注册表（未知驱动、空名走默认、同名 panic、负数池、Cap 失败关闭）、
+  SQLite 驱动（快照+检查点往返、指纹对表与索引都敏感、内部对象不计数、非法表名拒绝、integrity 检查）、
+  MySQL / PG（能力表如实、缺 DSN 报错文案、不支持物理快照要指出替代路线）。
+- **边界要说清**：MySQL / PG 只做过离线单元验证，本机没有可连实例（无跑着的 MySQL/PG，
+  Docker 守护未启动）。真连之后才能把 `FulltextCJK` 等改成按实际探测，并补跨库集成测试矩阵。
+
 ### 数据安全：改表结构之前自动拍快照（补齐规范要求的最后一环）
 
 - 规范早写着「升级前做全盘备份」（父仓库 `data-migration-safety.md`），但底座此前只在

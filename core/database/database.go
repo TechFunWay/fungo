@@ -1,15 +1,14 @@
 package database
 
 import (
-	"log"
 	"sync"
-	"time"
 
-	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/appforge/core/dbdriver"
+	// 默认驱动必须常驻：core/database 空白导入它，用 InitDB 与测试的既有代码一行都不用改。
+	// MySQL / PostgreSQL 反过来——不导入就不链接（见 core/dbdriver 包注释）。
+	_ "github.com/TechFunWay/appforge/core/dbdriver/drvsqlite"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 // coreModels are the framework's own tables, always migrated on startup.
@@ -109,39 +108,41 @@ func CleanupUserAppData(db *gorm.DB, userID uint) error {
 	return nil
 }
 
+// InitDB 打开（或创建）默认驱动（SQLite）的文件库。
+//
+// 保留这个签名是为了既有调用（各应用 main、测试）一行不改；
+// 真正的连接细节、PRAGMA 与连接池策略都在 core/dbdriver 的驱动实现里。
 func InitDB(dbPath string) (*gorm.DB, error) {
-	// Keep GORM quiet about expected "record not found" lookups (used heavily
-	// for upsert-style config init) while still surfacing slow queries/errors.
-	gormLog := gormlogger.New(log.New(logger.Writer("WARN"), "", 0), gormlogger.Config{
-		SlowThreshold:             time.Second,
-		LogLevel:                  gormlogger.Warn,
-		IgnoreRecordNotFoundError: true,
-	})
+	return Open(dbdriver.DefaultName, dbdriver.Options{Path: dbPath})
+}
 
-	// Embed pragmas in the DSN so every pooled connection inherits them,
-	// not only the connection that happened to run the PRAGMA exec below.
-	dsn := dbPath +
-		"?_pragma=journal_mode(WAL)" +
-		"&_pragma=busy_timeout(5000)" +
-		"&_pragma=synchronous(NORMAL)" +
-		"&_pragma=foreign_keys(ON)"
+// Open 按驱动名连接数据库。服务型库（MySQL / PostgreSQL）由 -db-dsn 给整串连接参数。
+//
+// 调用时机：core/server 启动早期，以及任何需要自己开库的工具命令。
+//
+// 失败语义：驱动没被空白导入时返回 dbdriver.ErrNotRegistered，
+// **绝不退回默认驱动**——配置写错时静默退回 SQLite 会把数据写到另一个库里去，
+// 那是最难查的一种事故。
+func Open(driverName string, o dbdriver.Options) (*gorm.DB, error) {
+	return dbdriver.Open(driverName, o)
+}
 
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: gormLog})
-	if err != nil {
-		return nil, err
-	}
+// OpenWith 给装配件用的便捷入口：驱动名 + 文件路径 + 可选 DSN。
+//
+// 为什么要这层薄封装：core/server 只 import 本包，不直接碰 core/dbdriver，
+// 这样"用哪个驱动"这件事始终只在一个地方决定。
+func OpenWith(driverName, path, dsn string) (*gorm.DB, error) {
+	return Open(driverName, dbdriver.Options{Path: path, DSN: dsn})
+}
 
-	sqlDB, err := db.DB()
-	if err != nil {
-		return nil, err
-	}
+// Dialect 返回当前连接的能力表，供件按能力降级（见 core/dbdriver.Caps）。
+func Dialect(db *gorm.DB) (dbdriver.Caps, error) {
+	return dbdriver.Capabilities(db)
+}
 
-	// SQLite serializes writes through a single connection to avoid
-	// SQLITE_BUSY under concurrent goroutines.
-	sqlDB.SetMaxOpenConns(1)
-	sqlDB.SetMaxIdleConns(1)
-
-	return db, nil
+// Capable 报告当前连接是否具备某项能力；取不到驱动时返回 false（失败关闭）。
+func Capable(db *gorm.DB, pick func(dbdriver.Caps) bool) bool {
+	return dbdriver.Cap(db, pick)
 }
 
 // AutoMigrate runs GORM's AutoMigrate across all framework models and any

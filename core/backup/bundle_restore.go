@@ -35,6 +35,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/TechFunWay/appforge/core/audit"
+	"github.com/TechFunWay/appforge/core/dbdriver"
 	"github.com/TechFunWay/appforge/core/logger"
 	"github.com/TechFunWay/appforge/core/response"
 )
@@ -272,7 +273,7 @@ func RestoreBundle(dataDir, name string) (preBundle string, err error) {
 	if err != nil {
 		return preBundle, fmt.Errorf("获取底层连接失败: %w", err)
 	}
-	if err := db.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error; err != nil {
+	if err := dbdriver.Checkpoint(db); err != nil && !errors.Is(err, dbdriver.ErrUnsupported) {
 		logger.Warn("关库前 WAL 检查点失败（继续恢复）: %v", err)
 	}
 	if err := sqlDB.Close(); err != nil {

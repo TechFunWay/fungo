@@ -58,6 +58,7 @@ func main() {
 	problems := corecheck.Check(deps)
 	problems = append(problems, corecheck.PureThirdPartyHits(files)...)
 	problems = append(problems, corecheck.RawBusinessCodeHits(files)...)
+	problems = append(problems, corecheck.DialectLiteralHits(files)...)
 	if len(problems) == 0 {
 		fmt.Println("\n治理检查：全部通过")
 		return
