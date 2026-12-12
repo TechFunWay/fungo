@@ -1,6 +1,12 @@
 package database
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+)
 
 type User struct {
 	ID          uint   `gorm:"primarykey"`
@@ -69,4 +75,31 @@ type SecurityQuestion struct {
 	Answer3   string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// NormalizeUsername 是登录名的唯一规范化入口：去首尾空白并统一转小写后入库与查询。
+//
+// 为什么必须做在写入侧：三家库对字符串比较的大小写语义不同——MySQL 默认排序规则
+// 不敏感（myuser 占用时注册 MYUSER 直接撞 1001），PostgreSQL 敏感，SQLite 只对 ASCII
+// 不敏感。真机实测（2026-12-12）同一条注册在三家结果不同，「换库不改代码」就成了空话。
+// 统一小写后三家行为完全一致；昵称（nickname）不受影响，展示照常带大小写。
+//
+// 调用时机：所有涉及用户名的写库与查库入口（core/user 与 core/security 的对应函数
+// 已在入口统一调用）；应用侧拼自定义用户查询时也应先过一次。幂等，重复调用无害。
+func NormalizeUsername(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// FindUserByUsername 按登录名查用户——所有「按用户名取用户」的唯一通道。
+//
+// 收敛到这里的原因：各处散写 Where("username = ?") 时，规范化只要漏一处，
+// MySQL 上照常能跑、换到 PostgreSQL 就查不到人（大小写敏感的库会记住每一次偷懒）。
+// 未找到返回 gorm.ErrRecordNotFound，由调用方区分「不存在」与「查询出错」。
+func FindUserByUsername(db *gorm.DB, username string) (User, error) {
+	var u User
+	if db == nil {
+		return u, fmt.Errorf("database: 库句柄为空")
+	}
+	err := db.Where(map[string]interface{}{"username": NormalizeUsername(username)}).First(&u).Error
+	return u, err
 }

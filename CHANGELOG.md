@@ -56,8 +56,14 @@
   ⑤ MySQL 迁移派生表缺别名（Error 1248）→ 补 `AS dupes`（三库兼容写法）。
 - 新增 `//go:build integration` 门控的三库集成测试（drvpostgres 含 cached-plan 复现场景；
   drvmysql 含保留字 map 查询、HasIndex 判断、utf8mb4 往返、坏 DSN 拒绝），无 DSN 环境变量自动跳过。
-- **实锤待拍板**：MySQL 默认大小写不敏感——`myuser` 存在时注册 `MYUSER` 在 MySQL 返回 1001、
-  在 SQLite/PG 会成功。用户名规范化是产品语义决策（涉及存量库回填），定了再改 core/user。
+- **用户名大小写统一（用户拍板：未上线无存量，直接按新语义改）**：MySQL 不敏感 / PG 敏感 /
+  SQLite 半敏感导致同一条注册三家结果不同。现在 `database.NormalizeUsername`（小写+去空白）
+  为唯一规范，Register/Login/CreateUserByAdmin/BindFnOS*/LoginWithFnOS/安全找回三函数/
+  space 加成员/飞牛身份构造（handler 两处出口）全部接入；`database.FindUserByUsername`
+  作为应用侧统一查询入口导出。昵称不受影响（展示仍带大小写）。
+  测试：user 3 条（写入读出、管理建号、FindUser 语义）+ security 1 条（找回大小写一致）；
+  **双真库对跑剧本**：MySQL 与 PostgreSQL 同步骤同结果（混合注册 0、变体注册 1001、
+  全大写登录 0、入库 casemyx 小写）。
 - 迁移守卫的隐性缺陷同日修掉：服务型库没有物理快照能力时，旧实现会**拒绝启动**——
   等于"换库后永远不能升级"；现在改为放行并 WARN 提示自行 pg_dump/mysqldump（cmd/dbmigrate 落地后接管）。
 

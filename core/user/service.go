@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -87,8 +86,18 @@ func loginTokenTTL(db *gorm.DB) time.Duration {
 	return time.Duration(days) * 24 * time.Hour
 }
 
+// NormalizeUsername 是 database.NormalizeUsername 的转发（保留本包入口方便既有调用）。
+//
+// 规则一句话：登录名去首尾空白并统一小写后入库与查询——MySQL 默认大小写不敏感、
+// PostgreSQL 敏感、SQLite 只对 ASCII 不敏感，2026-12-12 真机实测同一条注册三家结果不同，
+// 不在写入侧统一，「换库不改代码」就是空话。原因与口径详见 database 包的注释。
+func NormalizeUsername(s string) string {
+	return database.NormalizeUsername(s)
+}
+
 func Register(db *gorm.DB, username string, password string, jwtSecret string) (map[string]interface{}, error) {
 	var result map[string]interface{}
+	username = NormalizeUsername(username)
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var userCount int64
 		if err := tx.Model(&database.User{}).Count(&userCount).Error; err != nil {
@@ -156,6 +165,7 @@ func Register(db *gorm.DB, username string, password string, jwtSecret string) (
 }
 
 func Login(db *gorm.DB, username string, password string, passwordMd5 string, jwtSecret string) (map[string]interface{}, error) {
+	username = NormalizeUsername(username)
 	var user database.User
 	if err := db.Where("username = ?", username).First(&user).Error; err != nil {
 		return nil, fmt.Errorf("用户名或密码错误")
@@ -216,6 +226,7 @@ func Login(db *gorm.DB, username string, password string, passwordMd5 string, jw
 // （2026-10-11 用户要求：不强求、不必须）。同名应用账号已存在时不自动开通，
 // 交由 handler 返回绑定/改名建议，由用户决定。
 func LoginWithFnOS(db *gorm.DB, identity FnOSIdentity, jwtSecret string) (map[string]interface{}, error) {
+	identity.Username = NormalizeUsername(identity.Username)
 	var user database.User
 	if err := db.Where("fn_os_user_id = ?", identity.UserID).First(&user).Error; err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -244,6 +255,7 @@ func LoginWithFnOS(db *gorm.DB, identity FnOSIdentity, jwtSecret string) (map[st
 // 密码登录不可用，走飞牛授权即用）并登录。用户名被占用时返回 ErrFnOSNotBound，
 // 由登录页给出可选的绑定/改名路径。
 func provisionFnOSAccount(db *gorm.DB, identity FnOSIdentity, jwtSecret string) (map[string]interface{}, error) {
+	identity.Username = NormalizeUsername(identity.Username)
 	var sameName int64
 	if err := db.Model(&database.User{}).Where("username = ?", identity.Username).Count(&sameName).Error; err != nil {
 		return nil, err
@@ -303,6 +315,7 @@ func provisionFnOSAccount(db *gorm.DB, identity FnOSIdentity, jwtSecret string) 
 // DeriveFreeFnOSUsername 为同名冲突时的「跳过绑定」路径派生一个空闲用户名：
 // 原名 → 原名_fnos → 原名_fnos2 …
 func DeriveFreeFnOSUsername(db *gorm.DB, base string) string {
+	base = NormalizeUsername(base)
 	candidate := base
 	for i := 1; ; i++ {
 		var count int64
@@ -320,6 +333,8 @@ func DeriveFreeFnOSUsername(db *gorm.DB, base string) string {
 // BindFnOSAccount either creates a new application account or verifies an
 // existing account, then atomically binds it to the current fnOS UID.
 func BindFnOSAccount(db *gorm.DB, identity FnOSIdentity, username, password, mode, jwtSecret string) (map[string]interface{}, error) {
+	identity.Username = NormalizeUsername(identity.Username)
+	username = NormalizeUsername(username)
 	if identity.UserID == 0 || identity.Username == "" {
 		return nil, fmt.Errorf("飞牛登录信息无效")
 	}
@@ -445,7 +460,7 @@ func loginResult(db *gorm.DB, user database.User, jwtSecret string) (map[string]
 // （Register 里已有账号才检查），管理员建号是管理面的合法操作，这里不走
 // Register。下一个维护者不要把它当成漏判。
 func CreateUserByAdmin(db *gorm.DB, username string) (database.User, string, error) {
-	username = strings.TrimSpace(username)
+	username = NormalizeUsername(username)
 	if len(username) < 2 || len(username) > 32 {
 		return database.User{}, "", fmt.Errorf("用户名长度需在 2 到 32 之间")
 	}
@@ -790,6 +805,7 @@ func GetCurrentUser(db *gorm.DB, userID uint) (map[string]interface{}, error) {
 // 已绑定同一飞牛账号时幂等成功（只刷新飞牛用户名），绑定冲突沿用
 // ErrFnOSAlreadyBound 让 handler 映射 409。
 func BindFnOSAccountSelf(db *gorm.DB, identity FnOSIdentity, userID uint) (map[string]interface{}, error) {
+	identity.Username = NormalizeUsername(identity.Username)
 	if identity.UserID == 0 || identity.Username == "" {
 		return nil, fmt.Errorf("飞牛登录信息无效")
 	}

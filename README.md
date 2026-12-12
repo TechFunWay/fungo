@@ -188,9 +188,12 @@ AF_TEST_PG_DSN="host=127.0.0.1 port=5433 user=postgres password=afpass dbname=ap
 | MySQL 迁移失败 | `CREATE/DROP INDEX IF EXISTS` 不是 MySQL 语法 | 改 `Migrator().HasIndex` 先判再建（传模型结构体防表名手抄错） |
 | PG 重启即崩 cached plan | pgx 缓存执行计划，AutoMigrate DDL 后失效 | 驱动默认追加 `default_query_exec_mode=describe_exec` |
 
-还实锤了一个**产品语义级差异**：MySQL 默认排序规则大小写不敏感——
-`myuser` 已注册时再注册 `MYUSER` 在 MySQL 返回 1001「用户名已存在」，在 SQLite/PG 则注册成功。
-用户名规范化策略需要产品拍板（见 CHANGELOG 待办），期间换 MySQL 的应用要意识到这一条。
+**用户名大小写已统一（同日决策，未上线无存量，直接改）**：所有写入口（注册、管理端建号、
+飞牛身份构造）与查询入口（登录、安全问题找回、加成员）统一走 `database.NormalizeUsername`
+——小写+去空白入库。此前 MySQL 不敏感 / PG 敏感 / SQLite 半敏感，同一条注册三家结果不同；
+现在双库真机对跑剧本一致（混合大小写注册成功、变体注册 1001、任意大小写登录成功，
+入库值为小写）。昵称不受影响，展示照常带大小写；应用侧按用户名查账号请走
+`database.FindUserByUsername`（自带规范化与 ErrRecordNotFound 语义）。
 
 当前边界（诚实清单，都是下一步要补的）：
 

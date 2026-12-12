@@ -83,7 +83,9 @@ func handleInvite(db *gorm.DB) gin.HandlerFunc {
 				return
 			}
 			var user database.User
-			if err := db.Where("username = ?", req.Username).First(&user).Error; err != nil {
+			// 登录名按底座口径规范化后再查（database.NormalizeUsername）：存的是小写，
+			// 管理员按原样输入大写也应命中，MySQL 上侥幸能过、PostgreSQL 会查不到人。
+			if err := db.Where(map[string]interface{}{"username": database.NormalizeUsername(req.Username)}).First(&user).Error; err != nil {
 				response.ErrorNotFound(c, "账号不存在，先到成员管理里建号再邀请")
 				return
 			}

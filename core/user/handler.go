@@ -138,8 +138,9 @@ func fnOSIdentity(c *gin.Context) (FnOSIdentity, bool) {
 			return FnOSIdentity{}, false
 		}
 		return FnOSIdentity{
-			UserID:   uint(uid),
-			Username: username,
+			UserID: uint(uid),
+			// 登录名统一小写（NormalizeUsername 的注释有跨库原因），网关头原样传大小写不影响匹配。
+			Username: NormalizeUsername(username),
 			IsAdmin:  c.GetHeader("X-Trim-Isadmin") == "true",
 		}, true
 	}
@@ -153,6 +154,7 @@ func fnOSIdentity(c *gin.Context) (FnOSIdentity, bool) {
 		response.ErrorUnauthorized(c, "飞牛登录凭证无效或已过期，请重新点击飞牛一键登录")
 		return FnOSIdentity{}, false
 	}
+	identity.Username = NormalizeUsername(identity.Username)
 	return identity, true
 }
 

@@ -85,6 +85,7 @@ func GetSecurityQuestions(db *gorm.DB, userID uint) (map[string]interface{}, err
 }
 
 func GetSecurityQuestionsByUsername(db *gorm.DB, username string) (map[string]interface{}, error) {
+	username = database.NormalizeUsername(username)
 	var user database.User
 	if err := db.Where("username = ?", username).First(&user).Error; err != nil {
 		return nil, err
@@ -100,6 +101,7 @@ func GetSecurityQuestionsByUsername(db *gorm.DB, username string) (map[string]in
 }
 
 func VerifyAnswers(db *gorm.DB, username string, a1, a2, a3 string, a1md5, a2md5, a3md5 string) error {
+	username = database.NormalizeUsername(username)
 	var user database.User
 	if err := db.Where("username = ?", username).First(&user).Error; err != nil {
 		return fmt.Errorf("用户不存在")
@@ -185,6 +187,7 @@ func legacyAnswerUpgrades(sq database.SecurityQuestion, r1, r2, r3 answerResult)
 }
 
 func VerifyAndResetPassword(db *gorm.DB, username string, a1, a2, a3 string, a1md5, a2md5, a3md5 string, newPassword string) error {
+	username = database.NormalizeUsername(username)
 	if utf8.RuneCountInString(newPassword) < 6 {
 		return fmt.Errorf("密码长度不能少于6位")
 	}

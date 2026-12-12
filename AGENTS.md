@@ -148,5 +148,8 @@ apps.Register(apps.App{
   先判再建/删。传**模型结构体**而不是表名字符串——手抄表名抄错会静默漏删（qrcode 真机踩过）。
 - PG 的连接由 drvpostgres 默认补 `default_query_exec_mode=describe_exec`：pgx 缓存执行计划，
   AutoMigrate 的 DDL 会让同连接旧计划报 cached plan。不要在应用侧改这个参数，除非明白后果。
+- **登录名一律 `database.NormalizeUsername` 后入库与查询**（小写+去空白，2026-12-12 定，
+  未上线无存量直接改）：三家库大小写语义不同，写入侧不统一，「换库不改代码」就是空话。
+  新增涉及用户名的入口必须接；按用户名查账号用 `database.FindUserByUsername`。昵称不管。
 - 真库集成测试带 `//go:build integration` 标签（drvpostgres/drvmysql），无 DSN 环境变量自动跳过；
   OrbStack 起实例的一行命令在 README「数据库驱动」一节。改驱动相关代码后应带上真库跑一次。
