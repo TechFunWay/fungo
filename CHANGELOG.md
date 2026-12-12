@@ -2,6 +2,44 @@
 
 ## 未发布（拟 v0.0.7）
 
+> **破坏性变更（改名）**：公共 API 目录 `kit/` 全部改为 `core/`，import 路径从
+> `github.com/TechFunWay/appforge/kit/<件>` 变成 `.../core/<件>`；同时 `core/server` 不再
+> 自动装配可插拔件（见下）。这两条是 v0.0.7 唯一需要应用改代码的地方：
+> 把 `appforge/kit/` 批量替换成 `appforge/core/`，再在 main.go 加一行
+> `_ "github.com/TechFunWay/appforge/preset/standard"` 即完成迁移。
+> 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
+> 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
+
+### 按需装配（本轮主线）
+
+- `kit/` → `core/`：一个 git 仓放全部件，「核心」落到目录与文档上；仓库名与模块路径不变。
+- 新增 `core/feature`：**可插拔件注册表**。backup / businessconfig / notify / search / space /
+  stats / timeline / update / authz 九个件改为自己 `init()` 登记（建表、迁移后准备、挂路由、
+  启动动作、关停钩子），`core/server` 只遍历注册表——**不再直接 import 任何可插拔件**。
+  注册表自己零内部依赖（不 import core/config，需要递给件的字段摊平在 Context 上），
+  否则「依赖严格向下」会在这里断掉。
+- 新增 `preset/standard`：想要全家桶就一行空白导入；不导入的件既不建表、也不挂路由、
+  也不会进二进制。`feature.Disable("stats")` 支持不改 import 的临时停用，且**停用沿依赖链
+  传递**（关掉 space，timeline 与 search 一起不装配，与 `apps.Unavailable` 同口径）。
+  实测：`core/server` 传递件数 29 → 20；一个真实生成的对照应用带 preset 是 34 件 / 17 张表 /
+  23.5 MB，删掉那一行是 28 件 / 11 张表 / 22.9 MB，且时间线、备份、通知、自更新四组接口直接
+  404。按需省下的是件数、建表与对外暴露的接口面，体积只省 0.6 MB（地板价是 gin+gorm+CGO
+  SQLite；只用纯件的独立程序实测 1.6 MB）。另：打包脚本补 `-s -w`，同一产物 27 MB → 17 MB。
+- 新增纯件 `core/codes`（业务码唯一真源）与 `core/export`（CSV 转义、BOM、RFC 5987 下载名、
+  公式注入防护的纯逻辑）：`core/response` 与 `core/utils` 保留同名导出做薄封装，既有应用
+  一行不用改，但命令行与单元测试从此不必为了一个常量背上整个 gin。
+- 新增 `internal/corecheck` + `cmd/corecheck` + `make boundary`：用真实 import 图校验
+  ① 依赖必须严格向下（层级由依赖图反推，不再是手写的 L0–L4）；② 每个件的内部依赖白名单，
+  **新增内部依赖默认拒绝**；③ 纯件零第三方（判定口径：import 路径含点即第三方）；
+  ④ 业务码不得裸写；⑤ 装配件的件数与第三方数预算；⑥ `core/server` 不得 import 可插拔件。
+  已进两套 CI 与 `make all`，另有注册表 89% 覆盖 + 六项门禁测试。
+- `core/search` 新增 `SetSpaceMiddleware(factory)`：空间上下文由装配层注入，本件继续遵守
+  「不 import core/space」的同层纪律（接线放在 `core/preset/standard`）。
+- 打包脚本补 `-ldflags "-s -w"`：脚手架生成的 `build-all.sh` 与 `build-fnpack.sh` 此前漏了
+  （只有 Makefile 有），产物因此白胖 37%。
+- 顺带修：`core/search/layering_test.go` 的判断逻辑硬编码 `kit/` 前缀，改名后会误报，已改
+  `core/`，并放行登记文件 `feature.go` 的 `init()`（那正是它的用途）。
+
 > 本小节随本轮底座完善累积，**尚未打 tag**：应用要提前用这些能力，按父仓库记忆
 > `appforge-library.md` 的口径临时用 `replace github.com/TechFunWay/appforge => ../appforge`
 > 指本地源码，发版时改回正式版本号引用。
@@ -9,15 +47,15 @@
 ### 新增
 
 - **飞牛双入口下沉到底座**（2026-12-07 全应用默认架构，此前只有应用各自实现）：
-  `kit/config` 增 `-gateway-web-dir` / `WEB_DIR` / `GATEWAY_WEB_DIR` 与 `Config.DualEntry()`，
+  `core/config` 增 `-gateway-web-dir` / `WEB_DIR` / `GATEWAY_WEB_DIR` 与 `Config.DualEntry()`，
   并在没显式指定 `-web-dir` 时按 `.` → `./www` → `./ui` → `./static/dist` 探测、显式目录缺
-  `index.html` 时回退同级的另一套前端；`kit/server` 新增 `entryConfigs` / `entryRouters` 与
+  `index.html` 时回退同级的另一套前端；`core/server` 新增 `entryConfigs` / `entryRouters` 与
   `RouterOptions.FnOSDirectSide`，双入口时直连 TCP 与网关 socket 各用一套路由与前端——
   直连只提供 `/api/*` 与直连前端、主动剥离 `X-Trim-*`、不注册 `/api/auth/fnos/*` 与
   `/fnos-entry.html`、不接受网关命名空间；**两个入口的未知 API 一律 404，不再回落 SPA**
   （以前 `/api/不存在` 会回 HTML 壳）。只给一版前端时保持旧的单路由行为（直连端口把 `/`
   重定向到网关前缀），存量应用升级底座不受影响。参考实现：medcare。
-- `kit/daemon`：**交互式 setup 与后台守护公共件**（2026-12-09 全应用规范，见技能 `app-setup`）——
+- `core/daemon`：**交互式 setup 与后台守护公共件**（2026-12-09 全应用规范，见技能 `app-setup`）——
   `<应用> setup / start / stop / restart / status` 一行接入（`daemon.HandleCommand(os.Args[1:])`）；
   12 项向导（监听地址、端口、数据目录、前端目录、上传目录、日志模式、限流、跨域、日志保留、
   是否关闭匿名统计、是否后台启动、是否打开浏览器），后台启动默认 Y、Windows/macOS 打开浏览器默认 Y、
@@ -26,15 +64,15 @@
   `status:"ok"`）超时即回收子进程并提示日志；停止前核对 PID 对应可执行文件，过期 PID 不误杀；
   Unix 用 `Setsid`、Windows 用 `DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP`。身份全部按
   `version.Ident` 在调用时解析，包内不留任何具体应用名（含守卫用例）。
-- `kit/businessconfig`：**业务配置公共件**（2026-12-10 全应用口径「差异化需求一律用业务配置控制」）——
+- `core/businessconfig`：**业务配置公共件**（2026-12-10 全应用口径「差异化需求一律用业务配置控制」）——
   应用在自己的 `init()` 里 `RegisterDefaults(Def{...})` 声明开关/参数，管理页按
   `GET /api/business-configs` 返回的元数据自动渲染，`PUT /api/business-configs` **只改值**
   （键、类型、标签、候选项一律不可改，多余字段直接 400），批量更新单事务原子；
   类型 `text/switch/number/radio/multiselect/json`（json 支持 fixed/hybrid 一条配置多字段），
   表名运行时派生 `<短名>_business_configs`；读侧 `Bool/Int/Float/String/Choice/Strings/JSON`
   三层回落（库值 → 注册默认 → 类型零值）并对脏值记 WARN，默认值即现有行为；
-  写操作留 `business_config.update` 审计。包注释写死与 `kit/sysconfig` 的分工边界。
-- `kit/backup`：**整目录数据包（bundle）**——主库快照 + `uploads` 等业务文件目录一起打包成
+  写操作留 `business_config.update` 审计。包注释写死与 `core/sysconfig` 的分工边界。
+- `core/backup`：**整目录数据包（bundle）**——主库快照 + `uploads` 等业务文件目录一起打包成
   可校验归档（`manifest.json` 记录应用身份、逐文件相对路径/大小/SHA256、`integrity_check`、
   必备表与当时上限），存放沿用既有备份目录，与单库备份并存且**不改老接口与老格式**；
   支持本地上传恢复（先全量校验再换装，换装前自动留一份恢复前快照，任一步失败逆序回滚，
@@ -44,7 +82,7 @@
   恢复前会核对「库里引用的文件包里必须有」。默认 `backup_bundle_enabled=false`，
   打开后才有这些端点，符合「冲突优先配置化」。治的是 2026-12-09 定调的
   「不能出现数据库已换、附件没换的半成品」。参考实现：rental `full_backup.go`。
-- 飞牛生命周期脚本模板（`kit/manifest/tmpl/fnpack`）：
+- 飞牛生命周期脚本模板（`core/manifest/tmpl/fnpack`）：
   - `cmd/main` 补**启动就绪门禁**（2026-12-07）：`probe_ready` 必须读到健康接口返回的
     `code:0` 与 `status:"ok"` 才算就绪，去掉了「网关 socket 建好即就绪」的短路；`start`
     阻塞等待（默认 30 秒，可用 `FNOS_READY_TIMEOUT` 调整），进程启动即退出（含僵尸态）
@@ -54,8 +92,8 @@
   - `cmd/install_callback`、`cmd/upgrade_callback` 显式 `exec main start` 并等待就绪
     （命令行 `install-fpk` 没有 `TRIM_*` 环境时跳过），`cmd/config_callback` 改 `exec main restart`
     把退出码透传给飞牛。
-- 新增 `kit/timeline`：**家庭时间线聚合件**（M2+）。一张全家族共用的 `timeline_events`
-  表把各模块的领域事件汇成一条可翻的历史；`Install(db, bus)` 订阅 `kit/eventbus` 自动镜像
+- 新增 `core/timeline`：**家庭时间线聚合件**（M2+）。一张全家族共用的 `timeline_events`
+  表把各模块的领域事件汇成一条可翻的历史；`Install(db, bus)` 订阅 `core/eventbus` 自动镜像
   （回调内 panic 隔离、落库失败只 WARN，绝不影响发布方），`Append(db, Entry)` 供业务显式写入。
   **默认关闭**（`timeline_enabled` 默认 false）：开关关的是「自动留痕」，不是让数据永久留存——
   `Append` 与保留期清理不受开关限制，否则「关了就永远不清」变成变相永久留存。
@@ -67,14 +105,14 @@
   成员校验完全委托 `space.SpaceScope`（非成员与不存在的空间 **404 响应体逐字节一致**，
   不暴露存在性）；开关关闭时 404 + 业务码 1004。保留期 `timeline_retention_days` 默认 90、
   0=永久，清理任务每天 03:45 跑（与 audit 03:15、qrcode 03:35 错开夜间写峰）。覆盖率 94.4%。
-- 新增 `kit/search`：**全局搜索内核件**（M2+，需求 FR-107）。一个输入框搜遍全部启用模块，
+- 新增 `core/search`：**全局搜索内核件**（M2+，需求 FR-107）。一个输入框搜遍全部启用模块，
   第一版 LIKE 聚合、FTS5 作为可选后端预留（带 `-tags sqlite_fts5` 编译并跑通过，覆盖率 84.9%）。
   模块在自己的 `SetupAuth` 里 `search.RegisterTable(search.Spec{...})` 声明「哪张表哪几列算正文、
   谁能看到这一行」；底座 `GET /api/search?q=&module=&kind=&limit=&backend=` 限并发 4、每源独立
   超时 1500ms、panic 隔离，**单源失败只降级**（响应带 `partial` 与逐源原因，不整单失败）。
   权限口径是「**底座不猜权限**」：`Spec.Visible` 必填，没给可见性过滤直接 panic，
   全员可见必须显式写 `Public: true`——杜绝「忘了加 space_id 条件，把全家数据搜给游客」；
-  被 `kit/apps` 停用的模块（含依赖链传递）不进结果且在 `skippedModules` 如实上报。
+  被 `core/apps` 停用的模块（含依赖链传递）不进结果且在 `skippedModules` 如实上报。
   LIKE 安全：`EscapeLike` 转义 `% _ [ ]` 与转义符、SQL 一律带 `ESCAPE`、检索词归一（含全角与
   NBSP）限 64 rune / 8 词、值全部参数绑定、表名列名走白名单正则（标识符没法绑定，只能挡），
   注入用例跑完断言表行数不变。`contract_test.go` 用 gorm logger 断言「每源恰好一条 SQL」，
@@ -83,7 +121,7 @@
   覆盖率 82.5%；`layering_test.go` 钉死本包不许 import server/space/authz/config、
   不许读 `version.Ident`、不许出现 `func init()`、不许写裸业务码。
 
-- `kit/server` 默认装配接上本轮四件：时间线（模型/配置/路由/清理，并把 `eventbus.Default`
+- `core/server` 默认装配接上本轮四件：时间线（模型/配置/路由/清理，并把 `eventbus.Default`
   镜像进去——应用自己 new 的总线仍可显式 `timeline.Install`）、全局搜索（`GET /api/search`）、
   权限模板（建 `authz_templates` 表并在启动时回灌，回灌失败只 WARN 不拦启动：模板是管理页的
   便利件，读不到只是少几个可套用的名字，判定链路照旧按成员 permissions 走）、
@@ -91,13 +129,13 @@
 - **搜索的空间上下文用「尽力解析」而不是硬守卫**：`space.CurrentSpaceOptional` 解得出当前空间
   就写进上下文、解不出原样放行。直接挂会 404 的 `CurrentSpaceScope` 会把不用空间语义的应用
   （备忘录、用药管理这类单租户小工具）的搜索入口一起打死——那是把新功能做成破坏性变更。
-- `kit/backup` 数据包新增表改成**两档**：硬必备（缺失拒绝恢复）与「运行时提示表」
+- `core/backup` 数据包新增表改成**两档**：硬必备（缺失拒绝恢复）与「运行时提示表」
   （缺失只 WARN）。此前底座把自己每轮新增的表登记成了硬必备，后果是用户升级应用后
   再拿**升级前**打的备份包恢复会被整体拒绝（旧包里当然没有新表）——等于底座一升级
   就把用户的历史备份判成废文件。现在底座新增表走 `RegisterBundleAdvisoryTable`，
   `users`/`system_configs` 与业务模块的首日表仍是硬必备，两条都有回归用例。
 
-- `kit/authz` 新增**权限模板**（M2+，纯新增，`authz.go`/`guard.go` 一行未改）：把常用的一组
+- `core/authz` 新增**权限模板**（M2+，纯新增，`authz.go`/`guard.go` 一行未改）：把常用的一组
   「模块:动作」能力键起个名字，逐格勾选界面一键套用、跨空间克隆成员显式勾选。
   内置三件套 `follow_role`（permissions 写空串）/ `none`（写 `[]`）/ `all`（按矩阵权威顺序
   展开全量键）不可覆盖不可删除；自定义模板 `RegisterTemplate` / `ReplaceTemplate` /
@@ -112,14 +150,14 @@
   而不是从界面消失。HTTP：`RegisterRoutes`（只读）/ `RegisterRoutesWithStore`（+维护）。
   覆盖率 96.3%（31 用例，含 8 写 4 读并发登记/覆盖/删除/展开的 -race 演练）。
 
-- 新增 `kit/refuri`：**实体引用 URI 内核件**（M2+）。跨模块引用以前是一列自由文本
+- 新增 `core/refuri`：**实体引用 URI 内核件**（M2+）。跨模块引用以前是一列自由文本
   （通知的 `ref_uri` 就是这样），各模块各写格式，前端要跳转只能猜前缀。现在统一成
   `模块:实体:ID` 三段：`Parse` 严格校验（小写名、ID 段大小写敏感因为可能是令牌、总长 160 /
   ID 64 上限、非法字符一律拒），`RegisterEntityType` 让模块声明「我有哪些可引用实体、
   中文名、详情页路由模板 `{id}`」，`RegisterResolver` 注册解析器把引用翻成标题与存在性。
   失败语义分三档（未知类型 / 未注册解析器 / 解析器自身报错），调用方必须能区分
   「对象已删（显示已失效）」与「查库失败（降级）」。**只 import 标准库**，属 L0 谁都能用。
-- `kit/apps` 模块装配协议扩展（M2+）：`App` 新增四个可选字段（零值安全，既有模块一行不用改）
+- `core/apps` 模块装配协议扩展（M2+）：`App` 新增四个可选字段（零值安全，既有模块一行不用改）
   ——`Requires`（依赖的模块 ID）、`Events`（发布/订阅的事件主题声明）、`Jobs`（定时任务声明）、
   `Summary`（一句话说明）。配套新增：`Check()` 装配期校验（模块 ID 缺失/重复、依赖不存在、
   自我依赖、依赖成环、路由前缀冲突、事件主题不合 `模块.实体.动作` 口径，**一次报全部**）；
@@ -129,16 +167,16 @@
   依赖；`MissingDependencies` / `DependencyGraph` 供前端提示「需要先开启 X」；
   `GET /api/modules` 的每个模块新增 `available`/`missing`/`summary`/`requires`/`events`/`jobs` 字段，
   `enabled`（自身开关）与 `available`（真的能用）分开，避免前端把「依赖没开」显示成正常入口。
-- `kit/server` 启动链路加一步 `apps.Check()`：装配有问题**直接启动失败**，不留到运行期随机 404
+- `core/server` 启动链路加一步 `apps.Check()`：装配有问题**直接启动失败**，不留到运行期随机 404
   （依赖没装配好的模块继续跑只会写坏数据）。
 
-- `kit/config` 与 `kit/server` 新增 **`-host` 监听地址参数**（默认 `0.0.0.0` 全网卡，填 `127.0.0.1`
-  只允许本机；环境变量 `HOST`，启动横幅打印实际绑定地址）。这是给 `kit/daemon` 交互式 setup
+- `core/config` 与 `core/server` 新增 **`-host` 监听地址参数**（默认 `0.0.0.0` 全网卡，填 `127.0.0.1`
+  只允许本机；环境变量 `HOST`，启动横幅打印实际绑定地址）。这是给 `core/daemon` 交互式 setup
   「监听地址」那一问补的落点——底座原先没有 `-host`，问了也不生效。
-  `kit/daemon.HostFlagName` 默认值相应从空串改为 `-host`（要关掉的接入方仍可设空串），
+  `core/daemon.HostFlagName` 默认值相应从空串改为 `-host`（要关掉的接入方仍可设空串），
   **默认行为与旧版一致**（都绑全网卡）。
-- 业务码集中登记在 `kit/response`：新增 `CodeModuleDisabled(1004)`、`CodeLastSpaceAdmin(1005)`、
-  `CodeAlreadyInSpace(1006)`、`CodeSingleFamilySpace(1007)`，`kit/apps` 与 `kit/space` 改为引用
+- 业务码集中登记在 `core/response`：新增 `CodeModuleDisabled(1004)`、`CodeLastSpaceAdmin(1005)`、
+  `CodeAlreadyInSpace(1006)`、`CodeSingleFamilySpace(1007)`，`core/apps` 与 `core/space` 改为引用
   同一处真源（原有常量名保留为别名），消灭散落的裸字面量；约定 1001–1099 归底座、应用从 2001 起。
 - 新应用脚手架 `scripts/new-app.sh` 大幅补齐（此前只给 7 个 make 目标，起仓要手工补 14 项）：
   - 默认端口 8914 → **8915**（8914 已被家庭管家占用），并对着父仓库端口家族表做冲突门禁，
@@ -150,7 +188,7 @@
     `deploy/docker-compose.yml` 与 `docker-compose.latest.yml`、`scripts/RELEASE-README.txt`
     （告诉用户哪个文件能装飞牛）。
   - 生成 `scripts/platform/` 的 `setup.sh / start.sh / stop.sh / restart.sh / status.sh` 与
-    `启动.bat / setup.bat / 停止.bat`（CRLF），`server/main.go` 直接接好 `kit/daemon` 子命令，
+    `启动.bat / setup.bat / 停止.bat`（CRLF），`server/main.go` 直接接好 `core/daemon` 子命令，
     Makefile 补 `setup / start / stop / restart / status / build-web / build-all / build-docker /
     build-docker-multi / fnpack / test-race` 目标。
   - 业务包示例内建一条业务配置（`<包名>_list_order`，默认值 = 现状）并在列表接口读它，
@@ -164,14 +202,14 @@
 
 ### 改进
 
-- `kit/security`（登录保护与安全问题找回，310 行）**从 0 单测补到 97.8% 覆盖**：答案三态（明文 / 历史双 MD5 / `bcrypt(sha256)`）互验与迁移、72 字节边界、账号隔离与越权、并发首设与并发迁移、路由绑定与错误映射全部锁死。补的过程中修掉一个**高危缺陷**：
+- `core/security`（登录保护与安全问题找回，310 行）**从 0 单测补到 97.8% 覆盖**：答案三态（明文 / 历史双 MD5 / `bcrypt(sha256)`）互验与迁移、72 字节边界、账号隔离与越权、并发首设与并发迁移、路由绑定与错误映射全部锁死。补的过程中修掉一个**高危缺陷**：
   `VerifyAnswers` 的迁移分支原来只要任一题走了兼容路径，就用「本次传入的原文」**无条件重写三题**——
   直接调用库的应用若按旧协议只送 `answerN_md5`、原文留空，验证虽通过，三题却被写成 `bcrypt("")`：
   正确答案永久失效、空串反而能通过验证（找回通道对知情人关闭、对空串打开）。现在改成逐题独立：
   只有「这次真的拿到原文」且「存储仍是历史格式」才回写，强哈希存储不再被降级重写，超长那一题维持原样并记 WARN（不再整次失败）。
-- `kit/qrcode` 去掉「逐请求永久留存原文」（审查保留项 #5）：默认只存 `sha256` 前 8 位指纹 + 字节数 + 尺寸；
+- `core/qrcode` 去掉「逐请求永久留存原文」（审查保留项 #5）：默认只存 `sha256` 前 8 位指纹 + 字节数 + 尺寸；
   要留原文必须显式开 `qrcode_retain_content`（默认关），且原文保留期默认 7 天、硬上限 30 天，
-  清理任务按 `kit/audit` 模式由模块自己在 `Migrate` 里挂上（每天 03:35 + 启动补跑，被停用的模块不动数据）；
+  清理任务按 `core/audit` 模式由模块自己在 `Migrate` 里挂上（每天 03:35 + 启动补跑，被停用的模块不动数据）；
   存量老库升级路径有迁移用例覆盖。这个包同时还是「怎么写业务模块」的范本，所以顺手示范了「留存必须带保留期」。
 - 新增前端公共件（此前底座前端只有两个纯模块，硬约束全靠各应用自觉）：`web/api-response.js`（统一响应解包与
   业务码文案，含「HTTP 200 但回 HTML」的 SPA 回落拦截）、`web/app-url.js`（网关前缀地址拼接）、
@@ -180,26 +218,26 @@
 - 新增可执行门禁 `scripts/check-web-conventions.mjs`：原生弹窗、认证表单缺 `type="submit"`、同表单多 submit、
   输入元素小字号、纯图标按钮热区不足五类，纯 Node 零依赖；`make web-check [WEB_TARGET=…]`，
   对存量应用试跑：medcare / notepad / memo 0 命中，rental 32、contract 21、lottery 28 条真实违规（供后续清理）。
-- `kit/security` 补测期间确认：本包**没有**登录失败锁定实现（全 kit 检索无计次/阈值/锁定时长），
-  公网暴露的防护目前只有 `kit/server` 挂在 public 组的 IP 限流；要不要把「失败锁定」做成底座件是**待定项**，
+- `core/security` 补测期间确认：本包**没有**登录失败锁定实现（全 core 检索无计次/阈值/锁定时长），
+  公网暴露的防护目前只有 `core/server` 挂在 public 组的 IP 限流；要不要把「失败锁定」做成底座件是**待定项**，
   别把它当成已有能力。
 - 库自身 Makefile 与 CI：`make all` 现在跑 `-race`、前端模块测试与前端门禁；`make tidy-check` 验
   `go mod tidy` 无漂移；`make golden` 跑 fnpack 金样对照；CI 补 windows/darwin/linux 交叉编译与
   内网地址/真实工作区路径的 grep 脱敏门禁（本库是公开仓库）。
 
-- `kit/space.RequireSpaceRole` 的 403 文案不再硬编码「家庭管理员」（底座不该带业务身份词），
+- `core/space.RequireSpaceRole` 的 403 文案不再硬编码「家庭管理员」（底座不该带业务身份词），
   改为可覆盖的 `space.AdminRequiredMessage`，默认「只有空间管理员可以做这件事」；
   家庭类应用可在自己的 `init()` 里改回「家庭管理员」。
 - `scripts/golden-fnpack` 区分「漂移」与「模板有意领先金样」：`cmd/main` 与三个生命周期回调
   领先 medcare 线上件（就绪门禁、双入口两套前端），单独计数并打印原因，其余仍逐字节金样对照。
-- `kit/backup` 的自动备份与恢复前置快照沿用不变；新增的数据包能力默认关闭。
+- `core/backup` 的自动备份与恢复前置快照沿用不变；新增的数据包能力默认关闭。
 
 ### 验证
 
 - `go build ./...`、`go vet ./...`、`gofmt -l` 全干净；`go test -count=1 ./...` 全绿；
   `go test -count=1 -race ./...` 全绿（守护、双入口、业务配置、数据包均含并发用例）。
-- 交叉编译：`kit/daemon` 过 windows/amd64、darwin/arm64、linux/amd64、linux/arm64；
-  `kit/backup` 过 linux musl（zig cc，CGO）。
+- 交叉编译：`core/daemon` 过 windows/amd64、darwin/arm64、linux/amd64、linux/arm64；
+  `core/backup` 过 linux musl（zig cc，CGO）。
 - 用脚手架真实生成一个应用（本地 replace 指本仓库）并编译通过；运行后实测：后台启动与健康
   检查、直连 SPA 回直连版前端、`/fnos-entry.html` 与 `/api/auth/fnos/*` 在直连一律 404、
   伪造 `X-Trim-*` 不认、直连打网关命名空间 404、网关 socket 上前缀接口 200 且跳板页 200、
@@ -222,41 +260,41 @@
 
 ### 新增
 
-- `kit/space`：**空间域内核件**——用户↔空间↔成员↔角色四层（spaces / space_members
+- `core/space`：**空间域内核件**——用户↔空间↔成员↔角色四层（spaces / space_members
   复合唯一键、left_at 软删除与重加复活、最后一名管理员守卫 422/1005）；`SpaceScope`
   中间件实现「非成员 404 不暴露存在性 → 成员写 authz 上下文」的两层守卫第一层
   （全局 admin 自动提升为空间 admin，开源多租户部署前需复评）；空间管理路由
   `POST/GET /api/spaces` 与成员管理 `/api/spaces/:spaceId/members`。
-- `kit/eventbus`：**进程内领域事件总线**——`module.entity.action` 三段主题、同步分发 +
+- `core/eventbus`：**进程内领域事件总线**——`module.entity.action` 三段主题、同步分发 +
   panic 隔离、`SubscribeAll` 通配订阅（家庭时间线落库用）。
-- `kit/notify`：**通知中心**——站内（outbox + SSE）与 Webhook 渠道、渠道配置 cryptfield
+- `core/notify`：**通知中心**——站内（outbox + SSE）与 Webhook 渠道、渠道配置 cryptfield
   加密落库（编辑回填解密）、「事件 × 渠道」偏好开关、节流合并（同锚点并入带序号）、
   投递结果落 `notify_deliveries` 并由 5 分钟调度任务重启续跑重试（4xx 快速失败）。
-- `kit/recurrence`：**周期任务语义层**——interval/weekly/monthly/after_completion 四类
+- `core/recurrence`：**周期任务语义层**——interval/weekly/monthly/after_completion 四类
   规则的纯函数 `Next`（月末收敛）、`CatchUp` 每日扫描补算（家务轮值、保修、体检共用）。
-- `kit/ical`：**iCalendar 订阅出站**——RFC 5545 构建器（转义、75 字节安全折行、
+- `core/ical`：**iCalendar 订阅出站**——RFC 5545 构建器（转义、75 字节安全折行、
   全天/时刻 DTSTART）、每成员只读订阅令牌（哈希落库、可吊销）。
-- `kit/cryptfield`：**数据库字段加密**——AES-256-GCM + 域分隔 AAD，敏感列
+- `core/cryptfield`：**数据库字段加密**——AES-256-GCM + 域分隔 AAD，敏感列
   （证件号、Webhook 令牌）落库前 Seal、读出后 Open。
-- `kit/apps`：**模块装配运行面**——`GET /api/modules` 导航元数据、管理员启停端点
+- `core/apps`：**模块装配运行面**——`GET /api/modules` 导航元数据、管理员启停端点
   （内存快照 + sysconfig `modules.disabled` 持久化、下一请求热生效）、`DisableGuard`
   对被禁用模块返回 404 + 业务码 1004（守卫拦截而非路由消失）；`DisabledLoader` 可注入，
-  kit/apps 单测脱库；`IsDisabled` 供定时任务/事件 handler 首行空转。
-- `kit/user`：**管理端建号**——`POST /api/users`（管理员）生成一次性明文初始密码、
+  core/apps 单测脱库；`IsDisabled` 供定时任务/事件 handler 首行空转。
+- `core/user`：**管理端建号**——`POST /api/users`（管理员）生成一次性明文初始密码、
   bcrypt 落库、`must_change_password=true` 首登强制改密（登录结果带标记、改密清除）；
   有意不受 `allow_register` 自助注册开关限制。
-- `kit/database`：**迁移分域**——`Upgrade`/`UpgradeRecord` 增加 `Module`，复合唯一键
+- `core/database`：**迁移分域**——`Upgrade`/`UpgradeRecord` 增加 `Module`，复合唯一键
   `(module, version)` 允许跨模块复用版本号；框架 0.0.6 回填迁移（NoTx）先把存量记录
   module 归一为 `app` 再建唯一索引（禁 GORM tag：AutoMigrate 先于 RunUpgrades，tag
   会让带存量记录的老库启动即失败）；`RunUpgrades` 三处版本比较全部带上模块、占位
   互斥按迁移类型区分（普通迁移事务回滚、NoTx 先执行后写记录）、`status` 列
   failed/running 启动拒绝；`UpgradeRecord` 输出补全小写 json 标签。
-- `kit/apps` 增加可选 `RootFallback` 直连端口根路径扩展，nil 时保持原行为。
+- `core/apps` 增加可选 `RootFallback` 直连端口根路径扩展，nil 时保持原行为。
 - 备份管理补齐管理员本地上传恢复接口，上传与既有备份恢复共用 SQLite 头、完整性和必备表校验。
-- `kit/stats` 新增兼容旧 `Start` 的 `StartWithDB`，心跳支持运行时开关；上报增加业务结果校验与有限退避重试。
-- `kit/user` 新增首屏 `bootstrap` 聚合；`kit/version` 新增严格 SemVer `Compare`，更新检查与数据库迁移共用。
-- `kit/utils` 新增 CSV 公式注入防护与可信数值单元格；`kit/backup` 支持可配置自动备份频率。
-- `kit/middleware` 新增静态缓存头与 gzip 压缩，保留 HEAD/Range/SSE 语义；`web/` 新增无框架支持提示策略与 SSE 客户端。
+- `core/stats` 新增兼容旧 `Start` 的 `StartWithDB`，心跳支持运行时开关；上报增加业务结果校验与有限退避重试。
+- `core/user` 新增首屏 `bootstrap` 聚合；`core/version` 新增严格 SemVer `Compare`，更新检查与数据库迁移共用。
+- `core/utils` 新增 CSV 公式注入防护与可信数值单元格；`core/backup` 支持可配置自动备份频率。
+- `core/middleware` 新增静态缓存头与 gzip 压缩，保留 HEAD/Range/SSE 语义；`web/` 新增无框架支持提示策略与 SSE 客户端。
 
 ### 修复
 
@@ -278,7 +316,7 @@
 
 ### 新增
 
-- `kit/authz`：「模块:动作」逐格权限决策引擎（源自用药管理的落地模式）。
+- `core/authz`：「模块:动作」逐格权限决策引擎（源自用药管理的落地模式）。
   能力矩阵与角色默认、显式勾选覆盖（空串=跟随默认、[]=显式零权限、脏数据不锁人）、
   超管角色恒全勾且削减无效、旧键展开补基础可见、gin 守卫 Require/RequireAll
   带中文能力标签的 403 文案。成员表与范围解析留在应用侧。
@@ -287,7 +325,7 @@
 
 ### 新增
 
-- fnpack 全目录派生：17 个模板内嵌 `kit/manifest`（以 medcare 线上文件为金样，
+- fnpack 全目录派生：17 个模板内嵌 `core/manifest`（以 medcare 线上文件为金样，
   逐字节对照零漂移），`gen-manifest` 一次生成生命周期脚本、wizard、桌面入口与
   数据共享声明；清单新增可选 `intro` 字段。
 - `scripts/golden-fnpack`：拿真实应用的 fnpack/ 目录校验模板等价性的金样程序。
@@ -297,8 +335,8 @@
 
 ### 新增
 
-- `kit/manifest`：应用清单（`appmanifest.json`）成为身份与打包元数据的唯一真源。
-  解析、大小写敏感字段白名单、一次性全量校验、`Inject()` 注入 kit/version 身份体系；
+- `core/manifest`：应用清单（`appmanifest.json`）成为身份与打包元数据的唯一真源。
+  解析、大小写敏感字段白名单、一次性全量校验、`Inject()` 注入 core/version 身份体系；
   派生器输出与家族存量应用逐字节兼容的 VERSION / app.json / fnpack/manifest。
 - `cmd/gen-manifest`：构建期派生与一致性门禁（`-write` 生成、`-check` 供 CI 断言）；
   更新日志从 CHANGELOG.md 的 `## vX.Y.Z` 小节提取进 fnpack changelog 块。
@@ -310,4 +348,4 @@
 
 ## v0.0.1
 
-- 首个可用底座：从 smallgo 基线抽离 21 个 kit 包，应用身份改由 `version.Identity` 注入。
+- 首个可用底座：从 smallgo 基线抽离 21 个 core 包，应用身份改由 `version.Identity` 注入。

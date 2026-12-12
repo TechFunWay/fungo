@@ -35,7 +35,7 @@ make tidy-check
 make test-race            # 竞态是硬门槛
 make test-web             # 前端公共模块与门禁
 GOLDEN_REF=../medcare/fnpack make golden   # 只允许「模板有意领先」，出现别的漂移先解释清楚
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./kit/update ./kit/daemon
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./core/update ./core/daemon
 GOOS=darwin  GOARCH=arm64  CGO_ENABLED=0 go build ./...
 GOOS=linux   GOARCH=arm64  CGO_ENABLED=0 go build ./...
 # 用真实消费者验一次公网拉取（零配置）

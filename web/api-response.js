@@ -30,7 +30,7 @@ export const ACTION = Object.freeze({
   SILENT: "silent",
 });
 
-/** 底座业务码（1001–1099，见 kit/response/response.go）的中文提示。 */
+/** 底座业务码（1001–1099，见 core/response/response.go）的中文提示。 */
 export const BUSINESS_CODE_TEXT = Object.freeze({
   1001: "用户名已存在，换一个再试",
   1002: "用户名或密码不正确",

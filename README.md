@@ -32,11 +32,11 @@ package main
 import (
 	_ "embed"
 
-	"github.com/TechFunWay/appforge/kit/config"
-	"github.com/TechFunWay/appforge/kit/manifest"
-	"github.com/TechFunWay/appforge/kit/server"
+	"github.com/TechFunWay/appforge/core/config"
+	"github.com/TechFunWay/appforge/core/manifest"
+	"github.com/TechFunWay/appforge/core/server"
 
-	_ "github.com/TechFunWay/appforge/kit/qrcode" // 空白导入即注册业务模块
+	_ "github.com/TechFunWay/appforge/core/qrcode" // 空白导入即注册业务模块
 )
 
 //go:embed appmanifest.json
@@ -71,41 +71,45 @@ curl -s localhost:8080/api/version
 
 | 包 | 提供什么 |
 |---|---|
-| `kit/response` | 统一响应体 `{code, message, data}` |
-| `kit/config` | 启动参数与环境变量（`-port`、`-data-dir`、`-web-dir`、`-gateway-web-dir`、`-fnos-app`、`-gateway-socket`、`-gateway-prefix` 等）；前端目录自动探测与 `DualEntry()` 双入口判据 |
-| `kit/version` | 构建信息、应用身份（`Identity` / `Configure`）与严格 SemVer `Compare` |
-| `kit/manifest` | **应用清单唯一真源**：`appmanifest.json` 的解析、大小写敏感校验、身份注入与打包元数据派生；JSON/shell 分上下文转义 |
+| `core/response` | 统一响应体 `{code, message, data}` |
+| `core/config` | 启动参数与环境变量（`-port`、`-data-dir`、`-web-dir`、`-gateway-web-dir`、`-fnos-app`、`-gateway-socket`、`-gateway-prefix` 等）；前端目录自动探测与 `DualEntry()` 双入口判据 |
+| `core/version` | 构建信息、应用身份（`Identity` / `Configure`）与严格 SemVer `Compare` |
+| `core/manifest` | **应用清单唯一真源**：`appmanifest.json` 的解析、大小写敏感校验、身份注入与打包元数据派生；JSON/shell 分上下文转义 |
 | `cmd/gen-manifest` | 构建期工具：从清单 + CHANGELOG.md 派生 `VERSION` / `app.json` 与**整个 fnpack 目录**（manifest、生命周期脚本、wizard、桌面入口、数据共享声明），`-check` 做一致性门禁 |
-| `kit/logger` | 文件日志、保留策略、可选同时输出终端 |
-| `kit/database` | GORM + SQLite（WAL、外键、单连接）、模型注册、版本化升降级、用户删除守卫与清理钩子 |
-| `kit/auth` | JWT 签发与校验，TTL 跟随 `login_expiry_days` |
-| `kit/user` | 账号、注册登录、角色、飞牛身份绑定、安全问题、首屏 `bootstrap` 聚合 |
-| `kit/middleware` | 认证（Bearer / X-API-Key / 网关 Cookie）、限流、CORS、静态缓存头与 gzip 压缩 |
-| `kit/security` | 登录保护与安全问题 |
-| `kit/sysconfig` | 运行期配置注册表（system/user 两级作用域、四种类型、internal 键不外泄） |
-| `kit/authz` | 能力矩阵与逐格授权（`模块:动作`），角色默认 + 成员显式覆盖两层判定、`Require` / `Guard` 中间件、**权限模板**（内置跟随角色 / 零权限 / 全部，自定义可落库与跨空间克隆，`GET /api/authz/templates`） |
-| `kit/audit` | 操作审计与导出 |
-| `kit/backup` | `VACUUM INTO` 快照、可配置自动备份频率、下载删除与**本地上传恢复**；上传和恢复共用 SQLite 头、完整性与 `users` 表校验，替换失败保留原库及 WAL/SHM；**整目录数据包**（库 + uploads 等文件目录一起归档，逐文件 SHA256、必备表与引用核对、恢复前自动快照、失败逆序回滚、中断现场启动归位；默认关闭） |
-| `kit/update` | 版本检查（Gitee → GitHub 多渠道）与 fpk **自更新**（原子换装、回滚、re-exec） |
-| `kit/scheduler` | 定时任务（panic 恢复、启停顺序） |
-| `kit/realtime` | 每用户 SSE 推送（慢客户端丢弃旧帧，事件/心跳自动续期写超时） |
-| `kit/stats` | 匿名使用统计与赞赏计数（启动/运行时双开关、业务结果校验、有限退避重试） |
-| `kit/upload` | 上传目录与静态服务 |
-| `kit/utils` | 分页、CSV/JSON 导出（Excel 安全 BOM、公式注入防护、可信数值单元格与时间戳文件名） |
-| `kit/qrcode` | 二维码模块，同时是「怎么写一个业务模块」的范本 |
-| `kit/apps` | 模块注册表与装配运行面：`Setup/SetupAuth/SetupAdmin/Migrate/Shutdown` 生命周期、**依赖声明 `Requires` + 事件/任务声明 + `Check()` 装配期校验**（ID 重复、依赖缺失、成环、前缀冲突一次报全部）、按依赖拓扑排序装配与倒序关停、`GET /api/modules` 导航元数据、管理员启停端点、`DisableGuard` 404+1004（停用沿依赖链传递）、`IsDisabled` / `Unavailable` 空转检查、可选 `RootFallback` 直连根路径扩展 |
-| `kit/space` | **空间域**：用户↔空间↔成员↔角色（软删除复活、最后一名管理员守卫）；`SpaceScope` 两层守卫第一层（非成员 404 不暴露存在性） |
-| `kit/eventbus` | **领域事件总线**：`module.entity.action` 三段主题、同步分发 + panic 隔离、通配订阅（时间线落库） |
-| `kit/notify` | **通知中心**：站内 + Webhook 渠道、配置加密、偏好开关、节流合并、投递落库与重启续跑重试 |
-| `kit/recurrence` | **周期任务语义层**：interval/weekly/monthly/after_completion 纯函数推算（月末收敛）与每日扫描补算 |
-| `kit/ical` | **iCalendar 订阅出站**：RFC 5545 构建器（转义、75 字节折行）、只读订阅令牌（可吊销） |
-| `kit/cryptfield` | **字段加密**：AES-256-GCM，敏感列落库前 Seal、读出后 Open，域分隔防挪用 |
-| `kit/refuri` | **实体引用 URI**：`模块:实体:ID` 三段式的解析与校验、可引用类型注册（中文名 + 路由模板）、解析器注册（把引用翻成标题与存在性）；跨模块引用不再各写自由文本 |
-| `kit/timeline` | **家庭时间线**：一张跨模块共用的 `timeline_events`，订阅事件总线自动镜像 + 业务显式 `Append`；`GET /api/timeline` 按空间 + 复合游标分页读取，默认关闭、按保留期自动清理 |
-| `kit/search` | **全局搜索**：模块注册可搜索源（表/列/可见性回调必填），底座聚合 `GET /api/search`；LIKE 第一版 + FTS5 可选后端自动降级，单源失败只降级不整单失败 |
-| `kit/businessconfig` | **业务配置**：应用 `RegisterDefaults` 声明开关/参数，管理页按元数据自动渲染，管理员**只改值**；六种类型（含一条配置多字段的 json）、三层回落读取、写操作留审计。差异化需求优先加配置而不是改代码（2026-12-10 全应用口径） |
-| `kit/daemon` | **交互式 setup 与后台守护**：`<应用> setup / start [--open] / stop / restart / status`，配置 `<短名>.config.json`（绝对路径、0600、原子写）、PID 与日志落数据目录、启动轮询 `/api/health` 就绪、停止前核对可执行文件；Unix `Setsid`、Windows `DETACHED_PROCESS`（技能 `app-setup`） |
-| `kit/server` | **一键装配**：迁移、调度、实时、优雅退出；中间件与框架路由挂载；**飞牛双入口**（2026-12-07 口径）——给了不同的 `-gateway-web-dir` 就自动拆成直连 TCP（只 `/api/*` + 直连前端、剥离 `X-Trim-*`、不注册飞牛专属端点）与网关 socket（只 `<前缀>/api/*` + 网关前端）两套路由，未知 API 一律 404 不回落 SPA；只给一版前端时保持旧的单路由行为 |
+| `core/logger` | 文件日志、保留策略、可选同时输出终端 |
+| `core/database` | GORM + SQLite（WAL、外键、单连接）、模型注册、版本化升降级、用户删除守卫与清理钩子 |
+| `core/auth` | JWT 签发与校验，TTL 跟随 `login_expiry_days` |
+| `core/user` | 账号、注册登录、角色、飞牛身份绑定、安全问题、首屏 `bootstrap` 聚合 |
+| `core/middleware` | 认证（Bearer / X-API-Key / 网关 Cookie）、限流、CORS、静态缓存头与 gzip 压缩 |
+| `core/security` | 登录保护与安全问题 |
+| `core/sysconfig` | 运行期配置注册表（system/user 两级作用域、四种类型、internal 键不外泄） |
+| `core/authz` | 能力矩阵与逐格授权（`模块:动作`），角色默认 + 成员显式覆盖两层判定、`Require` / `Guard` 中间件、**权限模板**（内置跟随角色 / 零权限 / 全部，自定义可落库与跨空间克隆，`GET /api/authz/templates`） |
+| `core/audit` | 操作审计与导出 |
+| `core/backup` | `VACUUM INTO` 快照、可配置自动备份频率、下载删除与**本地上传恢复**；上传和恢复共用 SQLite 头、完整性与 `users` 表校验，替换失败保留原库及 WAL/SHM；**整目录数据包**（库 + uploads 等文件目录一起归档，逐文件 SHA256、必备表与引用核对、恢复前自动快照、失败逆序回滚、中断现场启动归位；默认关闭） |
+| `core/update` | 版本检查（Gitee → GitHub 多渠道）与 fpk **自更新**（原子换装、回滚、re-exec） |
+| `core/scheduler` | 定时任务（panic 恢复、启停顺序） |
+| `core/realtime` | 每用户 SSE 推送（慢客户端丢弃旧帧，事件/心跳自动续期写超时） |
+| `core/stats` | 匿名使用统计与赞赏计数（启动/运行时双开关、业务结果校验、有限退避重试） |
+| `core/upload` | 上传目录与静态服务 |
+| `core/utils` | 分页、CSV/JSON 导出（Excel 安全 BOM、公式注入防护、可信数值单元格与时间戳文件名） |
+| `core/qrcode` | 二维码模块，同时是「怎么写一个业务模块」的范本 |
+| `core/apps` | 模块注册表与装配运行面：`Setup/SetupAuth/SetupAdmin/Migrate/Shutdown` 生命周期、**依赖声明 `Requires` + 事件/任务声明 + `Check()` 装配期校验**（ID 重复、依赖缺失、成环、前缀冲突一次报全部）、按依赖拓扑排序装配与倒序关停、`GET /api/modules` 导航元数据、管理员启停端点、`DisableGuard` 404+1004（停用沿依赖链传递）、`IsDisabled` / `Unavailable` 空转检查、可选 `RootFallback` 直连根路径扩展 |
+| `core/space` | **空间域**：用户↔空间↔成员↔角色（软删除复活、最后一名管理员守卫）；`SpaceScope` 两层守卫第一层（非成员 404 不暴露存在性） |
+| `core/eventbus` | **领域事件总线**：`module.entity.action` 三段主题、同步分发 + panic 隔离、通配订阅（时间线落库） |
+| `core/notify` | **通知中心**：站内 + Webhook 渠道、配置加密、偏好开关、节流合并、投递落库与重启续跑重试 |
+| `core/recurrence` | **周期任务语义层**：interval/weekly/monthly/after_completion 纯函数推算（月末收敛）与每日扫描补算 |
+| `core/ical` | **iCalendar 订阅出站**：RFC 5545 构建器（转义、75 字节折行）、只读订阅令牌（可吊销） |
+| `core/cryptfield` | **字段加密**：AES-256-GCM，敏感列落库前 Seal、读出后 Open，域分隔防挪用 |
+| `core/codes` | **业务码唯一真源**（纯件，零第三方依赖）：0 与 1001–1099 归底座、应用从 2001 起；命令行与单元测试引它而不是引 `core/response`（后者带 gin） |
+| `core/export` | **导出物纯逻辑**（纯件）：UTF-8 BOM、RFC 5987 下载文件名、CSV 转义与公式注入防护、时间戳文件名；`core/utils` 的 gin 封装只是它薄薄一层皮 |
+| `core/feature` | **可插拔件注册表**：件在自己的 `init()` 里登记建表/迁移后准备/挂路由/启动动作/关停；`core/server` 只认这张表，不认识任何具体件——这是单仓多包能「按需」的支点 |
+| `core/refuri` |
+ **实体引用 URI**：`模块:实体:ID` 三段式的解析与校验、可引用类型注册（中文名 + 路由模板）、解析器注册（把引用翻成标题与存在性）；跨模块引用不再各写自由文本 |
+| `core/timeline` | **家庭时间线**：一张跨模块共用的 `timeline_events`，订阅事件总线自动镜像 + 业务显式 `Append`；`GET /api/timeline` 按空间 + 复合游标分页读取，默认关闭、按保留期自动清理 |
+| `core/search` | **全局搜索**：模块注册可搜索源（表/列/可见性回调必填），底座聚合 `GET /api/search`；LIKE 第一版 + FTS5 可选后端自动降级，单源失败只降级不整单失败 |
+| `core/businessconfig` | **业务配置**：应用 `RegisterDefaults` 声明开关/参数，管理页按元数据自动渲染，管理员**只改值**；六种类型（含一条配置多字段的 json）、三层回落读取、写操作留审计。差异化需求优先加配置而不是改代码（2026-12-10 全应用口径） |
+| `core/daemon` | **交互式 setup 与后台守护**：`<应用> setup / start [--open] / stop / restart / status`，配置 `<短名>.config.json`（绝对路径、0600、原子写）、PID 与日志落数据目录、启动轮询 `/api/health` 就绪、停止前核对可执行文件；Unix `Setsid`、Windows `DETACHED_PROCESS`（技能 `app-setup`） |
+| `core/server` | **一键装配**：迁移、调度、实时、优雅退出；中间件与框架路由挂载；**飞牛双入口**（2026-12-07 口径）——给了不同的 `-gateway-web-dir` 就自动拆成直连 TCP（只 `/api/*` + 直连前端、剥离 `X-Trim-*`、不注册飞牛专属端点）与网关 socket（只 `<前缀>/api/*` + 网关前端）两套路由，未知 API 一律 404 不回落 SPA；只给一版前端时保持旧的单路由行为 |
 | `web/support-policy.js` | 无框架支持提示频次与按目标版本关闭策略（应用命名空间隔离、旧键迁移、存储失败降级） |
 | `web/sse-client.js` | 无框架 SSE 流解析与可取消有限重连（任意拆包、中文、CRLF、多行 data、401/403 不重试） |
 | `web/api-response.js` | 统一响应解包与错误映射：非 2xx、**HTTP 200 但回 HTML（SPA 回落）**、非法 JSON、业务码 1001–1007 全部翻成中文文案 + 动作建议（跳登录 / 提示 / 静默）；后端原始错误只进 `detail`，不直抛 UI |
@@ -114,7 +118,47 @@ curl -s localhost:8080/api/version
 | `web/vue/` | 6 个 Vue3 SFC **模板**（ConfirmDialog / Toast / Modal / SupportModal / LoginView / RegisterView）：起仓时复制进应用 `web/src`，不是运行时依赖；合并 rental 与 medcare 两家能力并按家族规范补齐 |
 | `scripts/check-web-conventions.mjs` | 前端硬约束可执行门禁：原生弹窗、认证表单缺 `type="submit"`、同表单多 submit、输入元素小字号、纯图标按钮热区不足；纯 Node 零依赖，`make web-check WEB_TARGET=../<应用>/web/src` 可对任意应用跑 |
 
+## 按需装配（一个仓库、多个包，怎么用得轻）
+
+Go 的按需发生在 **import 图**，与仓库数量无关：没被 import 的包根本不参与编译链接。
+所以「一个仓库放全部件」和「按需使用」不冲突——**前提是没有一个包把所有件都聚合起来**。
+
+```go
+// 想要全家桶（家族新应用的默认形态）：一行
+import (
+	_ "github.com/TechFunWay/appforge/preset/standard"
+	"github.com/TechFunWay/appforge/core/server"
+)
+
+// 只想要其中几件：删掉上面那行，按需空白导入
+import (
+	_ "github.com/TechFunWay/appforge/core/backup"
+	_ "github.com/TechFunWay/appforge/core/search"
+	"github.com/TechFunWay/appforge/core/server"
+)
+```
+
+`core/server` 不认识任何可插拔件：件在自己的 `init()` 里往 `core/feature` 注册表登记
+「建表 / 迁移后准备 / 挂路由 / 启动动作 / 关停」，server 只按注册表装配。
+**没导入的件既不建表、也不挂路由、也不会进二进制。**
+
+实测（`make boundary` 的数字 + 一个真实生成的对照应用，两个二进制都带 `-s -w`）：
+
+| 场景 | 拉进的 core 件 | 建表数 | 二进制 | 没装的那些件的路由 |
+|---|---|---|---|---|
+| 只引 `core/server`（改造前） | **29** | — | 27 MB（未加 `-s -w`） | — |
+| 只引 `core/server`（改造后） | **20** | — | 17 MB | — |
+| 生成的应用 + `preset/standard` | 34 | 17 | 23.5 MB | 都挂着（未登录 401） |
+| 同一个应用删掉那一行 | **28** | **11** | 22.9 MB | `/api/timeline`、`/api/backups`、`/api/notifications/*`、`/api/update/status` 一律 **404** |
+| 只用纯件的独立程序（refuri+recurrence+version） | 3 | 0 | **1.6 MB** | — |
+
+**结论要说准**：按需省下的是件数（-6）、建表（-6 张）与对外暴露的接口面（-4 组），
+体积只省 0.6 MB——地板价是 gin + gorm + CGO SQLite。对飞牛小应用的意义是「少建表、
+少接口、少可被扫描的面」，不是省磁盘。真想大幅减体积只有两条路：不引 HTTP/DB 件
+（纯件独立程序 1.6 MB），或换掉驱动与框架（纯 Go SQLite 免 CGO，但体积更大）。
+
 ## 飞牛双入口（新应用默认架构）
+
 
 2026-12-07 起所有新应用一律「直连 TCP + 网关 Unix socket」两套入口分开，底座已内建，
 应用侧只要**同时传两个前端目录**就自动启用（飞牛包模板 `fnpack/cmd/main` 已经这么传）：
@@ -126,7 +170,7 @@ curl -s localhost:8080/api/version
   -gateway-prefix "/app/techfunway-<仓库名>" -gateway-socket "${APPDEST}/app.sock"
 ```
 
-启用后底座保证（`kit/server/dual_entry_test.go` 逐条锁死）：
+启用后底座保证（`core/server/dual_entry_test.go` 逐条锁死）：
 
 - 直连只提供 `/api/*` 与直连前端；网关只提供 `<前缀>/api/*` 与网关前端，两侧路径与鉴权边界不重叠；
 - 直连主动剥离客户端伪造的 `X-Trim-*`，且**不注册** `/api/auth/fnos/*` 与 `/fnos-entry.html`；
@@ -155,7 +199,7 @@ server.Start()
 ./<应用> stop / restart
 ```
 
-PID、配置文件名与默认端口全部由应用身份派生（`kit/daemon/identity.go`），包内不写死任何
+PID、配置文件名与默认端口全部由应用身份派生（`core/daemon/identity.go`），包内不写死任何
 应用名；Windows 用 `启动.bat` 双击即首次进 setup（脚手架生成 `scripts/platform/` 一套脚本）。
 
 ## 业务配置（差异化需求靠加配置，不靠改代码）
@@ -176,7 +220,7 @@ decimals := businessconfig.IntField(db, "meter_display", "amount_decimals", 2)
 
 管理端点 `GET/PUT /api/business-configs` 由底座挂载：`GET` 返回渲染元数据（页面自动出控件），
 `PUT` 只接受 `{"items":[{"key":…,"value":…}]}`，改键、改类型、改标签一律 400。
-与 `kit/sysconfig` 的分工写在 `kit/businessconfig/doc.go`：部署/运维/底座自身 → sysconfig；
+与 `core/sysconfig` 的分工写在 `core/businessconfig/doc.go`：部署/运维/底座自身 → sysconfig；
 本应用的业务开关 → businessconfig。
 ## 写业务模块
 
@@ -223,7 +267,7 @@ git config --global url."ssh://git@<gitea-host>/org/appforge".insteadOf \
 - 语义化版本，tag 即版本；`v0.x` 期间允许破坏性变更，会在更新日志逐条写明。
 - 应用侧最低 Go 1.26；SQLite 驱动 `mattn/go-sqlite3` 需要 `CGO_ENABLED=1`。
 - 依赖面刻意保持小：Gin、GORM、golang-jwt/v5、uuid、x/crypto、go-qrcode。
-- 任何带应用身份色彩的默认值都不许进 `kit/`，一律走 `version.Identity`。
+- 任何带应用身份色彩的默认值都不许进 `core/`，一律走 `version.Identity`。
 
 ## 与 smallgo 的关系
 

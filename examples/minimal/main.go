@@ -10,13 +10,16 @@ package main
 import (
 	_ "embed"
 
-	"github.com/TechFunWay/appforge/kit/config"
-	"github.com/TechFunWay/appforge/kit/manifest"
-	"github.com/TechFunWay/appforge/kit/server"
+	"github.com/TechFunWay/appforge/core/config"
+	"github.com/TechFunWay/appforge/core/manifest"
+	"github.com/TechFunWay/appforge/core/server"
 
 	// 空白导入即注册：apps.Register 会把模块路由挂到 /api 下。
 	// 底座自带的 qrcode 模块可以当范本抄。
-	_ "github.com/TechFunWay/appforge/kit/qrcode"
+	_ "github.com/TechFunWay/appforge/core/qrcode"
+	// 标准全家桶：空白导入即装配全部可插拔件（空间域、业务配置、时间线、搜索、
+	// 通知、备份、自更新、匿名统计）。不要哪件就删掉对应件——见 appforge/preset/standard。
+	_ "github.com/TechFunWay/appforge/preset/standard"
 )
 
 // 清单与 main.go 同目录：go:embed 不能跨目录，这也是清单放在 server/ 下的原因。

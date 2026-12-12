@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -41,7 +42,7 @@ func TestNewAppScaffoldDefaultDescriptionAndSelfCheck(t *testing.T) {
 
 	// 家族硬约束必须随骨架一起落地：飞牛双入口两套前端、三平台打包、启动参数口径。
 	// fnpack/cmd/main 本身由库模板派生（就绪门禁与 -gateway-web-dir），
-	// 那部分断言在 kit/manifest 的 fnpack_lifecycle_test.go 里，本用例只验脚手架自有产物。
+	// 那部分断言在 core/manifest 的 fnpack_lifecycle_test.go 里，本用例只验脚手架自有产物。
 	fnpackScript := readFile(t, filepath.Join(result.output, "scripts", "build-fnpack.sh"))
 	for _, want := range []string{"tmp/fnos-direct-web", "tmp/fnos-gateway-web", "VITE_BASE_PATH=\"/app/techfunway-review-notes/\"", "fnpack_build"} {
 		if !strings.Contains(fnpackScript, want) {
@@ -231,11 +232,20 @@ func TestNewAppScaffoldPortGate(t *testing.T) {
 	}
 }
 
-// 不传端口时取家族下一个可用位 8915（8914 已被家庭管家占用）。
+// 不传端口时默认值由父仓库端口家族表现查——从 8915 起取第一个没被占用的号。
+//
+// 断言写成"查表推导应该等于脚本挑出来的"，而不是钉死 8915：钉死的话，家族每加一个
+// 应用（points-hub 一占 8915 就发生过）都得回来改测试。
 func TestNewAppScaffoldDefaultPortIsNextFree(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("脚手架依赖 bash")
 	}
+	table := portTablePath(t)
+	if _, err := os.Stat(table); err != nil {
+		t.Skip("拿不到父仓库端口家族表（独立检出本仓时正常），跳过")
+	}
+	want := firstFreePort(t, table)
+
 	output := filepath.Join(t.TempDir(), "default-port")
 	cmd := exec.Command("bash", newAppScript(t), "default-port-app", "默认端口", "-", output)
 	cmd.Env = scaffoldEnv(t)
@@ -244,9 +254,44 @@ func TestNewAppScaffoldDefaultPortIsNextFree(t *testing.T) {
 	}
 	var manifest struct{ Port int }
 	readJSON(t, filepath.Join(output, "server", "appmanifest.json"), &manifest)
-	if manifest.Port != 8915 {
-		t.Fatalf("默认端口 = %d, want 8915", manifest.Port)
+	if manifest.Port != want {
+		t.Fatalf("默认端口 = %d，按家族表应取第一个未占用的 %d", manifest.Port, want)
 	}
+	if manifest.Port < 8915 || manifest.Port > 8999 {
+		t.Fatalf("默认端口 %d 不在家族 89xx 段内", manifest.Port)
+	}
+}
+
+// portTablePath 返回父仓库的端口家族表路径（本仓库是被父仓库忽略的独立仓）。
+func portTablePath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join("..", "..", ".agents", "apps", "INDEX.md")
+}
+
+// firstFreePort 自己实现一遍"从 8915 起找表里没有的号"，用来交叉验证脚本的判断。
+func firstFreePort(t *testing.T, table string) int {
+	t.Helper()
+	raw, err := os.ReadFile(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := map[int]bool{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "|") {
+			continue
+		}
+		first := strings.Trim(strings.Split(line, "|")[1], " ")
+		if port, convErr := strconv.Atoi(first); convErr == nil && port >= 8915 && port <= 8999 {
+			used[port] = true
+		}
+	}
+	for port := 8915; port <= 8999; port++ {
+		if !used[port] {
+			return port
+		}
+	}
+	t.Fatal("8915-8999 全被占用，家族该扩端口段了")
+	return 0
 }
 
 // scaffoldEnv 用假 go 让脚手架自检走完全程：本用例只验生成物，不真编译。

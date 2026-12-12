@@ -1,7 +1,7 @@
 // 模块注册表的前端消费件（M2+）：把 GET /api/modules 的响应变成
 // 「导航该显示什么、点不动时要说什么」的一份数据。
 //
-// 为什么要它：后端已经给出了 enabled / available / missing 三态（kit/apps），
+// 为什么要它：后端已经给出了 enabled / available / missing 三态（core/apps），
 // 但各应用前端普遍只看 enabled 或直接写死导航数组，于是出现两种坏味道——
 //   1. 模块被停用，导航里还在，点进去吃一个 404 + 1004；
 //   2. 模块自身开着、依赖被停用，导航照常显示，用户以为是坏了。
@@ -14,7 +14,7 @@
 //	nav.visible.forEach(render);           // 正常入口
 //	nav.blocked.forEach(showDisabledHint); // 置灰 + 原因（"需要先启用：空间"）
 //
-// 后端字段（kit/apps.ModuleView）：
+// 后端字段（core/apps.ModuleView）：
 //   id / displayName / icon / routePrefix / navPosition /
 //   enabled（自身开关）/ available（真的可用）/ missing（缺哪些依赖）/
 //   summary / requires / events / jobs

@@ -16,7 +16,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/TechFunWay/appforge/kit/manifest"
+	"github.com/TechFunWay/appforge/core/manifest"
 )
 
 func main() {

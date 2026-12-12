@@ -21,7 +21,7 @@ set -euo pipefail
 
 MOD=github.com/TechFunWay/appforge
 # 底座版本：发新 tag 后同步这里（父仓库 review 保留项 #7）。
-# 要用**未发版**的底座能力（kit/daemon、kit/businessconfig、整目录数据包…）时，
+# 要用**未发版**的底座能力（core/daemon、core/businessconfig、整目录数据包…）时，
 # 按记忆 appforge-library.md 的口径用 APPFORGE_LOCAL=<appforge 目录> 生成本地 replace，
 # 不要提交 replace，发版时改回正式版本号。
 LIB_VERSION="${LIB_VERSION:-v0.0.6}"
@@ -33,33 +33,56 @@ fi
 
 NAME=$1
 DISPLAY=$2
-# 默认端口取家族下一个可用位 8915；第三个参数传 "-" 表示用默认值
-# （方便只指定生成目录的调用）。
-if [[ $# -ge 3 && -n ${3:-} && ${3} != "-" ]]; then PORT=$3; else PORT=8915; fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT=${4:-"$(dirname "$HERE")/$NAME"}
 DESC=${5:-"${DISPLAY}：基于 AppForge 底座的应用（登录、权限、审计、备份、实时、统计由底座提供）"}
 
+# 端口家族表在父仓库；脚手架靠它避免撞端口（本机日常实例按 89xx→99xx 换算，表里
+# 出现过的号一律算占用）。
+PARENT_DIR="$(dirname "$HERE")"
+PORT_TABLE="$PARENT_DIR/.agents/apps/INDEX.md"
+
+# port_used <端口>：家族端口表里是否已有这一行。
+port_used() { [[ -f "$PORT_TABLE" ]] && grep -qE "^\| *$1 *\|" "$PORT_TABLE"; }
+
+# pick_free_port：从 8915 起找第一个未被家族表占用的端口。默认端口以前硬编码 8915，
+# points-hub 一占用就得改脚手架、连回归测试一起红；改成查表自取之后，家族再加应用
+# 都不用动脚本。表读不到时退回 8915，由下面的冲突门禁兜住。
+pick_free_port() {
+	local candidate
+	for candidate in $(seq 8915 8999); do
+		port_used "$candidate" || { printf '%s' "$candidate"; return 0; }
+	done
+	printf '%s' 8915
+}
+
+# 第三个参数传 "-" 表示用默认端口（方便只指定生成目录的调用）。
+DEFAULT_PICKED=0
+if [[ $# -ge 3 && -n ${3:-} && ${3} != "-" ]]; then
+	PORT=$3
+else
+	PORT=$(pick_free_port)
+	DEFAULT_PICKED=1
+fi
+
 [[ $NAME =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "仓库名只能是小写字母、数字与连字符且以字母开头: $NAME" >&2; exit 1; }
 [[ -n $DISPLAY ]] || { echo "显示名不能为空" >&2; exit 1; }
 if [[ $DISPLAY == *$'\n'* || $DISPLAY == *$'\r'* || $DESC == *$'\n'* || $DESC == *$'\r'* ]]; then
-  echo "显示名与一句话描述都不能包含换行" >&2
-  exit 1
+	echo "显示名与一句话描述都不能包含换行" >&2
+	exit 1
 fi
 [[ $PORT =~ ^[0-9]{1,5}$ ]] || { echo "端口必须是 1-65535 的数字: $PORT" >&2; exit 1; }
 PORT=$((10#$PORT))
-(( PORT >= 1 && PORT <= 65535 )) || { echo "端口必须在 1-65535 之间: $PORT" >&2; exit 1; }
+((PORT >= 1 && PORT <= 65535)) || { echo "端口必须在 1-65535 之间: $PORT" >&2; exit 1; }
 [[ -e $OUT ]] && { echo "目标目录已存在，不覆盖: $OUT" >&2; exit 1; }
 
- # 端口冲突门禁：父仓库端口家族表里出现过的端口一律拒绝（本机实例 99xx 换算也一起错，
- # 飞牛网关前缀与数据目录不会撞，但端口会）。用 FORCE_PORT=1 显式越过。
- PARENT_DIR="$(dirname "$HERE")"
- PORT_TABLE="$PARENT_DIR/.agents/apps/INDEX.md"
- if [[ -z "${FORCE_PORT:-}" && -f "$PORT_TABLE" ]] && grep -qE "^\| *${PORT} *\|" "$PORT_TABLE"; then
-   echo "端口 ${PORT} 已在父仓库端口家族表里登记：$(grep -m1 -E "^\| *${PORT} *\|" "$PORT_TABLE")" >&2
-   echo "换一个未占用端口，或确认要复用时用 FORCE_PORT=1 重跑。" >&2
-   exit 1
- fi
+# 端口冲突门禁：**显式传进来的**端口若已在家族表里就拒绝生成（默认端口是查表挑出来的，
+# 不会撞）。确认要复用某个已占用号时，显式 FORCE_PORT=1 越过这道闸。
+if [[ $DEFAULT_PICKED != 1 && -z ${FORCE_PORT:-} ]] && port_used "$PORT"; then
+	echo "端口 ${PORT} 已在父仓库端口家族表里登记：$(grep -m1 -E "^\| *${PORT} *\|" "$PORT_TABLE")" >&2
+	echo "换一个未占用端口，或确认要复用时用 FORCE_PORT=1 重跑。" >&2
+	exit 1
+fi
 
 PKG=${NAME//-/}
 PKG=${PKG//./}
@@ -122,7 +145,7 @@ require (
 )
 GOSRC
 
-# 未发版底座能力（kit/daemon、kit/businessconfig、整目录数据包…）用本地 replace 调试：
+# 未发版底座能力（core/daemon、core/businessconfig、整目录数据包…）用本地 replace 调试：
 if [[ -n "$REPLACE_TARGET" ]]; then
   {
     printf '\n'
@@ -142,10 +165,14 @@ import (
 @TAB@// 空白导入即注册：业务包在自己的 init() 里把模型、配置项与路由挂进底座。
 @TAB@_ "@NAME@/server/@PKG@"
 
-@TAB@"@MOD@/kit/config"
-@TAB@"@MOD@/kit/daemon"
-@TAB@"@MOD@/kit/manifest"
-@TAB@"@MOD@/kit/server"
+@TAB@"@MOD@/core/config"
+@TAB@"@MOD@/core/daemon"
+@TAB@"@MOD@/core/manifest"
+@TAB@// 标准全家桶：一行空白导入即装配可插拔件（空间域、业务配置、家庭时间线、全局
+@TAB@// 搜索、通知、备份、自更新、匿名统计）。不需要的件删掉这一行，改成只空白导入
+@TAB@// 用得上的那几件（例如 _ "@MOD@/core/backup"）——没导入的件既不建表也不挂路由。
+@TAB@_ "@MOD@/preset/standard"
+@TAB@"@MOD@/core/server"
 )
 
 // appmanifest.json 是应用身份与打包元数据的唯一真源（清单坏了应用起不来，
@@ -182,7 +209,7 @@ for pair in "setup.sh:setup" "start.sh:start --open" "stop.sh:stop" "restart.sh:
   platform_sub="${pair#*:}"
   sed -e "s|@NAME@|$NAME|g" -e "s|@SUB@|$platform_sub|g" > "$OUT/scripts/platform/$platform_file" <<'PLATFORMSH'
 #!/usr/bin/env bash
-# 交互式 setup 与后台守护入口（父仓库技能 app-setup）。子命令的实现全在底座 kit/daemon 里。
+# 交互式 setup 与后台守护入口（父仓库技能 app-setup）。子命令的实现全在底座 core/daemon 里。
 set -euo pipefail
 cd "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/.."
 BIN="./@NAME@"
@@ -226,13 +253,13 @@ tpl > "$OUT/server/$PKG/app.go" <<"GOSRC"
 package @PKG@
 
 import (
-@TAB@"@MOD@/kit/apps"
-@TAB@"@MOD@/kit/businessconfig"
-@TAB@"@MOD@/kit/database"
-@TAB@"@MOD@/kit/refuri"
-@TAB@"@MOD@/kit/search"
-@TAB@"@MOD@/kit/space"
-@TAB@"@MOD@/kit/sysconfig"
+@TAB@"@MOD@/core/apps"
+@TAB@"@MOD@/core/businessconfig"
+@TAB@"@MOD@/core/database"
+@TAB@"@MOD@/core/refuri"
+@TAB@"@MOD@/core/search"
+@TAB@"@MOD@/core/space"
+@TAB@"@MOD@/core/sysconfig"
 
 @TAB@"github.com/gin-gonic/gin"
 @TAB@"gorm.io/gorm"
@@ -281,7 +308,7 @@ func init() {
 @TAB@@TAB@// 里 available=false 并给出 missing）。指向一个没注册的模块会启动即失败。
 @TAB@@TAB@// Requires: []string{"@PKG@_core"},
 @TAB@@TAB@// 发布/订阅的事件主题一律「模块.实体.动作」三段，与表前缀、路由前缀同源。
-@TAB@@TAB@// 发出去的事件会被底座 kit/timeline 自动镜像成家庭时间线行（开关默认关）。
+@TAB@@TAB@// 发出去的事件会被底座 core/timeline 自动镜像成家庭时间线行（开关默认关）。
 @TAB@@TAB@Events: []apps.EventSpec{
 @TAB@@TAB@@TAB@{Topic: "@PKG@.item.created", Publish: true, Description: "新建条目"},
 @TAB@@TAB@@TAB@{Topic: "@PKG@.item.deleted", Publish: true, Description: "删除条目"},
@@ -292,7 +319,7 @@ func init() {
 @TAB@})
 
 @TAB@// 引用类型登记：别的模块要指向本模块的一条记录时，写 "@PKG@:item:42"（三段式，
-@TAB@// kit/refuri 统一解析与校验）。通知与时间线的跳转地址由这里的 Route 自动补，
+@TAB@// core/refuri 统一解析与校验）。通知与时间线的跳转地址由这里的 Route 自动补，
 @TAB@// 前端不必硬编码各模块的路由形状。
 @TAB@refuri.RegisterEntityType(refuri.Type{
 @TAB@@TAB@Module: "@PKG@", Entity: "item", DisplayName: "@DISPLAY_JSON@条目",
@@ -362,11 +389,11 @@ package @PKG@
 import (
 @TAB@"strconv"
 
-@TAB@"@MOD@/kit/audit"
-@TAB@"@MOD@/kit/businessconfig"
-@TAB@"@MOD@/kit/eventbus"
-@TAB@"@MOD@/kit/response"
-@TAB@"@MOD@/kit/utils"
+@TAB@"@MOD@/core/audit"
+@TAB@"@MOD@/core/businessconfig"
+@TAB@"@MOD@/core/eventbus"
+@TAB@"@MOD@/core/response"
+@TAB@"@MOD@/core/utils"
 
 @TAB@"github.com/gin-gonic/gin"
 @TAB@"gorm.io/gorm"
@@ -424,8 +451,8 @@ func handleCreate(db *gorm.DB) gin.HandlerFunc {
 @TAB@@TAB@@TAB@return
 @TAB@@TAB@}
 @TAB@@TAB@audit.Log(db, c, "@PKG@_create", "Item", item.ID, p.Title)
-@TAB@@TAB@// 发领域事件：主题与 kit/apps 里声明的一致，底座的 kit/timeline 会自动把它
-@TAB@@TAB@// 镜像成时间线行（开关默认关闭）；引用用 kit/refuri 的三段式，别的模块不必
+@TAB@@TAB@// 发领域事件：主题与 core/apps 里声明的一致，底座的 core/timeline 会自动把它
+@TAB@@TAB@// 镜像成时间线行（开关默认关闭）；引用用 core/refuri 的三段式，别的模块不必
 @TAB@@TAB@// import 本模块就能回查。事件发失败不影响业务写入——总线自己吞 panic 与错误。
 @TAB@@TAB@eventbus.Publish(eventbus.Event{
 @TAB@@TAB@@TAB@Topic:   "@PKG@.item.created",
@@ -512,7 +539,7 @@ PKG_PREFIX="techfunway-@NAME@"
 VERSION="$(sed "s/^v//" VERSION | tr -d "[:space:]")"
 BUILD_TIME="$(date +%Y-%m-%dT%H:%M:%S)"
 GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
-LDFLAGS="-X @MOD@/kit/version.Version=${VERSION} -X @MOD@/kit/version.BuildTime=${BUILD_TIME} -X @MOD@/kit/version.GitCommit=${GIT_COMMIT} -X @MOD@/kit/version.AppName=${PKG_PREFIX}"
+LDFLAGS="-s -w -X @MOD@/core/version.Version=${VERSION} -X @MOD@/core/version.BuildTime=${BUILD_TIME} -X @MOD@/core/version.GitCommit=${GIT_COMMIT} -X @MOD@/core/version.AppName=${PKG_PREFIX}"
 
 find_zig() {
   [ -n "${ZIG:-}" ] && return 0
@@ -680,7 +707,7 @@ FNOS_PKG_NAME="techfunway-@NAME@"
 VERSION="$(cat VERSION | tr -d "[:space:]")"
 BUILD_TIME="$(date +%Y-%m-%dT%H:%M:%S)"
 GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
-LDFLAGS="-X @MOD@/kit/version.Version=${VERSION} -X @MOD@/kit/version.BuildTime=${BUILD_TIME} -X @MOD@/kit/version.GitCommit=${GIT_COMMIT} -X @MOD@/kit/version.AppName=${FNOS_PKG_NAME}"
+LDFLAGS="-s -w -X @MOD@/core/version.Version=${VERSION} -X @MOD@/core/version.BuildTime=${BUILD_TIME} -X @MOD@/core/version.GitCommit=${GIT_COMMIT} -X @MOD@/core/version.AppName=${FNOS_PKG_NAME}"
 
 [ -d web ] || { echo "错误：飞牛包必须同时带 www/ 与 ui/ 两套前端，先建 web/ 再打包。" >&2; exit 1; }
 for icon in fnpack/ICON.PNG fnpack/ICON_256.PNG; do
@@ -787,7 +814,7 @@ COPY server/go.mod server/go.sum ./
 RUN go mod download
 COPY server/ ./
 RUN CGO_ENABLED=1 go build \
-    -ldflags "-s -w -X @MOD@/kit/version.Version=${VERSION} -X @MOD@/kit/version.AppName=techfunway-@NAME@" \
+    -ldflags "-s -w -X @MOD@/core/version.Version=${VERSION} -X @MOD@/core/version.AppName=techfunway-@NAME@" \
     -o /out/@NAME@ .
 
 FROM alpine:3.20
@@ -949,7 +976,7 @@ GOSRC
 tpl > "$OUT/Makefile" <<"GOSRC"
 GO ?= go
 APP := @NAME@
-LDFLAGS := -s -w -X @MOD@/kit/version.Version=$(shell cat VERSION) -X @MOD@/kit/version.AppName=techfunway-@NAME@
+LDFLAGS := -s -w -X @MOD@/core/version.Version=$(shell cat VERSION) -X @MOD@/core/version.AppName=techfunway-@NAME@
 
 # APPFORGE_DIR：底座仓库的本地位置，用来调前端门禁脚本；换机器时改这里或传变量。
 APPFORGE_DIR ?= ../appforge
@@ -987,7 +1014,7 @@ fnpack: check-meta
 run: build
 @TAB@./tmp/$(APP) -port @PORT@ -data-dir ./data -log-console
 # setup：交互式配置向导（监听地址、端口、数据目录、前端目录、上传目录、日志模式…），
-# 实现全在底座 kit/daemon 里，本仓库不写守护代码（技能 app-setup）。
+# 实现全在底座 core/daemon 里，本仓库不写守护代码（技能 app-setup）。
 setup: build
 @TAB@./tmp/$(APP) setup
 start: build
@@ -1103,7 +1130,7 @@ cat <<"GOSRC"
   Makefile（gen / check-meta / build-all / fnpack / setup / start / stop / restart / status）
   scripts/build-all.sh + build-docker-multi.sh + build-fnpack.sh + platform/*.sh 与 启动.bat
   Dockerfile / deploy/docker-compose*.yml / CHANGELOG / README / AGENTS / .gitignore / tmp/
-  server/main.go 已接 kit/daemon 守护子命令；业务包已示范 kit/businessconfig 注册与读取
+  server/main.go 已接 core/daemon 守护子命令；业务包已示范 core/businessconfig 注册与读取
 
 还没做（底座不代劳，按顺序补齐）：
   1. 前端 web/：底座不抽运行时组件库，但给了**可复制的模板与纯模块**（都在底座仓库 web/ 下）：
@@ -1116,7 +1143,7 @@ cat <<"GOSRC"
      （VITE_FNOS_APP=true，VITE_BASE_PATH=@GW@/）——build-fnpack.sh 已按这个口径写好
   2. 图标：design/ 母版 + web/public/ + fnpack/ICON*.PNG + fnpack/app/ui/images/ 四处分发
      （技能 icon-design，scripts/build-fnpack.sh 会因缺图标直接拒绝打包）
-  3. 未发版能力的引用口径（**重要**）：双入口、启动就绪门禁、kit/daemon、kit/businessconfig
+  3. 未发版能力的引用口径（**重要**）：双入口、启动就绪门禁、core/daemon、core/businessconfig
      都只在底座 main 分支上，还没打 tag。直接按 @LIB@ 生成会拿到旧模板：飞牛包仍是
      「单入口 + 起进程就返回」的老架构。所以要么先发 v0.0.7（并同步这里的 LIB_VERSION），
      要么用 APPFORGE_LOCAL=$PWD/../appforge 生成、开发期保留 replace，
@@ -1127,5 +1154,3 @@ cat <<"GOSRC"
      推外网前必须跑 .agents/skills/app-release/scripts/scan-public.py，退出码非 0 不许推
   6. 本机常驻实例：用 .agents/skills/local-app-instance/scripts/new-local-instance.sh
      建 develop/apps/<仓库名>/，端口按 89xx→99xx 换算（技能 local-app-instance）
-  7. 门户 techfunway-web 补介绍页；首个功能按技能 app-analysis 复核一致性后再打包
-GOSRC

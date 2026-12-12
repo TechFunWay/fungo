@@ -1,0 +1,309 @@
+package config
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/TechFunWay/appforge/core/version"
+)
+
+type Config struct {
+	Port int
+	// Host 是监听地址：0.0.0.0（默认）绑全部网卡，127.0.0.1 只允许本机访问。
+	// 交互式 setup 会逐项问这一条（技能 app-setup，2026-12-09），所以底座必须真的按它绑端口。
+	Host    string
+	DataDir string
+	WebDir  string
+	// GatewayWebDir 是飞牛网关前缀版前端目录（2026-12-07「双入口拆分」口径）；
+	// WebDir 始终是直连端口版前端目录。两者不同时才启用双入口，相同或留空
+	// 保持旧的单路由行为，存量应用升级底座不受影响。
+	GatewayWebDir      string
+	UploadDir          string
+	LogMode            string
+	JWTSecret          string
+	DBPath             string
+	ShowVersion        bool
+	ShowHelp           bool
+	ResetAdminPassword bool
+	AppName            string
+	RateLimit          int
+	CORSOrigin         string
+	LogDir             string
+	LogRetentionDays   int
+	// LogConsole mirrors every log entry to stdout. Docker deployments and
+	// foreground dev runs typically enable it; NAS gateway mode keeps
+	// file-only logs.
+	LogConsole bool
+	// FnOSApp enables the fnOS unified-gateway integration. Ordinary binaries
+	// and Docker deployments keep their TCP listener and never trust fnOS
+	// gateway identity headers.
+	FnOSApp       bool
+	GatewaySocket string
+	GatewayPrefix string
+	// DeviceType 标识部署形态（fnos|docker|空），仅用于匿名统计上报的
+	// 平台分布；不参与任何业务逻辑。
+	DeviceType string
+	// DisableStats 关闭匿名使用统计上报（也可用环境变量 DISABLE_STATS=1）。
+	DisableStats bool
+}
+
+var C Config
+
+func Parse() Config {
+	flag.IntVar(&C.Port, "port", version.Ident.Port(), "服务监听端口（环境变量 PORT）")
+	flag.StringVar(&C.Host, "host", "0.0.0.0", "监听地址：0.0.0.0 全部网卡，127.0.0.1 只允许本机（环境变量 HOST）")
+	flag.StringVar(&C.DataDir, "data-dir", "./data", "数据目录：数据库、上传文件、日志（环境变量 DATA_DIR）")
+	flag.StringVar(&C.WebDir, "web-dir", "./", "直连端口版前端静态文件目录（环境变量 WEB_DIR）")
+	flag.StringVar(&C.GatewayWebDir, "gateway-web-dir", "", "飞牛网关前缀版前端目录（仅 -fnos-app；默认与 -web-dir 相同，环境变量 GATEWAY_WEB_DIR）")
+	flag.StringVar(&C.UploadDir, "upload-dir", "", "上传文件目录（默认 <data-dir>/uploads）")
+	flag.StringVar(&C.LogMode, "logmode", "release", "日志模式：release 或 debug（环境变量 ENV）")
+	flag.BoolVar(&C.ShowVersion, "version", false, "显示版本信息后退出")
+	flag.BoolVar(&C.ShowHelp, "help", false, "显示帮助信息")
+	flag.BoolVar(&C.ShowHelp, "h", false, "显示帮助信息")
+	flag.BoolVar(&C.ResetAdminPassword, "reset-admin-password", false, "将管理员密码重置为 admin123 后退出")
+	flag.IntVar(&C.RateLimit, "rate-limit", 20, "公开接口每分钟最大请求数，0 表示不限（环境变量 RATE_LIMIT）")
+	flag.StringVar(&C.CORSOrigin, "cors-origin", "*", "允许的 CORS 来源，* 表示全部（环境变量 CORS_ORIGIN）")
+	flag.IntVar(&C.LogRetentionDays, "log-retention-days", 30, "日志文件保留天数，0 表示永久保留（环境变量 LOG_RETENTION_DAYS）")
+	flag.BoolVar(&C.LogConsole, "log-console", false, "日志同时输出到终端（环境变量 LOG_CONSOLE）")
+	flag.BoolVar(&C.FnOSApp, "fnos-app", false, "以飞牛 fnOS 统一网关应用模式运行")
+	flag.StringVar(&C.GatewaySocket, "gateway-socket", "", "飞牛统一网关 Unix Socket 路径（仅 -fnos-app）")
+	flag.StringVar(&C.GatewayPrefix, "gateway-prefix", version.Ident.GatewayPrefix(), "飞牛统一网关路径前缀（仅 -fnos-app）")
+	flag.StringVar(&C.DeviceType, "device-type", "", "部署形态标识（fnos/docker，仅用于匿名统计的平台分布，环境变量 DEVICE_TYPE）")
+	flag.BoolVar(&C.DisableStats, "disable-stats", false, "禁用匿名使用统计上报（也可设置环境变量 DISABLE_STATS=1）")
+	flag.Usage = PrintHelp
+	flag.Parse()
+
+	// 记录调用方是否显式指定前端目录：只有没指定时才自动探测；显式指定时
+	// 只做「目录里没有 index.html 就用兄弟目录」的容错，不改变部署意图。
+	webDirExplicit := false
+	gatewayWebDirExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "web-dir":
+			webDirExplicit = true
+		case "gateway-web-dir":
+			gatewayWebDirExplicit = true
+		}
+	})
+
+	// `<应用名> help` (positional) or `-help`/`-h` both request help. Help and
+	// version are print-and-exit modes, so return early without creating the
+	// data directory as a side effect.
+	if flag.NArg() > 0 && flag.Arg(0) == "help" {
+		C.ShowHelp = true
+	}
+	if C.ShowHelp || C.ShowVersion {
+		return C
+	}
+
+	if v := os.Getenv("PORT"); v != "" {
+		if i, err := strconv.Atoi(v); err == nil {
+			C.Port = i
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("HOST")); v != "" {
+		C.Host = v
+	}
+	if v := os.Getenv("DATA_DIR"); v != "" {
+		C.DataDir = v
+	}
+	if v := os.Getenv("WEB_DIR"); v != "" {
+		C.WebDir = v
+		webDirExplicit = true
+	}
+	if v := os.Getenv("GATEWAY_WEB_DIR"); v != "" {
+		C.GatewayWebDir = v
+		gatewayWebDirExplicit = true
+	}
+	if v := os.Getenv("DB_PATH"); v != "" {
+		C.DBPath = v
+	}
+	if v := os.Getenv("ENV"); v != "" {
+		C.LogMode = v
+	}
+	if v := os.Getenv("RATE_LIMIT"); v != "" {
+		if i, err := strconv.Atoi(v); err == nil {
+			C.RateLimit = i
+		}
+	}
+	if v := os.Getenv("CORS_ORIGIN"); v != "" {
+		C.CORSOrigin = v
+	}
+	if v := os.Getenv("LOG_RETENTION_DAYS"); v != "" {
+		if i, err := strconv.Atoi(v); err == nil {
+			C.LogRetentionDays = i
+		}
+	}
+	if v := os.Getenv("LOG_CONSOLE"); v != "" {
+		C.LogConsole = v == "true" || v == "1"
+	}
+	if v := os.Getenv("DEVICE_TYPE"); v != "" {
+		C.DeviceType = v
+	}
+	if os.Getenv("DISABLE_STATS") == "1" || os.Getenv("DISABLE_STATS") == "true" {
+		C.DisableStats = true
+	}
+
+	if C.UploadDir == "" {
+		C.UploadDir = filepath.Join(C.DataDir, "uploads")
+	}
+	if C.DBPath == "" {
+		C.DBPath = filepath.Join(C.DataDir, "db", version.Ident.DBFileName())
+	}
+	if C.LogDir == "" {
+		C.LogDir = filepath.Join(C.DataDir, "logs")
+	}
+
+	C.WebDir = resolveWebDir(C.WebDir, webDirExplicit)
+	if C.FnOSApp {
+		if strings.TrimSpace(C.GatewayWebDir) == "" {
+			C.GatewayWebDir = C.WebDir
+		} else {
+			C.GatewayWebDir = resolveWebDir(C.GatewayWebDir, gatewayWebDirExplicit)
+		}
+	}
+
+	os.MkdirAll(C.DataDir, 0755)
+	os.MkdirAll(filepath.Join(C.DataDir, "db"), 0755)
+	os.MkdirAll(filepath.Join(C.DataDir, "logs"), 0755)
+	os.MkdirAll(filepath.Join(C.DataDir, "uploads"), 0755)
+	os.MkdirAll(C.UploadDir, 0755)
+
+	return C
+}
+
+// DualEntry 判断当前是否处于飞牛双入口形态：网关 socket 与直连 TCP 各用一套
+// 前端与 API 路径（2026-12-07 全应用定调）。只有一版前端时返回 false，
+// 底座继续走旧的「直连端口重定向到网关前缀」单路由行为。
+func (c Config) DualEntry() bool {
+	if !c.FnOSApp {
+		return false
+	}
+	gateway := strings.TrimSpace(c.GatewayWebDir)
+	return gateway != "" && filepath.Clean(gateway) != filepath.Clean(c.WebDir)
+}
+
+// webDirCandidates 是没显式指定 -web-dir 时的探测顺序，覆盖本机开发（"."）、
+// 桌面安装包（www/）、飞牛网关包（ui/）与 Docker（static/dist）四种布局。
+var webDirCandidates = []string{".", "./www", "./ui", "./static/dist"}
+
+// hasIndexFile 判断目录里是否有前端入口页。
+func hasIndexFile(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, "index.html"))
+	return err == nil && !info.IsDir()
+}
+
+// siblingWebDirWithIndex 处理「包里只带一套前端」的场景：-web-dir 指向 www/ 但安装
+// 目录里只有 ui/（或反过来）。返回同父目录下带 index.html 的兄弟目录，找不到返回空串。
+func siblingWebDirWithIndex(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	clean := filepath.Clean(dir)
+	base := filepath.Base(clean)
+	parent := filepath.Dir(clean)
+	for _, name := range []string{"www", "ui", "static/dist"} {
+		if name == base {
+			continue
+		}
+		if candidate := filepath.Join(parent, name); hasIndexFile(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// resolveWebDir 解析一套前端目录：命中入口页原样返回；否则先看兄弟目录
+// （双入口包只带一套前端时兜底），再按探测顺序找（仅限调用方没显式指定）；
+// 都不命中就原样返回，交给静态注册去 404。
+func resolveWebDir(dir string, explicit bool) string {
+	if hasIndexFile(dir) {
+		return dir
+	}
+	if sibling := siblingWebDirWithIndex(dir); sibling != "" {
+		fmt.Printf("前端目录 %s 下没有 index.html，改用 %s\n", dir, sibling)
+		return sibling
+	}
+	if !explicit {
+		for _, candidate := range webDirCandidates {
+			if hasIndexFile(candidate) {
+				return candidate
+			}
+		}
+	}
+	return dir
+}
+
+// PrintHelp prints a user-facing guide to the startup parameters. It is wired
+// as flag.Usage so it also shows on invalid flags.
+func PrintHelp() {
+	fmt.Printf(`%s — 基于 AppForge 底座的应用
+
+用法:
+  %s [选项]
+  %s help            显示本帮助
+  %s -version        显示版本信息
+
+启动参数:
+  -port int
+        服务监听端口（默认 %d，环境变量 PORT）
+  -host string
+        监听地址：0.0.0.0 全部网卡（局域网可访问），127.0.0.1 只允许本机
+        （默认 "0.0.0.0"，环境变量 HOST；对应交互式 setup 的「监听地址」一项）
+  -data-dir string
+        数据目录，存放数据库、上传文件与日志（默认 "./data"，环境变量 DATA_DIR）
+  -web-dir string
+        直连端口版前端静态文件目录（默认 "./"，环境变量 WEB_DIR）
+        未显式指定时按 "." → ./www → ./ui → ./static/dist 探测含 index.html 的目录
+  -gateway-web-dir string
+        飞牛网关前缀版前端目录（默认与 -web-dir 相同，仅 -fnos-app，环境变量 GATEWAY_WEB_DIR）
+        与 -web-dir 不同时启用双入口：直连端口只服务本目录与 /api/*，网关只服务本目录与 <前缀>/api/*
+  -upload-dir string
+        上传文件目录（默认 "<data-dir>/uploads"）
+  -logmode string
+        日志模式：release 或 debug（默认 "release"，环境变量 ENV）
+  -rate-limit int
+        公开接口每分钟最大请求数，0 表示不限（默认 20，环境变量 RATE_LIMIT）
+  -cors-origin string
+        允许的 CORS 来源，* 表示全部（默认 "*"，环境变量 CORS_ORIGIN）
+  -log-retention-days int
+        日志文件保留天数，0 表示永久保留（默认 30，环境变量 LOG_RETENTION_DAYS）
+  -log-console
+        日志同时输出到终端（默认 false，环境变量 LOG_CONSOLE）
+  -fnos-app
+        以飞牛 fnOS 统一网关应用模式运行（默认 false）
+  -gateway-socket string
+        飞牛统一网关 Unix Socket 路径（仅 -fnos-app）
+  -gateway-prefix string
+        飞牛统一网关路径前缀（默认 %q，仅 -fnos-app）
+  -device-type string
+        部署形态标识（fnos/docker，仅用于匿名统计的平台分布，环境变量 DEVICE_TYPE）
+  -disable-stats
+        禁用匿名使用统计上报（默认 false，也可设置环境变量 DISABLE_STATS=1）
+  -reset-admin-password
+        将管理员密码重置为 admin123 后退出
+  -version
+        显示版本信息后退出
+  -help, -h
+        显示本帮助
+
+环境变量:
+  HOST、PORT、DATA_DIR、DB_PATH、ENV、WEB_DIR、GATEWAY_WEB_DIR、RATE_LIMIT、CORS_ORIGIN、
+  LOG_RETENTION_DAYS、LOG_CONSOLE、DEVICE_TYPE、DISABLE_STATS
+  环境变量的优先级高于启动参数。
+
+示例:
+  %s -port 8080 -data-dir /var/lib/%s
+  DATA_DIR=/app/data RATE_LIMIT=0 %s
+`,
+		version.Ident.DisplayName, version.AppName, version.AppName, version.AppName,
+		version.Ident.Port(), version.Ident.GatewayPrefix(),
+		version.AppName, version.AppName, version.AppName)
+}

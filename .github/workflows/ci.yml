@@ -18,7 +18,7 @@ jobs:
           go-version: "1.26"
           cache-dependency-path: go.sum
       - name: gofmt
-        run: test -z "$(gofmt -l kit examples cmd scripts)" || (gofmt -l kit examples cmd scripts; exit 1)
+        run: test -z "$(gofmt -l core examples cmd scripts)" || (gofmt -l core examples cmd scripts; exit 1)
       - name: vet
         run: go vet ./...
       - name: build
@@ -30,12 +30,15 @@ jobs:
           diff -u /tmp/go.mod.bak go.mod && diff -u /tmp/go.sum.bak go.sum
       - name: 自更新与守护 Windows 交叉编译
         run: |
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./kit/update
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./kit/daemon/...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./core/update
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./core/daemon/...
+      - name: 底座治理门禁（分层 / 纯件 / 裸业务码 / 装配预算）
+        run: go run ./cmd/corecheck
+
       - name: 三平台编译冒烟
         run: |
-          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./kit/daemon
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./kit/daemon
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./core/daemon
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./core/daemon
       - name: 单测（含竞态；底座并发件多，race 是硬门槛）
         run: go test -race -count=1 ./...
       - uses: actions/setup-node@v4
@@ -51,7 +54,7 @@ jobs:
       - name: 外网脱敏门禁（本库公开，内网地址与真实工作区路径不许出现）
         run: |
           PATTERN="172[.]18[.][0-9]+[.][0-9]+|/Users/[A-Za-z0-9_.-]+/develop"
-          if grep -rnE "$PATTERN" kit cmd scripts web examples 2>/dev/null; then
+          if grep -rnE "$PATTERN" core cmd scripts web examples 2>/dev/null; then
             echo "上面命中的内容含内网地址或真实工作区路径，必须先清掉" >&2; exit 1
           fi
       - name: 示例应用可启动冒烟

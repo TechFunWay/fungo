@@ -1,0 +1,667 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/TechFunWay/appforge/core/apps"
+	"github.com/TechFunWay/appforge/core/audit"
+	"github.com/TechFunWay/appforge/core/config"
+	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/appforge/core/feature"
+	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/appforge/core/middleware"
+	"github.com/TechFunWay/appforge/core/realtime"
+	"github.com/TechFunWay/appforge/core/response"
+	"github.com/TechFunWay/appforge/core/scheduler"
+	"github.com/TechFunWay/appforge/core/security"
+	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/appforge/core/upload"
+	"github.com/TechFunWay/appforge/core/user"
+	"github.com/TechFunWay/appforge/core/version"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+func Start() {
+	cfg := config.C
+
+	if cfg.ShowHelp {
+		config.PrintHelp()
+		os.Exit(0)
+	}
+
+	if cfg.ShowVersion {
+		version.PrintVersion()
+		os.Exit(0)
+	}
+
+	if cfg.ResetAdminPassword {
+		db, err := database.InitDB(cfg.DBPath)
+		if err != nil {
+			fmt.Printf("Failed to connect database: %v\n", err)
+			os.Exit(1)
+		}
+		defer database.CloseDB(db)
+
+		if err := user.ResetAdminPassword(db); err != nil {
+			fmt.Printf("Failed to reset admin password: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	if cfg.LogMode == "release" {
+		gin.SetMode(gin.ReleaseMode)
+	}
+
+	if err := logger.Init(cfg.LogDir, cfg.LogRetentionDays, cfg.LogConsole); err != nil {
+		fmt.Printf("Failed to init logger: %v\n", err)
+		os.Exit(1)
+	}
+	defer logger.Close()
+
+	db, err := database.InitDB(cfg.DBPath)
+	if err != nil {
+		fmt.Printf("Failed to connect database: %v\n", err)
+		os.Exit(1)
+	}
+	defer database.CloseDB(db)
+
+	// 可插拔件（按需装配）：先校验注册表，再让各件登记自己的表。
+	//
+	// 为什么 core/server 不再直接 import 备份/时间线/搜索/通知：那样"按需"是假的——
+	// 应用只要起服务就被拖着链接全部件（实测 34 件里 29 件进了最小示例，27MB）。
+	// 现在装什么完全取决于应用 import 了哪些件；想要全家桶就空白导入 core/preset/standard。
+	if err := feature.Check(); err != nil {
+		fmt.Println("Failed to validate features:", err)
+		os.Exit(1)
+	}
+	feature.RunModels()
+
+	if err := database.AutoMigrate(db); err != nil {
+		fmt.Printf("Failed to migrate database: %v\n", err)
+		os.Exit(1)
+	}
+	// 各件的迁移后准备：播种业务配置、回灌权限模板、登记数据包提示表、
+	// 收尾上一次被中断的数据包恢复。顺序按件的 Needs 拓扑序，失败即终止启动。
+	if err := feature.RunAfterMigrate(&feature.Context{DB: db, DataDir: cfg.DataDir, DisableStats: cfg.DisableStats, DeviceType: cfg.DeviceType}); err != nil {
+		fmt.Printf("Failed to prepare features: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := database.RunUpgrades(db, version.Version, database.Upgrades); err != nil {
+		fmt.Printf("Failed to run upgrades: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := apps.MigrateAll(db); err != nil {
+		fmt.Printf("Failed to run app migrations: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := sysconfig.InitDefaultConfigs(db); err != nil {
+		fmt.Printf("Failed to init default configs: %v\n", err)
+		os.Exit(1)
+	}
+
+	logger.SetRetentionFunc(func() int {
+		val, err := sysconfig.GetConfig(db, "log_retention_days", 0)
+		if err != nil || val == "" {
+			return cfg.LogRetentionDays
+		}
+		if days, err := strconv.Atoi(val); err == nil {
+			return days
+		}
+		return cfg.LogRetentionDays
+	})
+	// Keep database-backed operation history aligned with the administrator's
+	// log retention policy. The job is registered before scheduler.Start.
+	audit.RegisterCleanup(db)
+
+	jwtSecret, err := sysconfig.GetConfig(db, "jwt_secret", 0)
+	if err != nil || jwtSecret == "" {
+		fmt.Println("Failed to get JWT secret")
+		os.Exit(1)
+	}
+
+	// 飞牛双入口（2026-12-07 全应用口径）：显式给出与直连不同的 -gateway-web-dir
+	// 时，直连 TCP 与网关 socket 各用一套路由与前端——直连只提供 /api/* 与直连前端、
+	// 走应用自身账号；网关只提供 <前缀>/api/* 与网关前端、走飞牛注入身份。
+	// 只给一套前端时保持旧的单路由行为（直连端口把 / 重定向到网关前缀），
+	// 存量应用升级底座不会改变既有访问方式。
+	directRouter, gatewayRouter, dualEntry := entryRouters(cfg, db, jwtSecret)
+
+	// 各件的启动期动作（时间线镜像与清理任务、匿名统计心跳等）。
+	// 必须排在 scheduler.Start() 之前：定时任务只有在调度器起来之前注册才算挂上。
+	featureCtx := &feature.Context{DB: db, DataDir: cfg.DataDir, DisableStats: cfg.DisableStats, DeviceType: cfg.DeviceType}
+	feature.RunStart(featureCtx)
+	defer feature.RunShutdown(featureCtx)
+
+	// Start background jobs registered by the framework or apps.
+	sched := scheduler.Start()
+	defer sched.Stop()
+
+	logger.Info("========================================")
+	logger.Info("  %s %s", version.AppName, version.Version)
+	logger.Info("========================================")
+	logger.Info("  Listen:      %s", ListenAddress(cfg.Host, cfg.Port))
+	logger.Info("  Data Dir:    %s", cfg.DataDir)
+	logger.Info("  Database:    %s", cfg.DBPath)
+	if dualEntry {
+		logger.Info("  Web Dir:     %s（直连） / %s（网关）", cfg.WebDir, cfg.GatewayWebDir)
+	} else {
+		logger.Info("  Web Dir:     %s", cfg.WebDir)
+	}
+	logger.Info("  Upload Dir:  %s", cfg.UploadDir)
+	if cfg.FnOSApp {
+		logger.Info("  Gateway:     %s", cfg.GatewayPrefix)
+		logger.Info("  Socket:      %s", cfg.GatewaySocket)
+		logger.Info("  Access URL:  http://localhost:%d", cfg.Port)
+	} else {
+		logger.Info("  Access URL:  http://localhost:%d", cfg.Port)
+	}
+	if cfg.RateLimit > 0 {
+		logger.Info("  Rate Limit:  %d req/min per IP", cfg.RateLimit)
+	}
+	logger.Info("========================================")
+
+	listeners, err := listen(cfg)
+	if err != nil {
+		logger.Error("Failed to listen: %v", err)
+		os.Exit(1)
+	}
+	for _, listener := range listeners {
+		defer listener.Listener.Close()
+	}
+	if cfg.FnOSApp {
+		defer func() {
+			if err := removeGatewaySocket(cfg.GatewaySocket); err != nil {
+				logger.Error("清理网关 socket 失败: %v", err)
+			}
+		}()
+	}
+
+	servers := make([]*http.Server, 0, len(listeners))
+	for _, listener := range listeners {
+		var handler http.Handler
+		if listener.IsFnOSGateway {
+			handler = gatewayRouter
+		} else if dualEntry {
+			handler = newDualDirectHandler(directRouter, cfg)
+		} else {
+			handler = newDirectHandler(directRouter, cfg)
+		}
+		srv := newHTTPServer(handler, listener.IsFnOSGateway)
+		servers = append(servers, srv)
+		go func(srv *http.Server, listener net.Listener) {
+			if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
+				logger.Error("Server error: %v", err)
+				os.Exit(1)
+			}
+		}(srv, listener.Listener)
+	}
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	logger.Info("Shutting down server...")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	for _, srv := range servers {
+		if err := srv.Shutdown(ctx); err != nil {
+			logger.Error("Server forced to shutdown: %v", err)
+		}
+	}
+
+	apps.ShutdownAll()
+
+	logger.Info("Server exited")
+}
+
+// newDirectHandler keeps the configured TCP port useful in fnOS mode while
+// preserving the single canonical gateway-prefixed SPA URL. The browser is
+// redirected before loading assets, so Vite's /app/<appname>/ base is intact.
+// A registered apps.RootFallback may take over direct-listener paths first;
+// the callback must leave gateway-prefixed paths to the application's own UI.
+func newDirectHandler(handler http.Handler, cfg config.Config) http.Handler {
+	if !cfg.FnOSApp {
+		return handler
+	}
+	prefix := strings.TrimSuffix(cfg.GatewayPrefix, "/") + "/"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stripGatewayHeaders(r)
+		if apps.RootFallback != nil && apps.RootFallback(w, r) {
+			return
+		}
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, prefix, http.StatusTemporaryRedirect)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+}
+
+// ListenAddress 把「监听地址 + 端口」拼成 net.Listen 要用的形式：
+// 空值与 0.0.0.0 / :: / * 一律按全部网卡（":端口"，与底座历史行为完全一致），
+// 其余按具体地址绑定（填 127.0.0.1 就只允许本机访问）。
+// 调用时机：listen() 绑端口；应用侧要打印访问地址时也可以复用。
+func ListenAddress(host string, port int) string {
+	h := strings.TrimSpace(host)
+	if h == "" || h == "0.0.0.0" || h == "::" || h == "*" {
+		return fmt.Sprintf(":%d", port)
+	}
+	return net.JoinHostPort(h, strconv.Itoa(port))
+}
+
+// entryRouters builds the routers for both fnOS entries.
+// In dual-entry mode the
+// direct listener gets its own router (own frontend, /api/* only) and the
+// gateway listener gets a gateway-scoped router; otherwise a single router
+// serves both, exactly as before.
+func entryRouters(cfg config.Config, db *gorm.DB, jwtSecret string) (direct, gateway *gin.Engine, dual bool) {
+	directCfg, gatewayCfg, dual := entryConfigs(cfg)
+	direct = NewRouterWithOptions(directCfg, db, jwtSecret, RouterOptions{FnOSDirectSide: dual})
+	if !dual {
+		return direct, direct, false
+	}
+	return direct, NewRouter(gatewayCfg, db, jwtSecret), true
+}
+
+// entryConfigs 按双入口口径拆出两套配置。dual 为 false 时两个返回值都等于入参，
+// 调用方继续用同一路由服务两个监听器（旧行为）。
+func entryConfigs(cfg config.Config) (direct, gateway config.Config, dual bool) {
+	if !cfg.DualEntry() {
+		return cfg, cfg, false
+	}
+	direct = cfg
+	direct.FnOSApp = false
+	direct.GatewaySocket = ""
+	direct.GatewayWebDir = ""
+	// 前缀本身留着：一是让直连侧能认出并拒绝网关命名空间，二是登出时要按
+	// 同一路径清掉网关注入的会话 Cookie（Cookie 不分端口）。
+	gateway = cfg
+	gateway.WebDir = cfg.GatewayWebDir
+	return direct, gateway, true
+}
+
+// newDualDirectHandler serves the direct TCP listener in dual-entry mode: the
+// gateway-prefixed namespace is not mounted here at all, so the listener only
+// exposes /api/* plus the direct frontend build. fnOS identity headers are
+// stripped because the direct port authenticates with the application's own
+// accounts (JWT / API key), never with injected gateway identity.
+func newDualDirectHandler(handler http.Handler, cfg config.Config) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stripGatewayHeaders(r)
+		if apps.RootFallback != nil && apps.RootFallback(w, r) {
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+}
+
+// stripGatewayHeaders removes every fnOS gateway identity header from a
+// direct-port request. The gateway socket marks its connections server-side
+// (see newHTTPServer), so a client that forges X-Trim-* on the TCP listener
+// must never reach the identity resolution code.
+func stripGatewayHeaders(r *http.Request) {
+	for name := range r.Header {
+		if strings.HasPrefix(strings.ToLower(name), "x-trim-") {
+			delete(r.Header, name)
+		}
+	}
+}
+
+type listenerBinding struct {
+	Listener      net.Listener
+	IsFnOSGateway bool
+}
+
+func newHTTPServer(handler http.Handler, fnOSGateway bool) *http.Server {
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	if fnOSGateway {
+		srv.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+			return user.MarkFnOSGateway(ctx)
+		}
+	}
+	return srv
+}
+
+func listen(cfg config.Config) ([]listenerBinding, error) {
+	tcpListener, err := net.Listen("tcp", ListenAddress(cfg.Host, cfg.Port))
+	if err != nil {
+		return nil, err
+	}
+	listeners := []listenerBinding{{Listener: tcpListener}}
+	if !cfg.FnOSApp {
+		return listeners, nil
+	}
+	if cfg.GatewaySocket == "" {
+		tcpListener.Close()
+		return nil, fmt.Errorf("-fnos-app requires -gateway-socket")
+	}
+	if !strings.HasPrefix(cfg.GatewayPrefix, "/app/") {
+		tcpListener.Close()
+		return nil, fmt.Errorf("-gateway-prefix must begin with /app/")
+	}
+	if err := os.MkdirAll(filepath.Dir(cfg.GatewaySocket), 0755); err != nil {
+		tcpListener.Close()
+		return nil, fmt.Errorf("create gateway socket directory: %w", err)
+	}
+	if err := removeGatewaySocket(cfg.GatewaySocket); err != nil {
+		tcpListener.Close()
+		return nil, fmt.Errorf("remove stale gateway socket: %w", err)
+	}
+	listener, err := net.Listen("unix", cfg.GatewaySocket)
+	if err != nil {
+		tcpListener.Close()
+		return nil, fmt.Errorf("listen on gateway socket: %w", err)
+	}
+	return append(listeners, listenerBinding{Listener: listener, IsFnOSGateway: true}), nil
+}
+
+func removeGatewaySocket(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Never let a configuration typo or path replacement delete an ordinary
+	// user file. Symlinks are rejected too; only an actual Unix socket is stale.
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("%s is not a Unix socket", path)
+	}
+	return os.Remove(path)
+}
+
+// RouterOptions contains opt-in HTTP response policies for NewRouterWithOptions.
+// The zero value preserves NewRouter's behavior: web assets are compressed, but
+// API JSON responses keep their existing identity encoding.
+type RouterOptions struct {
+	CompressAPIJSON bool
+	// FnOSDirectSide marks the direct-listener half of the fnOS dual-entry
+	// split (2026-12-07 family rule). Such a router must not expose anything
+	// that belongs to the gateway: neither the login trampoline page nor the
+	// gateway-prefixed namespace. Only entryRouters sets it; applications
+	// building a single router leave it false and keep the old behavior.
+	FnOSDirectSide bool
+}
+
+// NewRouter builds the full API router (all middleware, routes and registered
+// apps) without starting an HTTP listener. Start uses it in production; tests
+// use it to exercise the API against an in-memory database.
+func NewRouter(cfg config.Config, db *gorm.DB, jwtSecret string) *gin.Engine {
+	return NewRouterWithOptions(cfg, db, jwtSecret, RouterOptions{})
+}
+
+// NewRouterWithOptions is NewRouter with explicit optional response policies.
+func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts RouterOptions) *gin.Engine {
+	r := gin.New()
+	// Gin trusts proxy headers from every remote address by default. Only a
+	// loopback reverse proxy may supply the public client IP; direct clients
+	// cannot rotate X-Forwarded-For to evade rate limits or falsify audit logs.
+	if err := r.SetTrustedProxies([]string{"127.0.0.1", "::1"}); err != nil {
+		panic(fmt.Errorf("configure trusted proxies: %w", err))
+	}
+	r.Use(middleware.Logger())
+	r.Use(gin.Recovery())
+	r.Use(middleware.CORS(cfg.CORSOrigin))
+	r.Use(middleware.LimitJSONBody(1 << 20))
+
+	// 双入口的直连侧不挂网关命名空间：带着 /app/<包名>/ 前缀打直连端口一律 404，
+	// 既不回落 SPA，也不与网关侧路由重叠（2026-12-07 双入口验收项）。
+	if opts.FnOSDirectSide && cfg.GatewayPrefix != "" {
+		namespace := strings.TrimSuffix(cfg.GatewayPrefix, "/")
+		r.Use(func(c *gin.Context) {
+			path := c.Request.URL.Path
+			if path == namespace || strings.HasPrefix(path, namespace+"/") {
+				response.ErrorNotFound(c, "接口不存在")
+				c.Abort()
+				return
+			}
+			c.Next()
+		})
+	}
+
+	apiPrefix := "/api"
+	if cfg.FnOSApp {
+		apiPrefix = strings.TrimSuffix(cfg.GatewayPrefix, "/") + "/api"
+	}
+	isAPIRequest := func(c *gin.Context) bool {
+		requestPath := c.Request.URL.Path
+		return requestPath == apiPrefix || strings.HasPrefix(requestPath, apiPrefix+"/")
+	}
+	if cfg.WebDir != "" {
+		gatewayPrefix := ""
+		if cfg.FnOSApp {
+			gatewayPrefix = cfg.GatewayPrefix
+		}
+		// These are engine-level middleware so the SPA NoRoute fallback receives
+		// the same cache and compression policy as registered static routes.
+		r.Use(middleware.StaticCacheHeaders(middleware.StaticCacheOptions{
+			GatewayPrefix: gatewayPrefix,
+			Skip:          isAPIRequest,
+		}))
+		r.Use(middleware.Compress(middleware.CompressOptions{Skip: isAPIRequest}))
+	}
+	if opts.CompressAPIJSON {
+		// API compression is deliberately opt-in and JSON-only. The complementary
+		// Skip keeps this wrapper away from web assets when both policies are on.
+		r.Use(middleware.Compress(middleware.CompressOptions{
+			ContentTypes: []string{"application/json", "application/*+json"},
+			Skip:         func(c *gin.Context) bool { return !isAPIRequest(c) },
+		}))
+	}
+
+	appGroup := r.Group("")
+	if cfg.FnOSApp {
+		appGroup = r.Group(strings.TrimSuffix(cfg.GatewayPrefix, "/"))
+	}
+	api := appGroup.Group("/api")
+
+	api.GET("/version", func(c *gin.Context) {
+		info := version.GetVersion()
+		// Embedded fnOS gateway entries need the real service port so the SPA
+		// opened on the gateway origin (a stale bookmark, a hidden login entry)
+		// can hand off to the direct listener. Zero means "not applicable".
+		info["servicePort"] = strconv.Itoa(cfg.Port)
+		response.Success(c, info)
+	})
+
+	// Liveness/readiness probe for Docker, NAS health checks, uptime monitors.
+	api.GET("/health", func(c *gin.Context) {
+		response.Success(c, gin.H{
+			"status":  "ok",
+			"version": version.Version,
+			"time":    time.Now().Format(time.RFC3339),
+		})
+	})
+
+	// Rate limiter for public endpoints
+	var publicLimiter gin.HandlerFunc
+	if cfg.RateLimit > 0 {
+		rl := middleware.NewRateLimiter(cfg.RateLimit, 1*time.Minute)
+		publicLimiter = middleware.LimitRequests(rl)
+	} else {
+		publicLimiter = middleware.LimitRequests(nil)
+	}
+
+	// Auth route groups shared by all features.
+	publicGroup := api.Group("", publicLimiter)
+	optionalAuthGroup := api.Group("")
+	optionalAuthGroup.Use(middleware.OptionalAuth(jwtSecret, db))
+	authGroup := api.Group("")
+	authGroup.Use(middleware.RequireAuth(jwtSecret, db))
+	authGroup.Use(audit.MutationLogger(db))
+	adminGroup := api.Group("")
+	adminGroup.Use(middleware.RequireAuth(jwtSecret, db))
+	adminGroup.Use(middleware.RequireAdmin())
+	adminGroup.Use(audit.MutationLogger(db))
+
+	// Config: public read is rate-limited; user config read & write require
+	// auth; system config read & metadata require admin.
+	sysconfig.RegisterRoutes(publicGroup, authGroup, adminGroup, db)
+
+	// Security questions: forgot-password flow is public (rate limited); managing
+	// one's own questions requires auth.
+	security.RegisterRoutes(publicGroup, authGroup, db)
+
+	// File upload requires authentication; uploaded content is still readable by
+	// URL so it can be embedded in public pages.
+	authGroup.POST("/upload", upload.HandleUpload(cfg.UploadDir))
+	appGroup.GET("/uploads/*filepath", upload.ServeUpload(cfg.UploadDir))
+
+	user.RegisterRoutes(publicGroup, optionalAuthGroup, authGroup, adminGroup, db, cfg.FnOSApp, cfg.GatewayPrefix)
+	// 首屏引导：公开配置、初始化状态与可选会话一次返回。旧的分立接口继续保留。
+	optionalAuthGroup.GET("/bootstrap", user.HandleBootstrap(db, cfg.FnOSApp, strconv.Itoa(cfg.Port)))
+
+	// Server-Sent Events stream for the default realtime broker. Apps push
+	// live updates via realtime.Publish; browsers subscribe at /api/realtime.
+	authGroup.GET("/realtime", realtime.Handler())
+
+	// 可插拔件的路由面：空间域 / 业务配置 / 家庭时间线 / 全局搜索 / 通知 / 备份 / 自更新 / 统计。
+	// 装哪些件取决于应用 import 了什么（空白导入即启用，全家桶见 core/preset/standard）——
+	// core/server 自己一件都不认识，所以"只想要备份的应用不会背上时间线"这件事是硬的。
+	feature.RunMount(&feature.Context{
+		DisableStats: cfg.DisableStats,
+		DeviceType:   cfg.DeviceType,
+		DB:           db,
+		DataDir:      cfg.DataDir,
+		Public:       publicGroup,
+		OptionalAuth: optionalAuthGroup,
+		Auth:         authGroup,
+		Admin:        adminGroup,
+	})
+
+	// 装配清单：登记了哪些可插拔件、这次装了什么、没装的为什么（直接关掉 / 被依赖连带）。
+	// 排查「路由怎么没了」先看这里，不要去猜 import。
+	adminGroup.GET("/features", func(c *gin.Context) {
+		response.Success(c, feature.Statuses())
+	})
+
+	// Admin operation log (browse + CSV export).
+	audit.RegisterRoutes(adminGroup, db)
+
+	// Admin upgrade history: every applied one-off data migration, newest first.
+	adminGroup.GET("/upgrade-history", func(c *gin.Context) {
+		records, err := database.ListUpgradeRecords(db)
+		if err != nil {
+			response.ErrorInternal(c, "读取升级历史失败")
+			return
+		}
+		response.Success(c, records)
+	})
+
+	// 模块装配：导航元数据端点、管理员启停端点与禁用守卫读同一份内存快照
+	// （设计 3.1）。守卫只挂在本批路由之后注册的模块路由上——框架自身端点
+	// （/api/user、/api/configs、/api/backup 等）不受影响。
+	apps.RegisterRoutes(publicGroup, authGroup, adminGroup, db)
+	moduleGuard := apps.DisableGuard()
+	publicGroup.Use(moduleGuard)
+	authGroup.Use(moduleGuard)
+	adminGroup.Use(moduleGuard)
+
+	// Register apps from the registry (includes the qrcode example app).
+	apps.SetupAll(publicGroup, db)
+	apps.SetupProtectedAll(authGroup, adminGroup, db)
+
+	if cfg.WebDir != "" {
+		appGroup.Static("/assets", cfg.WebDir+"/assets")
+		appGroup.StaticFile("/favicon.ico", cfg.WebDir+"/favicon.ico")
+		appGroup.StaticFile("/favicon.svg", cfg.WebDir+"/favicon.svg")
+		appGroup.StaticFile("/favicon-16.png", cfg.WebDir+"/favicon-16.png")
+		appGroup.StaticFile("/favicon-32.png", cfg.WebDir+"/favicon-32.png")
+		appGroup.StaticFile("/favicon-192.png", cfg.WebDir+"/favicon-192.png")
+		appGroup.StaticFile("/favicon-512.png", cfg.WebDir+"/favicon-512.png")
+		appGroup.StaticFile("/apple-touch-icon.png", cfg.WebDir+"/apple-touch-icon.png")
+		appGroup.GET("/manifest.webmanifest", func(c *gin.Context) {
+			c.Header("Content-Type", "application/manifest+json")
+			c.File(cfg.WebDir + "/manifest.webmanifest")
+		})
+		// Gateway trampoline: the fnOS desktop entry lands on the gateway origin,
+		// which intercepts the application's own Authorization credentials. This
+		// page exchanges the gateway session for a one-time ticket and hands the
+		// browser to the direct listener, injected here with the real service
+		// port, so every later API call stays authenticated.
+		// 双入口的直连侧不得暴露 /fnos-entry.html（2026-12-07 双入口口径）；
+		// 单路由形态（普通部署与旧飞牛包）保持原样可访问。
+		if !opts.FnOSDirectSide {
+			appGroup.GET("/fnos-entry.html", func(c *gin.Context) {
+				data, err := os.ReadFile(filepath.Join(cfg.WebDir, "fnos-entry.html"))
+				if err != nil {
+					c.String(http.StatusNotFound, "未找到飞牛登录跳板页")
+					return
+				}
+				page := strings.ReplaceAll(string(data), "__APP_PORT__", strconv.Itoa(cfg.Port))
+				c.Header("Cache-Control", "no-store")
+				c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(page))
+			})
+		}
+		r.NoRoute(func(c *gin.Context) {
+			// 未知接口一律 404，绝不回落 SPA：前端 fetch 拿到 HTML 只会解析失败，
+			// 网关侧还会把不存在的路径当成页面暴露（2026-12-07 双入口验收项）。
+			if isAPIRequest(c) {
+				response.ErrorNotFound(c, "接口不存在")
+				return
+			}
+			if !cfg.FnOSApp || c.Request.URL.Path == strings.TrimSuffix(cfg.GatewayPrefix, "/") || strings.HasPrefix(c.Request.URL.Path, strings.TrimSuffix(cfg.GatewayPrefix, "/")+"/") {
+				// 带扩展名的路径只可能对应静态资源：缺失必须 404，不能把 SPA 壳
+				// 回给 JS/CSS 请求，让浏览器把 HTML 当脚本执行（存量应用升级白屏教训）。
+				if path.Ext(c.Request.URL.Path) != "" {
+					c.Status(http.StatusNotFound)
+					return
+				}
+				// The SPA shell must never be cached: a stale bundle keeps talking
+				// to the gateway after an upgrade and breaks fnOS login again.
+				c.Header("Cache-Control", "no-store")
+				if user.IsFnOSGatewayRequest(c.Request) {
+					// 网关域标志由服务端注入（记忆 fnos-packaging 2026-09-17 的口径）：
+					// 前端据此跳过 Authorization 头（网关会拦截应用自己的凭证），
+					// 会话走 HttpOnly Cookie，并就地直接调用 /auth/fnos/*。
+					data, err := os.ReadFile(cfg.WebDir + "/index.html")
+					if err != nil {
+						c.String(http.StatusNotFound, "未找到前端入口")
+						return
+					}
+					flag := []byte("<script>window.__FNOS_GATEWAY__=true</script>")
+					html := string(data)
+					if idx := strings.Index(strings.ToLower(html), "<head>"); idx >= 0 {
+						insert := idx + len("<head>")
+						html = html[:insert] + string(flag) + html[insert:]
+					} else {
+						html = string(flag) + html
+					}
+					c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(html))
+					return
+				}
+				c.File(cfg.WebDir + "/index.html")
+				return
+			}
+			c.Status(http.StatusNotFound)
+		})
+	}
+
+	return r
+}
