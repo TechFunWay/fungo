@@ -86,7 +86,7 @@ T5  装配件      server（只认 core/feature 注册表，一律不许直接 i
 | 飞牛双入口（2026-12-07） | `core/config`（`-gateway-web-dir` + `DualEntry()`）与 `core/server`（`entryRouters`、直连剥离 `X-Trim-*`、未知 API 一律 404）；`tmpl/fnpack/cmd/main` 同时传 www 与 ui |
 | 启动必须等就绪（2026-12-07） | `tmpl/fnpack/cmd/main` 的 `probe_ready`/`wait_ready`（判 `code:0`+`status:"ok"`，socket 存在不算就绪，僵尸态算已退出）；`core/daemon.WaitForHealthy`；有 `core/manifest/fnpack_lifecycle_test.go` 三条脚本级回归 |
 | 交互式 setup 与守护（2026-12-09） | `core/daemon` + 脚手架 `scripts/platform/`；文件名用身份**短名**（`<短名>.config.json`），别退回包名 |
-| 备份可恢复 + 整目录保护（2026-12-09） | `core/backup` 单库恢复 + bundle 数据包（逐文件 SHA256、必备表、引用核对、恢复前快照、失败回滚、启动归位） |
+| 备份可恢复 + 整目录保护（2026-12-09；2026-12-12 补改表前自动快照） | `core/backup` 单库恢复 + bundle 数据包（逐文件 SHA256、必备表、引用核对、恢复前快照、失败回滚、启动归位）+ 件的 `BeforeMigrate` 钩子在改表前按「待执行迁移 / 结构指纹变化」自动拍快照，拍不成即拒绝启动（`backup_before_migrate` 默认开） |
 | 差异化用业务配置（2026-12-10） | `core/businessconfig`（默认值 = 现有行为；PUT 只改值）；与 `core/sysconfig` 的分工见 `core/businessconfig/doc.go` |
 | 跨模块引用（M2+） | `core/refuri`（`模块:实体:ID` 三段式 + 类型注册表 + 解析器），时间线与搜索的 `subject_ref`/`route` 都走它 |
 | 模块装配与依赖（M2+） | `core/apps` 的 `Requires`/`Events`/`Jobs` + `Check()`（`core/server` 启动即校验）+ `Unavailable` 依赖链停用传递 |

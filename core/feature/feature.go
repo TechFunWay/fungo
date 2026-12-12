@@ -53,10 +53,13 @@ type Feature struct {
 	// 缺失时 core/server 启动即失败——静默少挂路由比直接报错难查得多。
 	Needs []string
 
-	Models       func()
-	AfterMigrate func(*Context) error
-	Mount        func(*Context)
-	Run          func(*Context)
+	// BeforeMigrate 在 AutoMigrate 与声明式迁移**之前**跑：备份守卫用它抢在结构变化前拍快照。
+	// 返回错误会终止启动（宁可不起服务，也不要无回滚地改表）。
+	BeforeMigrate func(*Context) error
+	Models        func()
+	AfterMigrate  func(*Context) error
+	Mount         func(*Context)
+	Run           func(*Context)
 	// Shutdown 在进程退出前调用（心跳停止、连接释放这类）。按登记的逆序执行。
 	Shutdown     func(*Context)
 	BundleTables func() []string
@@ -265,6 +268,22 @@ func cycleOf(items []*Feature) string {
 		}
 	}
 	return ""
+}
+
+// RunBeforeMigrate 在结构变更前依次执行各件的 BeforeMigrate 钩子。
+//
+// 顺序与 AfterMigrate 一致（按 Needs 拓扑序）。第一个报错就返回——快照没拍成却继续
+// 改表，等于把"可回滚"变成一句空话，所以这里不能像 RunMount 那样宽容。
+func RunBeforeMigrate(ctx *Context) error {
+	for _, f := range All() {
+		if f.BeforeMigrate == nil {
+			continue
+		}
+		if err := f.BeforeMigrate(ctx); err != nil {
+			return fmt.Errorf("件 %s 的迁移前准备失败: %w", f.ID, err)
+		}
+	}
+	return nil
 }
 
 // RunModels / RunAfterMigrate / RunMount / RunStart：按拓扑序依次执行各件的对应钩子。

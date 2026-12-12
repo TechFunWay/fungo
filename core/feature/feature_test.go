@@ -156,3 +156,34 @@ func TestStatusesListsDisabledToo(t *testing.T) {
 		}
 	}
 }
+
+// BeforeMigrate 是"改结构前的最后一道闸"：任一件失败必须带着件名返回，
+// 且顺序按 Needs 拓扑（备份件要在别的件之前把快照拍掉）。
+func TestBeforeMigrateRunsInOrderAndNamesFailure(t *testing.T) {
+	snapshot(t)
+	order := ""
+	Register(Feature{ID: "backup", Name: "备份", BeforeMigrate: func(*Context) error { order += "backup"; return nil }})
+	Register(Feature{ID: "space", Name: "空间", Needs: []string{"backup"}, BeforeMigrate: func(*Context) error { order += "space"; return nil }})
+	if err := RunBeforeMigrate(&Context{}); err != nil {
+		t.Fatal(err)
+	}
+	if order != "backupspace" {
+		t.Fatalf("迁移前钩子顺序错：%s", order)
+	}
+
+	snapshot(t)
+	Register(Feature{ID: "guard", Name: "守卫", BeforeMigrate: func(*Context) error { return errors.New("磁盘只读") }})
+	Register(Feature{ID: "later", Name: "后面的", BeforeMigrate: func(*Context) error { t.Error("前一件已失败，不该继续跑"); return nil }})
+	if err := RunBeforeMigrate(&Context{}); err == nil || !strings.Contains(err.Error(), "guard") {
+		t.Fatalf("要能看出是哪个件挡的：%v", err)
+	}
+}
+
+// 没登记 BeforeMigrate 的件必须安静跳过（多数件都不关心结构变更）。
+func TestBeforeMigrateSkipsNilHooks(t *testing.T) {
+	snapshot(t)
+	Register(Feature{ID: "quiet", Name: "没有迁移前钩子"})
+	if err := RunBeforeMigrate(&Context{}); err != nil {
+		t.Fatal(err)
+	}
+}

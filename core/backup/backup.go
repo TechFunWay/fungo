@@ -481,6 +481,26 @@ func init() {
 		Description: "多久自动备份一次：0 为每天 03:00（原默认），其余为每 N 小时，到点未备会在 5 分钟内自动补上",
 	})
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
+		Key:         ConfigMigrateBackup,
+		Scope:       sysconfig.ScopeSystem,
+		Type:        sysconfig.TypeBool,
+		Default:     "true",
+		Group:       "backup",
+		Label:       "结构变更前备份",
+		Description: "启动时若检测到有待执行迁移或库结构将要变化，先自动拍一份数据库快照再改表；关闭后升级改表没有自动回滚点，不建议关",
+	})
+	// 库结构指纹是底座内部状态：注册成 internal，配置接口既不返回也不允许写，
+	// 免得被误当成一个可调节项（改它会直接改变"要不要备份"的判断）。
+	sysconfig.RegisterConfig(sysconfig.ConfigDef{
+		Key:      configSchemaFingerprint,
+		Scope:    sysconfig.ScopeSystem,
+		Type:     sysconfig.TypeString,
+		Internal: true,
+		Group:    "backup",
+		Label:    "库结构指纹",
+	})
+
+	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key:         "backup_keep_count",
 		Scope:       sysconfig.ScopeSystem,
 		Type:        sysconfig.TypeInt,

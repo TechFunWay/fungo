@@ -89,7 +89,11 @@ func init() {
 	Upgrades = append(Upgrades, BackfillModuleUpgrade)
 }
 
-// RunUpgrades applies every upgrade whose (module, version) has not yet been
+// planUpgrades 只做校验与规划，不执行、不写库：把「这次启动要跑哪些声明式迁移」
+// 算清楚。RunUpgrades 与 PendingUpgrades 共用它——否则"要不要先备份"和"实际会不会动结构"
+// 迟早分叉成两套判断，那时备份守卫就会漏保或空转。
+//
+// 校验规则（与 RunUpgrades 一致）：
 // recorded, in ascending SemVer order (ties: framework 'app' first, then by
 // module name), each inside its own transaction (unless NoTx is set).
 // Equivalent spellings such as 1, v1.0.0 and 1.0.0+build identify the same
@@ -102,16 +106,16 @@ func init() {
 // with the same numeric core.
 //
 // It is safe to call on every startup and is idempotent.
-func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
+func planUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) ([]Upgrade, error) {
 	if err := validateVersion("app", appVersion); err != nil {
-		return err
+		return nil, err
 	}
 
 	normalized := make([]Upgrade, len(upgrades))
 	for i, u := range upgrades {
 		u.Module = normalizeModule(u.Module)
 		if err := validateVersion("upgrade", u.Version); err != nil {
-			return err
+			return nil, err
 		}
 		normalized[i] = u
 	}
@@ -121,7 +125,7 @@ func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
 	}
 	comparisons, err := compareVersionList(upgradeVersions)
 	if err != nil {
-		return fmt.Errorf("compare upgrade versions: %w", err)
+		return nil, fmt.Errorf("compare upgrade versions: %w", err)
 	}
 	// 同模块下语义等价的版本号（v1.0.0 与 1.0.0）视为重复声明；跨模块复用
 	// 同一版本号合法（框架 qrcode 0.0.1 与业务模块 0.0.1 互不相干）。
@@ -129,14 +133,14 @@ func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
 		for j := 0; j < i; j++ {
 			if u.Module == normalized[j].Module &&
 				comparisons[versionPair{a: u.Version, b: normalized[j].Version}] == 0 {
-				return fmt.Errorf("duplicate upgrade version %q for module %q (already declared)", u.Version, u.Module)
+				return nil, fmt.Errorf("duplicate upgrade version %q for module %q (already declared)", u.Version, u.Module)
 			}
 		}
 	}
 
 	var records []UpgradeRecord
 	if err := db.Find(&records).Error; err != nil {
-		return err
+		return nil, err
 	}
 	for i := range records {
 		// 存量库的记录（0.0.6 回填迁移之前）module 为空串，读取时归一化为
@@ -145,22 +149,22 @@ func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
 	}
 	for _, r := range records {
 		if err := validateVersion("recorded", r.Version); err != nil {
-			return err
+			return nil, err
 		}
 		switch r.Status {
 		case RecordStatusFailed:
-			return fmt.Errorf("迁移 %s(%s) 上次执行失败，人工处理并清理该记录后再启动", r.Module, r.Version)
+			return nil, fmt.Errorf("迁移 %s(%s) 上次执行失败，人工处理并清理该记录后再启动", r.Module, r.Version)
 		case RecordStatusRunning:
-			return fmt.Errorf("迁移 %s(%s) 状态 running：上次执行异常中断，确认后清理该记录再启动", r.Module, r.Version)
+			return nil, fmt.Errorf("迁移 %s(%s) 状态 running：上次执行异常中断，确认后清理该记录再启动", r.Module, r.Version)
 		}
 	}
 	for _, r := range records {
 		cmp, err := version.Compare(r.Version, appVersion)
 		if err != nil {
-			return fmt.Errorf("compare recorded version %q with app version %q: %w", r.Version, appVersion, err)
+			return nil, fmt.Errorf("compare recorded version %q with app version %q: %w", r.Version, appVersion, err)
 		}
 		if cmp > 0 {
-			return fmt.Errorf("database schema (%s) is newer than this binary (%s); refusing to start to avoid corruption", r.Version, appVersion)
+			return nil, fmt.Errorf("database schema (%s) is newer than this binary (%s); refusing to start to avoid corruption", r.Version, appVersion)
 		}
 	}
 
@@ -173,7 +177,7 @@ func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
 			}
 			cmp, err := version.Compare(u.Version, r.Version)
 			if err != nil {
-				return fmt.Errorf("compare upgrade version %q with recorded version %q: %w", u.Version, r.Version, err)
+				return nil, fmt.Errorf("compare upgrade version %q with recorded version %q: %w", u.Version, r.Version, err)
 			}
 			if cmp == 0 {
 				applied = true
@@ -185,7 +189,7 @@ func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
 		}
 		cmp, err := version.Compare(u.Version, appVersion)
 		if err != nil {
-			return fmt.Errorf("compare upgrade version %q with app version %q: %w", u.Version, appVersion, err)
+			return nil, fmt.Errorf("compare upgrade version %q with app version %q: %w", u.Version, appVersion, err)
 		}
 		if cmp <= 0 {
 			pending = append(pending, u)
@@ -203,6 +207,19 @@ func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
 		}
 		return pending[i].Module < pending[j].Module
 	})
+	return pending, nil
+}
+
+// RunUpgrades 按 SemVer 升序执行尚未记录的迁移（同版本号时框架 app 优先，再按模块名），
+// 每条各自包事务（NoTx 除外）。每次启动都可安全调用，幂等。
+//
+// 校验与规划见 planUpgrades：库中已应用版本高于本二进制、上次 NoTx 留下 failed/running 记录、
+// 同模块重复声明版本号，一律拒绝启动。
+func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
+	pending, err := planUpgrades(db, appVersion, upgrades)
+	if err != nil {
+		return err
+	}
 
 	for _, u := range pending {
 		if err := applyUpgrade(db, u); err != nil {
@@ -213,6 +230,21 @@ func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
 		}
 	}
 	return nil
+}
+
+// PendingUpgrades 只读地列出本次启动将要执行的声明式迁移（含模块与版本）。
+//
+// 调用时机：备份守卫在 AutoMigrate / RunUpgrades 之前问一句"这次动不动结构"，
+// 动就先拍快照。失败语义：与 RunUpgrades 相同的校验错误（脏记录、降档、重复声明）
+// 原样返回——这些情况本来就会挡住启动，调用方不必二次判断。
+func PendingUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) ([]Upgrade, error) {
+	return planUpgrades(db, appVersion, upgrades)
+}
+
+// HasPendingUpgrades 是 PendingUpgrades 的布尔版，给只要结论的调用方。
+func HasPendingUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) (bool, error) {
+	pending, err := planUpgrades(db, appVersion, upgrades)
+	return len(pending) > 0, err
 }
 
 func applyUpgrade(db *gorm.DB, u Upgrade) error {

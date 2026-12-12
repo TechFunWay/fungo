@@ -73,7 +73,8 @@ var Packages = []Pkg{
 	{"stats", 3, []string{"feature", "response", "sysconfig", "version"}, false},
 
 	// T4 业务与聚合件（可插拔件都在这里）
-	{"backup", 4, []string{"audit", "config", "feature", "logger", "response", "scheduler", "sysconfig", "version"}, false},
+	// backup 引 database 是为了迁移前判断"有没有待执行迁移 / 结构指纹变没变"（migrate_guard）。
+	{"backup", 4, []string{"audit", "config", "database", "feature", "logger", "response", "scheduler", "sysconfig", "version"}, false},
 	{"businessconfig", 4, []string{"audit", "database", "feature", "logger", "response", "version"}, false},
 	{"qrcode", 4, []string{"apps", "database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
 	{"search", 4, []string{"apps", "feature", "logger", "refuri", "response", "utils"}, false},

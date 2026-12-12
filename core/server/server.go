@@ -90,6 +90,14 @@ func Start() {
 	}
 	feature.RunModels()
 
+	// 结构变更前的准备（目前是用备件事件钩子抢在改表之前拍快照）。
+	// 这里失败会直接终止启动：无回滚地改表比服务起不来危险得多。
+	if err := feature.RunBeforeMigrate(&feature.Context{DB: db, DataDir: cfg.DataDir,
+		DisableStats: cfg.DisableStats, DeviceType: cfg.DeviceType}); err != nil {
+		fmt.Printf("Failed to prepare before migration: %v\n", err)
+		os.Exit(1)
+	}
+
 	if err := database.AutoMigrate(db); err != nil {
 		fmt.Printf("Failed to migrate database: %v\n", err)
 		os.Exit(1)
