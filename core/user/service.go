@@ -860,7 +860,7 @@ func RegenerateAPIKey(db *gorm.DB, userID uint) (string, error) {
 
 func getJWTSecret(db *gorm.DB) string {
 	var config database.SystemConfig
-	if err := db.Where("user_id = ? AND key = ?", 0, "jwt_secret").First(&config).Error; err != nil {
+	if err := db.Where(map[string]interface{}{"user_id": 0, "key": "jwt_secret"}).First(&config).Error; err != nil {
 		return ""
 	}
 	return config.Value

@@ -111,7 +111,8 @@ func Migrate(db *gorm.DB) error {
 	}
 	for _, d := range DefSnapshot() {
 		var count int64
-		if err := db.Model(&Entity{}).Where("`key` = ?", d.Key).Count(&count).Error; err != nil {
+		// map 条件跨方言安全（反引号只有 MySQL/SQLite 认，PG 会炸）
+		if err := db.Model(&Entity{}).Where(map[string]interface{}{"key": d.Key}).Count(&count).Error; err != nil {
 			return fmt.Errorf("businessconfig: 检查 key %q 是否存在失败: %w", d.Key, err)
 		}
 		if count > 0 {

@@ -4,7 +4,7 @@ import "time"
 
 type User struct {
 	ID          uint   `gorm:"primarykey"`
-	Username    string `gorm:"uniqueIndex;not null"`
+	Username    string `gorm:"size:64;uniqueIndex;not null"`
 	Password    string `gorm:"not null"`
 	Role        string `gorm:"default:user"`
 	Status      int    `gorm:"default:1"`
@@ -24,7 +24,7 @@ type User struct {
 type SystemConfig struct {
 	ID        uint   `gorm:"primarykey"`
 	UserID    uint   `gorm:"default:0;uniqueIndex:idx_user_key"`
-	Key       string `gorm:"not null;uniqueIndex:idx_user_key"`
+	Key       string `gorm:"size:128;not null;uniqueIndex:idx_user_key"`
 	Value     string
 	Public    bool `gorm:"default:false"`
 	CreatedAt time.Time
@@ -38,7 +38,7 @@ type SystemConfig struct {
 type UpgradeRecord struct {
 	ID         uint      `gorm:"primarykey" json:"id"`
 	Module     string    `gorm:"not null;default:''" json:"module"`
-	Version    string    `gorm:"not null;index" json:"version"`
+	Version    string    `gorm:"size:32;not null;index" json:"version"`
 	Name       string    `json:"name"`
 	Status     string    `gorm:"not null;default:''" json:"status"`
 	LastError  string    `json:"last_error,omitempty"`
@@ -49,9 +49,9 @@ type UpgradeRecord struct {
 type AuditLog struct {
 	ID         uint   `gorm:"primarykey"`
 	UserID     uint   `gorm:"index"`
-	Username   string `gorm:"index"`
-	Action     string `gorm:"index;not null"`
-	TargetType string `gorm:"index"`
+	Username   string `gorm:"size:64;index"`
+	Action     string `gorm:"size:64;index;not null"`
+	TargetType string `gorm:"size:64;index"`
 	TargetID   uint
 	Detail     string
 	IP         string

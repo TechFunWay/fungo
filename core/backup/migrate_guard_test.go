@@ -76,7 +76,7 @@ func TestGuardDecision(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			need, reason := guardDecision(tc.enabled, tc.pending, tc.saved, tc.current, tc.haveCurrent, tc.fresh)
+			need, reason := guardDecision(tc.enabled, tc.pending, true, tc.saved, tc.current, tc.haveCurrent, tc.fresh)
 			if need != tc.want {
 				t.Fatalf("need = %v, want %v", need, tc.want)
 			}
@@ -232,5 +232,26 @@ func TestSnapshotSkipsFreshInstall(t *testing.T) {
 	}
 	if got := countBackups(t, dataDir); got != 0 {
 		t.Fatalf("结构没变仍不该拍，实际 %d 个", got)
+	}
+}
+
+// 服务型库（没有物理快照能力）：守卫必须放行并交给上层警告，绝不拦启动。
+// 否则"换到 MySQL 不改代码"就变成"换过去以后永远不能升级"。
+func TestGuardSkipsWithoutSnapshotCapability(t *testing.T) {
+	snapshotCases := []struct {
+		name           string
+		pending        bool
+		saved, current string
+	}{
+		{"有待执行迁移", true, "a", "b"},
+		{"结构变了", false, "a", "b"},
+	}
+	for _, tc := range snapshotCases {
+		t.Run(tc.name, func(t *testing.T) {
+			need, _ := guardDecision(true, tc.pending, false, tc.saved, tc.current, true, false)
+			if need {
+				t.Fatal("无快照能力的库不该拍，更不该报错")
+			}
+		})
 	}
 }

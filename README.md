@@ -159,15 +159,47 @@ Failed to connect database: 驱动未登记：postgres（本次构建登记的�
 最后一行是换库最容易出事的地方：**同一个"用户名唯一"在三家含义不同**。底座的处理是
 在写入前规范化、并让件按 `Caps.StringEquality` 显式判断；应用不许自己拼 `LOWER()`。
 
+**真机验证（2026-12-12，OrbStack 起 PostgreSQL 16 与 MySQL 8.0）**：同一份 `examples/minimal`
+二进制，只换 `-db-driver` / `-db-dsn`，SQLite / PostgreSQL / MySQL 三库全部跑通
+注册、登录、中文与 emoji 读写、二维码生成、搜索、空间、业务配置、重启持久化；
+备份入口在 MySQL/PG 上返回能力报错并指路逻辑导出（不是静默空包）。
+
+真库集成测试（无环境变量自动跳过，不影响 CI）：
+
+```bash
+# 一次性起实例
+docker run -d --name af-pg -e POSTGRES_PASSWORD=afpass -e POSTGRES_DB=appforge -p 5433:5432 postgres:16-alpine
+docker run -d --name af-mysql -e MYSQL_ROOT_PASSWORD=afpass -e MYSQL_DATABASE=appforge \
+  -e MYSQL_USER=af -e MYSQL_PASSWORD=afpass -p 3307:3306 mysql:8.0
+# 跑集成
+AF_TEST_MYSQL_DSN="af:afpass@tcp(127.0.0.1:3307)/appforge?charset=utf8mb4&parseTime=True&loc=Local" \
+  go test -tags integration ./core/dbdriver/drvmysql/
+AF_TEST_PG_DSN="host=127.0.0.1 port=5433 user=postgres password=afpass dbname=appforge sslmode=disable" \
+  go test -tags integration ./core/dbdriver/drvpostgres/
+```
+
+真机抓到并已修掉的五类跨库坑（都有回归测试钉住）：
+
+| 症状 | 根因 | 修法 |
+|---|---|---|
+| MySQL 启动即 1064 | `key` 是 MySQL 保留字，`Where("user_id = ? AND key = ?")` 不转义 | 统一 map 条件，GORM 按方言加引号；`DialectLiteralHits`+`ReservedColumnHits` 双门禁 |
+| PG 启动即 syntax error | businessconfig 用反引号包列名（MySQL 方言） | 同上换 map 条件 |
+| MySQL 1170 索引报错 | 被索引的 string 列没写 size，GORM 建成 TEXT | 6 处补显式长度（SQLite 老库不受影响） |
+| MySQL 迁移失败 | `CREATE/DROP INDEX IF EXISTS` 不是 MySQL 语法 | 改 `Migrator().HasIndex` 先判再建（传模型结构体防表名手抄错） |
+| PG 重启即崩 cached plan | pgx 缓存执行计划，AutoMigrate DDL 后失效 | 驱动默认追加 `default_query_exec_mode=describe_exec` |
+
+还实锤了一个**产品语义级差异**：MySQL 默认排序规则大小写不敏感——
+`myuser` 已注册时再注册 `MYUSER` 在 MySQL 返回 1001「用户名已存在」，在 SQLite/PG 则注册成功。
+用户名规范化策略需要产品拍板（见 CHANGELOG 待办），期间换 MySQL 的应用要意识到这一条。
+
 当前边界（诚实清单，都是下一步要补的）：
 
 - `core/backup` 的**整目录数据包**与**单库文件恢复**只对文件型库开放：入口有
   `DatabaseFile` 能力闸，服务型库会拿到明确错误而不是打出一个缺主库的包。
 - 服务型库的等价能力是逻辑导出/导入，落在 `cmd/dbmigrate`（**待实现**）：结构映射 +
   全量数据 + 自增序列重置 + 行数与抽样校验和 + 试运行。
-- MySQL / PG 两个驱动**只做过离线单元验证**（能力表、缺参报错、不支持项的提示），
-  尚未连过真实例——因为本机没有跑着的 MySQL/PG、Docker 守护也没起。真连之后
-  才能把 `FulltextCJK` 这类能力位从 false 改成按实际探测。
+- MySQL / PG 已连真实例完成主链路验证（上方）；**尚未做**的是 16 个应用级业务数据的跨库
+  长时回归与 `FulltextCJK` 的实际探测（MySQL ngram / PG zhparser 需装扩展再验）。
 
 ## 按需装配（一个仓库、多个包，怎么用得轻）
 

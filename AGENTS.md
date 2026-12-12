@@ -138,3 +138,15 @@ apps.Register(apps.App{
   登记层级与白名单。
 - **未知驱动绝不兜底**：`-db-driver` 打错字或忘了空白导入必须报错退出。兜底成 SQLite 会把
   数据写进另一个库，事后查不清写过什么。
+- **列名一律走 GORM 转义**：`key`/`value` 是 MySQL 保留字，`Where("... key = ?")` 字符串条件
+  不转义（真机 1064）；反引号包列名（`Where("`key` = ?")`）在 PostgreSQL 必炸。正确写法是
+  `Where(map[string]interface{}{"key": v})` 或结构体条件，GORM 按方言自动加引号。
+  `make boundary` 的 `ReservedColumnHits` 在钉这条。
+- **被索引的 string 列必须写 `size:`**：GORM 对无 size 的 string 建 TEXT/longtext，MySQL 报
+  1170「BLOB/TEXT column used in key specification」。新增索引列先补 size 再提交。
+- **索引 DDL 不许写 `IF (NOT) EXISTS`**：MySQL 8 两种都不支持；用 `db.Migrator().HasIndex(模型, 名)`
+  先判再建/删。传**模型结构体**而不是表名字符串——手抄表名抄错会静默漏删（qrcode 真机踩过）。
+- PG 的连接由 drvpostgres 默认补 `default_query_exec_mode=describe_exec`：pgx 缓存执行计划，
+  AutoMigrate 的 DDL 会让同连接旧计划报 cached plan。不要在应用侧改这个参数，除非明白后果。
+- 真库集成测试带 `//go:build integration` 标签（drvpostgres/drvmysql），无 DSN 环境变量自动跳过；
+  OrbStack 起实例的一行命令在 README「数据库驱动」一节。改驱动相关代码后应带上真库跑一次。

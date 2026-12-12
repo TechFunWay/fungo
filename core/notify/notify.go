@@ -88,8 +88,8 @@ type Delivery struct {
 type Prefs struct {
 	ID        uint      `gorm:"primarykey" json:"id"`
 	UserID    uint      `gorm:"not null;uniqueIndex:idx_pref" json:"user_id"`
-	EventKey  string    `gorm:"not null;uniqueIndex:idx_pref" json:"event_key"`
-	Channel   string    `gorm:"not null;uniqueIndex:idx_pref;default:inapp" json:"channel"`
+	EventKey  string    `gorm:"size:100;not null;uniqueIndex:idx_pref" json:"event_key"`
+	Channel   string    `gorm:"size:20;not null;uniqueIndex:idx_pref;default:inapp" json:"channel"`
 	Enabled   bool      `json:"enabled"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

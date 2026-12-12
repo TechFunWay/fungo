@@ -16,6 +16,8 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/TechFunWay/appforge/core/dbdriver"
+
 	"github.com/TechFunWay/appforge/core/database"
 	"github.com/TechFunWay/appforge/core/logger"
 	"github.com/TechFunWay/appforge/core/sysconfig"
@@ -37,8 +39,10 @@ const (
 // 参数：enabled 开关；pending 有无待执行迁移；saved 上次指纹（可能为空）；
 // current 本次指纹，haveCurrent 表示是否读成功（非 SQLite 驱动读不到）；
 // fresh 表示库里一张表都没有（首次安装）。
-func guardDecision(enabled, pending bool, saved, current string, haveCurrent, fresh bool) (bool, string) {
-	if !enabled {
+func guardDecision(enabled, pending, canSnapshot bool, saved, current string, haveCurrent, fresh bool) (bool, string) {
+	if !enabled || !canSnapshot {
+		// canSnapshot=false 时不拍也**不拦**：服务型库没有库内快照这条语句，
+		// 硬失败等于宣布 MySQL/PG 上永远不能升级。调用方对这种情况单独打 WARN。
 		return false, ""
 	}
 	if fresh {
@@ -97,7 +101,14 @@ func snapshotBeforeMigrate(db *gorm.DB, dataDir string) error {
 	saved, _ := sysconfig.GetConfig(db, configSchemaFingerprint, 0)
 	tables, countErr := database.CountUserTables(db)
 	fresh := countErr == nil && tables == 0
-	need, reason := guardDecision(enabled, pending, saved, current, fpErr == nil, fresh)
+	// 先问能力再谈备份：服务型库（MySQL/PG）没有"一条语句拍出库文件"的能力，
+	// 迁移前自动快照在它上面**永远不可能成功**。这里选择放行 + 显式警告，
+	// 而不是拒绝启动——否则换库承诺就变成"能跑但不能升级"。
+	canSnapshot := dbdriver.Cap(db, func(c dbdriver.Caps) bool { return c.PhysicalSnapshot })
+	if !canSnapshot && enabled && !fresh {
+		logger.Warn("当前数据库不支持库内快照，改结构前不会自动备份；升级前请自行 pg_dump / mysqldump（cmd/dbmigrate 落地后自动接管）")
+	}
+	need, reason := guardDecision(enabled, pending, canSnapshot, saved, current, fpErr == nil, fresh)
 	if !need {
 		return nil
 	}

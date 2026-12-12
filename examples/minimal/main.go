@@ -20,6 +20,11 @@ import (
 	// 标准全家桶：空白导入即装配全部可插拔件（空间域、业务配置、时间线、搜索、
 	// 通知、备份、自更新、匿名统计）。不要哪件就删掉对应件——见 appforge/preset/standard。
 	_ "github.com/TechFunWay/appforge/preset/standard"
+	// 多数据库演示：应用代码与业务件完全不感知库种类，只要空白导入部署要用的驱动，
+	// 运行时靠 -db-driver / -db-dsn 切换（用户装哪个配哪个，业务代码一行不改）。
+	// 生产应用只导自己支持的那一两种即可——不导入的驱动不进二进制。
+	_ "github.com/TechFunWay/appforge/core/dbdriver/drvmysql"
+	_ "github.com/TechFunWay/appforge/core/dbdriver/drvpostgres"
 )
 
 // 清单与 main.go 同目录：go:embed 不能跨目录，这也是清单放在 server/ 下的原因。

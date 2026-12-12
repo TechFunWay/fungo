@@ -40,6 +40,27 @@
 - **边界要说清**：MySQL / PG 只做过离线单元验证，本机没有可连实例（无跑着的 MySQL/PG，
   Docker 守护未启动）。真连之后才能把 `FulltextCJK` 等改成按实际探测，并补跨库集成测试矩阵。
 
+### 三库真机验证（OrbStack PostgreSQL 16 / MySQL 8.0，同日跟进）
+
+- 同一份 examples/minimal 二进制只换 `-db-driver`/`-db-dsn`：三库注册、登录、中文与 emoji
+  读写、二维码、搜索、空间、业务配置、重启持久化全通；备份入口在 MySQL/PG 返回能力报错并
+  指路逻辑导出；**未知驱动不兜底**与**迁移守卫在文件库外自动放行+警告**都按设计生效。
+- 修掉真机炸出的五类跨库缺陷（全部有回归测试）：
+  ① `key` 保留字裸 SQL 三处 + businessconfig 反引号列名五处（MySQL 1064 / PG 语法错）→
+  统一 map 条件；`internal/corecheck` 新增 `ReservedColumnHits` 门禁，注入违规实测会红。
+  ② 六处被索引 string 列没写 size（MySQL 1170 BLOB/TEXT 不能进索引）→ 补 size，SQLite 老库零影响。
+  ③ `CREATE/DROP INDEX IF EXISTS` 非 MySQL 语法 → 改 `Migrator().HasIndex` 先判再建，
+  并**传模型结构体而非手抄表名**（qrcode 手抄错表名导致静默漏删索引，被 -race 回归抓到）。
+  ④ PG 重启报 `cached plan must not change result type`（pgx 计划缓存 vs AutoMigrate DDL）→
+  drvpostgres 默认追加 `default_query_exec_mode=describe_exec`（用户显式给了就不覆盖）。
+  ⑤ MySQL 迁移派生表缺别名（Error 1248）→ 补 `AS dupes`（三库兼容写法）。
+- 新增 `//go:build integration` 门控的三库集成测试（drvpostgres 含 cached-plan 复现场景；
+  drvmysql 含保留字 map 查询、HasIndex 判断、utf8mb4 往返、坏 DSN 拒绝），无 DSN 环境变量自动跳过。
+- **实锤待拍板**：MySQL 默认大小写不敏感——`myuser` 存在时注册 `MYUSER` 在 MySQL 返回 1001、
+  在 SQLite/PG 会成功。用户名规范化是产品语义决策（涉及存量库回填），定了再改 core/user。
+- 迁移守卫的隐性缺陷同日修掉：服务型库没有物理快照能力时，旧实现会**拒绝启动**——
+  等于"换库后永远不能升级"；现在改为放行并 WARN 提示自行 pg_dump/mysqldump（cmd/dbmigrate 落地后接管）。
+
 ### 数据安全：改表结构之前自动拍快照（补齐规范要求的最后一环）
 
 - 规范早写着「升级前做全盘备份」（父仓库 `data-migration-safety.md`），但底座此前只在

@@ -137,3 +137,15 @@ func TestDialectLiteralsStayInDrivers(t *testing.T) {
 		t.Errorf("core/%s：%s", hit.Pkg, hit.Reason)
 	}
 }
+
+// 保留字与反引号列名是本轮真机炸出来的两类跨库事故（MySQL 1064 / PG 语法错误），
+// 全仓扫一遍确认清零；今后谁再写这种 SQL，这里直接红。
+func TestNoUnescapedReservedColumns(t *testing.T) {
+	files, err := ReadCoreSources(repoRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hit := range ReservedColumnHits(files) {
+		t.Errorf("core/%s：%s", hit.Pkg, hit.Reason)
+	}
+}

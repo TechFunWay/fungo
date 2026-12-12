@@ -116,8 +116,14 @@ func backfillStatFingerprint(db *gorm.DB) error {
 	return nil
 }
 
-// dropLegacyContentIndex 删掉 content 上的老索引。IF EXISTS 让它在老库/新库都可重入；
+// dropLegacyContentIndex 删掉 content 上的老索引。存在性判断让它在老库/新库都可重入；
 // 索引不是数据，删掉不丢任何统计行。
 func dropLegacyContentIndex(db *gorm.DB) error {
-	return db.Exec("DROP INDEX IF EXISTS " + legacyContentIndex).Error
+	// 原先裸写 DROP INDEX IF EXISTS：那是 SQLite/MariaDB 方言，MySQL 8 直接语法错。
+	// Migrator 按方言翻译；传模型结构体而不是表名字符串——表名由 GORM NamingStrategy
+	// 解析（本表实际是 qr_code_stats），手抄表名抄错一次就静默漏删（本轮真机踩过）。
+	if !db.Migrator().HasIndex(&QRCodeStat{}, legacyContentIndex) {
+		return nil
+	}
+	return db.Migrator().DropIndex(&QRCodeStat{}, legacyContentIndex)
 }

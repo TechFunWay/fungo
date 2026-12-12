@@ -118,7 +118,7 @@ func DeleteTemplate(db *gorm.DB, key string) error {
 	if err := ensureTemplateTable(db); err != nil {
 		return err
 	}
-	res := db.Where("key = ?", key).Delete(&AuthzTemplate{})
+	res := db.Where(map[string]interface{}{"key": key}).Delete(&AuthzTemplate{})
 	if res.Error != nil {
 		return res.Error
 	}

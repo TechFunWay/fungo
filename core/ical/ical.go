@@ -23,7 +23,7 @@ type Token struct {
 	ID        uint       `gorm:"primarykey" json:"id"`
 	UserID    uint       `gorm:"not null;index" json:"user_id"`
 	SpaceID   uint       `gorm:"not null;index" json:"space_id"`
-	TokenHash string     `gorm:"not null;uniqueIndex" json:"-"` // sha256(plain)
+	TokenHash string     `gorm:"size:64;not null;uniqueIndex" json:"-"` // sha256(plain)
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 }

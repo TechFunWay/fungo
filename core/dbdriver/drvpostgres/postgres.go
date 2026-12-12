@@ -56,6 +56,14 @@ func (driver) Open(o dbdriver.Options) (*gorm.DB, error) {
 	if strings.TrimSpace(o.DSN) == "" {
 		return nil, fmt.Errorf("postgres: 必须用 -db-dsn 给出连接串（host=... user=... dbname=...）")
 	}
+	// pgx 默认把查询计划缓存到连接上；底座 AutoMigrate 的 DDL 一加列，
+	// 同连接里旧的 prepared plan 就失效，下一次查询直接报
+	// 「cached plan must not change result type」（本轮 19:22 真机实测复现）。
+	// describe_exec（每次 DESCRIBE 再执行，不跨 DDL 缓存计划）是 pgx 对 DDL 混合负载
+	// 的建议取值。用户显式给了该参数时尊重原值，不覆盖。
+	if !strings.Contains(strings.ToLower(o.DSN), "default_query_exec_mode") {
+		o.DSN += " default_query_exec_mode=describe_exec"
+	}
 	db, err := gorm.Open(postgres.Open(o.DSN), dbdriver.GormConfig())
 	if err != nil {
 		return nil, err

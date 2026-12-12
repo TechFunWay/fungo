@@ -454,6 +454,46 @@ func DialectLiteralHits(files map[string]string) []Problem {
 	return out
 }
 
+// sqlCallPattern 匹配 Where/Raw/Exec/Order/Pluck/Delete/Update/Select 的字符串实参开头。
+var sqlCallPattern = regexp.MustCompile(`(Where|Raw|Exec|Order|Pluck|Delete|Update|Select)\(` + string([]byte{34}) + `([^` + string([]byte{34}) + `]*)`)
+
+// reservedColumnPattern 匹配 SQL 片段里把 key/value 当裸列名用的写法（后跟 = 或 IN）。
+var reservedColumnPattern = regexp.MustCompile(`(?i)(^|[^_a-z])(key|value)\s*(=|\bIN\b)`)
+
+// ReservedColumnHits 扫「字符串 SQL 里裸写 MySQL 保留字列名 / 用反引号包列名」的代码。
+//
+// 为什么要钉：这两类写法都是本轮 MySQL/PG 真机实测炸出来的——
+// ① db.Where("user_id = ? AND key = ?", ...) 在 MySQL 直接 Error 1064（key 是保留字）；
+// ② db.Where("`key` = ?", ...) 反引号只有 MySQL/SQLite 认，PostgreSQL 必炸。
+// 跨方言的正确写法是 map/struct 条件，GORM 会按方言自动加引号。
+// 例外只有 core/dbdriver/ 下面（方言本来就该写在那一层）。
+func ReservedColumnHits(files map[string]string) []Problem {
+	var out []Problem
+	for _, path := range sortedKeys(files) {
+		if strings.HasSuffix(path, "_test.go") || strings.HasPrefix(path, "dbdriver/") {
+			continue
+		}
+		code := stripComments(files[path])
+		for i, line := range strings.Split(code, "\n") {
+			for _, m := range sqlCallPattern.FindAllStringSubmatch(line, -1) {
+				sqlText := m[2]
+				if !strings.Contains(strings.ToLower(sqlText), "key") && !strings.Contains(strings.ToLower(sqlText), "value") && !strings.Contains(sqlText, string([]byte{96})) {
+					continue
+				}
+				if reservedColumnPattern.MatchString(sqlText) {
+					out = append(out, Problem{Pkg: fmt.Sprintf("%s:%d", path, i+1),
+						Reason: "SQL 字符串里裸写保留字列名 key/value（MySQL 1064）；改用 map 条件让 GORM 按方言转义"})
+				}
+				if strings.Contains(sqlText, string([]byte{96})) {
+					out = append(out, Problem{Pkg: fmt.Sprintf("%s:%d", path, i+1),
+						Reason: "SQL 字符串里用反引号包列名（PostgreSQL 不认）；改用 map 条件让 GORM 按方言转义"})
+				}
+			}
+		}
+	}
+	return out
+}
+
 // Report 输出人类可读的分层与预算表（make boundary）。
 func Report(serverKits, serverThird, presetKits, presetThird int) string {
 	byTier := map[int][]string{}

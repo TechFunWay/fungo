@@ -27,7 +27,7 @@ func rawValue(db *gorm.DB, key string) (string, bool) {
 		return "", false
 	}
 	var row Entity
-	if err := db.Where("`key` = ? AND enabled = ?", key, true).First(&row).Error; err != nil {
+	if err := db.Where(map[string]interface{}{"key": key, "enabled": true}).First(&row).Error; err != nil {
 		return "", false
 	}
 	return row.Value, true

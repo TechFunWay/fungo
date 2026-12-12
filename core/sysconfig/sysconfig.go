@@ -87,7 +87,9 @@ func GetUserConfigs(db *gorm.DB, userID uint) (map[string]string, error) {
 
 func GetConfig(db *gorm.DB, key string, userID uint) (string, error) {
 	var config database.SystemConfig
-	if err := db.Where("user_id = ? AND key = ?", userID, key).First(&config).Error; err != nil {
+	// map 条件由 GORM 按方言给列名加引号：key 是 MySQL 保留字，
+	// 裸写 "key = ?" 在 MySQL 上直接 1064（本轮真机实测），反引号写法在 PG 上又必炸。
+	if err := db.Where(map[string]interface{}{"user_id": userID, "key": key}).First(&config).Error; err != nil {
 		return "", err
 	}
 	return config.Value, nil

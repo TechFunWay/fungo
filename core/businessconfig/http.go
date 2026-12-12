@@ -244,7 +244,7 @@ func handleBatchUpdate(db *gorm.DB) gin.HandlerFunc {
 		err := db.Transaction(func(tx *gorm.DB) error {
 			for _, item := range req.Items {
 				var before Entity
-				if err := tx.Where("`key` = ?", item.Key).First(&before).Error; err != nil {
+				if err := tx.Where(map[string]interface{}{"key": item.Key}).First(&before).Error; err != nil {
 					if errors.Is(err, gorm.ErrRecordNotFound) {
 						// 未落库的注册项：用默认值补种一次，再改；
 						// 走 Migrate 路径补一次，避免应用忘了挂 Migrate。
@@ -252,7 +252,7 @@ func handleBatchUpdate(db *gorm.DB) gin.HandlerFunc {
 						if seedErr := seedOne(tx, d); seedErr != nil {
 							return seedErr
 						}
-						if err := tx.Where("`key` = ?", item.Key).First(&before).Error; err != nil {
+						if err := tx.Where(map[string]interface{}{"key": item.Key}).First(&before).Error; err != nil {
 							return fmt.Errorf("读回补种项 %q 失败: %w", item.Key, err)
 						}
 					} else {
@@ -300,7 +300,7 @@ func handleBatchUpdate(db *gorm.DB) gin.HandlerFunc {
 // seedOne 在事务内幂等补种一条注册项；给 PUT 用。
 func seedOne(tx *gorm.DB, d Def) error {
 	var count int64
-	if err := tx.Model(&Entity{}).Where("`key` = ?", d.Key).Count(&count).Error; err != nil {
+	if err := tx.Model(&Entity{}).Where(map[string]interface{}{"key": d.Key}).Count(&count).Error; err != nil {
 		return err
 	}
 	if count > 0 {

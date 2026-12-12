@@ -74,14 +74,20 @@ var BackfillModuleUpgrade = Upgrade{
 		// 给出人话报错让人工清理，绝不静默丢记录。
 		var dupeGroups int64
 		if err := db.Raw(
-			"SELECT count(*) FROM (SELECT module, version FROM upgrade_records GROUP BY module, version HAVING count(*) > 1)",
+			"SELECT count(*) FROM (SELECT module, version FROM upgrade_records GROUP BY module, version HAVING count(*) > 1) AS dupes",
 		).Scan(&dupeGroups).Error; err != nil {
 			return err
 		}
 		if dupeGroups > 0 {
 			return fmt.Errorf("存量 upgrade_records 有 %d 组同 (module, version) 重复记录，无法建立唯一索引；请人工核对清理后重启", dupeGroups)
 		}
-		return db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_upgrade_module_version ON upgrade_records (module, version)").Error
+		// 建索引要先查存在性：`CREATE UNIQUE INDEX IF NOT EXISTS` 是 SQLite/PG 方言，
+		// MySQL 8 直接语法错。db.Migrator().HasIndex 由 GORM 按方言翻译，三库通用。
+		// （同库并发首启的窗口极小且索引本身幂等报错可忽略，这里不做额外锁。）
+		if db.Migrator().HasIndex(&UpgradeRecord{}, "idx_upgrade_module_version") {
+			return nil
+		}
+		return db.Exec("CREATE UNIQUE INDEX idx_upgrade_module_version ON upgrade_records (module, version)").Error
 	},
 }
 
