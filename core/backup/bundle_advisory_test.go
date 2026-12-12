@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TechFunWay/appforge/core/model"
 )
 
 // TestBundleAdvisoryTableDoesNotBlockRestore 锁死底座新增表的兼容口径（2026-12-11）：
@@ -15,15 +17,9 @@ import (
 // 「缺了就说明这不是本应用的库」的表（users / system_configs 与业务模块的首日表）。
 func TestBundleAdvisoryTableDoesNotBlockRestore(t *testing.T) {
 	env := bundleSetup(t)
-	// 两档清单都是包级变量：先存快照，用例结束原样还回去，别污染同包其它用例。
-	hard := append([]string(nil), bundleRegisteredTables...)
-	advisory := append([]string(nil), bundleAdvisoryTables...)
-	t.Cleanup(func() {
-		bundleMetaMu.Lock()
-		bundleRegisteredTables = hard
-		bundleAdvisoryTables = advisory
-		bundleMetaMu.Unlock()
-	})
+	// 清单住在 core/model 注册表（全局状态）：先存快照，结束原样还回，别污染同包其它用例。
+	snap := model.Snapshot()
+	t.Cleanup(func() { model.Restore(snap) })
 
 	seedBundleMarker(t, env.db, "advisory-marker")
 	writeBundleTestFile(t, filepath.Join(env.uploads, "keep.txt"), "keep-bytes")
@@ -61,12 +57,8 @@ func TestBundleRequiredTableStillBlocks(t *testing.T) {
 		t.Fatalf("打包: %v", err)
 	}
 	name := created.Name
-	hard := append([]string(nil), bundleRegisteredTables...)
-	t.Cleanup(func() {
-		bundleMetaMu.Lock()
-		bundleRegisteredTables = hard
-		bundleMetaMu.Unlock()
-	})
+	snap := model.Snapshot()
+	t.Cleanup(func() { model.Restore(snap) })
 
 	RegisterBundleRequiredTable("t_must_exist")
 	if _, err := RestoreBundle(env.dataDir, name); err == nil || !strings.Contains(err.Error(), "t_must_exist") {
@@ -96,26 +88,32 @@ func TestBundleMissingTablesProbe(t *testing.T) {
 
 // TestRegisterBundleTableRejectsIllegalNames 两档清单共用同一套表名白名单，
 // 表名最终会被当标识符查 sqlite_master，脏名字必须在登记入口就挡掉。
+// 非法表名的行为已从「记日志静默跳过」升级为「登记入口当场 panic」：
+// 表名要进 manifest 与 sqlite_master 查询，坏名字混到恢复那天才炸更糟。
 func TestRegisterBundleTableRejectsIllegalNames(t *testing.T) {
-	hard := append([]string(nil), bundleRegisteredTables...)
-	advisory := append([]string(nil), bundleAdvisoryTables...)
-	t.Cleanup(func() {
-		bundleMetaMu.Lock()
-		bundleRegisteredTables = hard
-		bundleAdvisoryTables = advisory
-		bundleMetaMu.Unlock()
-	})
+	snap := model.Snapshot()
+	t.Cleanup(func() { model.Restore(snap) })
 
 	for _, bad := range []string{"", "   ", "bad name", "a;b", "drop table x", "非混", strings.Repeat("x", 200)} {
-		RegisterBundleAdvisoryTable(bad)
-		RegisterBundleRequiredTable(bad)
+		mustPanic(t, "提示档 "+bad, func() { RegisterBundleAdvisoryTable(bad) })
+		mustPanic(t, "必备档 "+bad, func() { RegisterBundleRequiredTable(bad) })
 	}
-	for _, list := range [][]string{bundleAdvisoryTablesSnapshot(), bundleRegisteredTables} {
-		joined := strings.Join(list, ",")
-		for _, bad := range []string{"bad name", "a;b", "drop table x", "非混", strings.Repeat("x", 200)} {
-			if strings.Contains(joined, bad) {
-				t.Fatalf("非法表名 %q 被登记进清单: %v", bad, list)
-			}
+	// 坏名字一个都不该进清单（panic 先于落库）。
+	joined := strings.Join(bundleAdvisoryTablesSnapshot(), ",")
+	for _, bad := range []string{"bad name", "a;b", "drop table x", "非混"} {
+		if strings.Contains(joined, bad) {
+			t.Fatalf("非法表名 %q 竟进了清单: %v", bad, joined)
 		}
 	}
+}
+
+// mustPanic 断言 fn 会 panic（model.Register 对非法输入的口径）。
+func mustPanic(t *testing.T, what string, fn func()) {
+	t.Helper()
+	defer func() {
+		if recover() == nil {
+			t.Errorf("%s 应当场 panic", what)
+		}
+	}()
+	fn()
 }

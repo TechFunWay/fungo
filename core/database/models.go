@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TechFunWay/appforge/core/model"
+
 	"gorm.io/gorm"
 )
 
@@ -102,4 +104,30 @@ func FindUserByUsername(db *gorm.DB, username string) (User, error) {
 	}
 	err := db.Where(map[string]interface{}{"username": NormalizeUsername(username)}).First(&u).Error
 	return u, err
+}
+
+// 五个核心表的显式表名与元数据声明（2026-12-12）。
+//
+// 为什么显式写 TableName 而不靠 GORM NamingStrategy 推导：core/model 注册表要把
+// 「表名」当单一真源，靠推导就会有两份事实（哪天改字段名，表名跟着变而声明没改，
+// 备份档位就指错表）。scaffold 对业务模块也是同一要求。
+
+func (User) TableName() string             { return "users" }
+func (SystemConfig) TableName() string     { return "system_configs" }
+func (UpgradeRecord) TableName() string    { return "upgrade_records" }
+func (SecurityQuestion) TableName() string { return "security_questions" }
+func (AuditLog) TableName() string         { return "audit_logs" }
+
+func init() {
+	// users 与 system_configs 是数据包**必备档**：缺了拒绝恢复（与单库备份的
+	// verifyBackupFile 同口径——前者是账号地基，后者承载 jwt_secret，缺了应用起不来）。
+	model.Register(model.Spec{Table: "users", Owner: "framework", Bundle: model.BundleRequired,
+		Comment: "账号与角色"})
+	model.Register(model.Spec{Table: "system_configs", Owner: "framework", Bundle: model.BundleRequired,
+		Comment: "系统配置键值"})
+	// 其余三张刻意用不校验档：upgrade_records 启动迁移会补建，
+	// security_questions/audit_logs 缺失只影响便利与留痕，不该把老备份变成死档。
+	model.Register(model.Spec{Table: "upgrade_records", Owner: "framework", Comment: "版本化迁移记录"})
+	model.Register(model.Spec{Table: "security_questions", Owner: "framework", Comment: "找回用安全问题"})
+	model.Register(model.Spec{Table: "audit_logs", Owner: "framework", Comment: "管理操作审计"})
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/appforge/core/model"
 	"github.com/TechFunWay/appforge/core/sysconfig"
 )
 
@@ -585,6 +586,10 @@ func TestBundleSizeLimitIsEnforced(t *testing.T) {
 // TestBundleRequiredTableBlocksPacking 业务追加的必备表缺失时，宁可打不出包。
 func TestBundleRequiredTableBlocksPacking(t *testing.T) {
 	env := bundleSetup(t)
+	// 必备表登记进的是全局注册表（core/model）：不清理会污染后续所有用例的打包，
+	// 必须快照-还原（旧实现靠包内切片同样有这个问题，只是文件顺序恰好掩盖了）。
+	snap := model.Snapshot()
+	t.Cleanup(func() { model.Restore(snap) })
 	RegisterBundleRequiredTable("t_absent_table")
 	_, err := CreateBundle(env.db, env.dataDir, BundleOptions{})
 	if err == nil || !strings.Contains(err.Error(), "t_absent_table") {

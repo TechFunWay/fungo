@@ -3,7 +3,7 @@
 - 定位：TechFunWay 家族的 **Go 应用底座库**，不是可部署应用；不监听端口、不打飞牛包、不发 Docker 镜像。
 - 模块：`github.com/TechFunWay/appforge`，Go 1.26，公共 API 全在 `core/` 下。
 - 来源：2026-11-13 从 `smallgo/server` 基线分叉（**分叉时点**数字：21 个包、7,020 非测试行；
-  2026-12-12 实际为 41 个 `core/*` 包（含驱动层 4 个）），除下表外代码原样保留；
+  2026-12-12 实际为 42 个 `core/*` 包（含驱动层 4 个）），除下表外代码原样保留；
   **`smallgo` 仓库本身不做任何改动**，9 个存量应用也不迁移。
 
 ## 相对 smallgo 基线的改动
@@ -52,7 +52,7 @@ make run                     # 起 examples/minimal，默认 8080
 ## 依赖分层（硬规矩，新增包先对号入座）
 
 ```
-T0  无内部依赖（codes · cryptfield · export · logger · recurrence · refuri · version
+T0  无内部依赖（codes · cryptfield · export · logger · model · recurrence · refuri · version
      以及 auth · realtime 这两个只带框架的；feature 注册表也在这里）
 T1  驱动能力层      dbdriver（注册表 + Caps + 内省；只依赖 logger）
 T2  驱动实现        dbdriver/drvsqlite（默认内置）· drvmysql · drvpostgres（后两个按需空白导入）
@@ -119,8 +119,9 @@ apps.Register(apps.App{
   不要自己在业务表上攒「操作历史」再各自开一个查询接口。
 - 搜索的可见性回调 `Spec.Visible` 必填、全员可见要显式 `Public: true`；空间上下文用
   `space.CurrentSpaceOptional`（尽力解析），不要用会 404 的硬守卫，否则单租户应用入口被打死。
-- 数据包里新增表只登记 `backup.RegisterBundleAdvisoryTable`（提示档），
-  硬必备 `RegisterBundleRequiredTable` 只留给本应用首日就该有的表——否则老备份包恢复会被拒。
+- 数据包表档位现在住在 `core/model` 注册表：业务新增表在模块 init（或迁移时机）`model.Register`，
+  提示档 `BundleAdvisory`（缺了只 WARN）；硬必备 `BundleRequired` 只留给本应用首日就该有的表——
+  否则老备份包恢复会被拒。`backup.RegisterBundle*Table` 是转发注册表的兼容入口。
 
 ## 数据库驱动纪律（换库不改代码靠这几条）
 
@@ -153,3 +154,21 @@ apps.Register(apps.App{
   新增涉及用户名的入口必须接；按用户名查账号用 `database.FindUserByUsername`。昵称不管。
 - 真库集成测试带 `//go:build integration` 标签（drvpostgres/drvmysql），无 DSN 环境变量自动跳过；
   OrbStack 起实例的一行命令在 README「数据库驱动」一节。改驱动相关代码后应带上真库跑一次。
+
+## 表元数据纪律（core/model）
+
+- **每张表在一处声明**：`model.Register(model.Spec{Table, Owner, Bundle, Comment})`。
+  数据包必备/提示档位以注册表为准——backup 的 `RegisterBundleRequiredTable/AdvisoryTable`
+  现在只是转发注册表的兼容入口（Owner 记 app）。
+- 档位选择口径：`BundleRequired` 只留给「缺了就说明这不是本应用的库」的表（users、
+  system_configs、业务首日表），**一旦发布不可回退**（会把老备份判成废文件）；
+  底座每轮新增的表一律 `BundleAdvisory`（缺失只 WARN 不拦恢复，2026-12-11 定的教训）。
+- **表名可变的件在迁移时机登记，不在 init**：如 businessconfig 的表带应用前缀，
+  身份 Configure 之前拿不到最终表名——这类件把 model.Register 放在 AfterMigrate
+  （businessconfig 范例见其 feature.go）；固定表名（authz_templates、timeline_events）
+  放 init，件被 import 即登记、不 import 连声明都不存在（与按需装配同一原则）。
+- 同表冲突登记（换 Owner 或换档位）直接 panic；同档同主重入幂等放行。
+- 新增表时同步声明，别再回到「散在 backup 切片 + feature 回调 + 手抄表名」三处漂移的
+  老路（qrcode 手抄错表名静默漏删索引是本轮真机教训）。
+- 诊断：`GET /api/tables`（管理员）看全部声明；测试里污染性登记用
+  `model.Snapshot()/Restore()` 做用例隔离（业务禁用 Restore）。

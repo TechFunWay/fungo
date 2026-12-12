@@ -21,6 +21,7 @@ import (
 	"github.com/TechFunWay/appforge/core/feature"
 	"github.com/TechFunWay/appforge/core/logger"
 	"github.com/TechFunWay/appforge/core/middleware"
+	"github.com/TechFunWay/appforge/core/model"
 	"github.com/TechFunWay/appforge/core/realtime"
 	"github.com/TechFunWay/appforge/core/response"
 	"github.com/TechFunWay/appforge/core/scheduler"
@@ -576,6 +577,13 @@ func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts
 	// 排查「路由怎么没了」先看这里，不要去猜 import。
 	adminGroup.GET("/features", func(c *gin.Context) {
 		response.Success(c, feature.Statuses())
+	})
+
+	// 表元数据诊断（/api/tables，仅管理员——adminGroup 本身不带 /admin 前缀，与 backups 同层）：
+	// 这张表归哪个件、数据包缺了拦不拦恢复、一句人话说明。排查「这条数据落哪张表 /
+	// 这个包为什么恢复不了 / dbmigrate 该搬哪些表」先看这里。
+	adminGroup.GET("/tables", func(c *gin.Context) {
+		response.Success(c, model.All())
 	})
 
 	// Admin operation log (browse + CSV export).

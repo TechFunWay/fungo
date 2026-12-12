@@ -5,6 +5,7 @@ package businessconfig
 
 import (
 	"github.com/TechFunWay/appforge/core/feature"
+	"github.com/TechFunWay/appforge/core/model"
 
 	"gorm.io/gorm"
 )
@@ -15,6 +16,9 @@ func init() {
 		Name:   "业务配置",
 		Models: RegisterModels,
 		AfterMigrate: func(ctx *feature.Context) error {
+			// 表名带应用前缀、身份 Configure 之后才定，所以声明放在迁移时机而不是 init。
+			model.Register(model.Spec{Table: TableName(), Owner: "businessconfig", Bundle: model.BundleAdvisory,
+				Comment: "业务配置键值"})
 			return Migrate(ctx.DB)
 		},
 		Mount: func(ctx *feature.Context) {
@@ -22,7 +26,7 @@ func init() {
 			RegisterRoutes(ctx.Auth, ctx.Admin, ctx.DB)
 		},
 		// 本件表要进数据包的"运行时提示表"：缺了只 WARN、不拦恢复（老包没这张表很正常）。
-		BundleTables: func() []string { return []string{TableName()} },
+
 	})
 }
 

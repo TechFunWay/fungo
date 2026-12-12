@@ -39,6 +39,7 @@ var Packages = []Pkg{
 	{"codes", 0, nil, true},
 	{"cryptfield", 0, nil, true},
 	{"export", 0, nil, true},
+	{"model", 0, nil, true},
 	{"feature", 0, nil, false},
 	{"logger", 0, nil, true},
 	{"realtime", 0, nil, false},
@@ -64,10 +65,10 @@ var Packages = []Pkg{
 	{"upload", 2, []string{"response"}, false},
 
 	// T3
-	{"database", 3, []string{"dbdriver", "dbdriver/drvsqlite", "logger", "version"}, false},
+	{"database", 3, []string{"model", "dbdriver", "dbdriver/drvsqlite", "logger", "version"}, false},
 
 	// T4
-	{"authz", 4, []string{"database", "feature", "logger", "response"}, false},
+	{"authz", 4, []string{"database", "feature", "model", "logger", "response"}, false},
 	{"ical", 4, []string{"database"}, false},
 	{"middleware", 4, []string{"auth", "database", "logger", "response"}, false},
 	{"security", 4, []string{"auth", "database", "logger", "response"}, false},
@@ -81,16 +82,16 @@ var Packages = []Pkg{
 	{"stats", 5, []string{"feature", "response", "sysconfig", "version"}, false},
 
 	// T6
-	{"backup", 6, []string{"audit", "config", "database", "dbdriver", "dbdriver/drvsqlite", "feature", "logger", "response", "scheduler", "sysconfig", "version"}, false},
-	{"businessconfig", 6, []string{"audit", "database", "feature", "logger", "response", "version"}, false},
+	{"backup", 6, []string{"audit", "config", "database", "dbdriver", "dbdriver/drvsqlite", "feature", "model", "logger", "response", "scheduler", "sysconfig", "version"}, false},
+	{"businessconfig", 6, []string{"audit", "database", "feature", "model", "logger", "response", "version"}, false},
 	{"qrcode", 6, []string{"apps", "database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
 	{"search", 6, []string{"apps", "feature", "logger", "refuri", "response", "utils"}, false},
-	{"timeline", 6, []string{"database", "eventbus", "feature", "logger", "response", "scheduler", "space", "sysconfig"}, false},
+	{"timeline", 6, []string{"database", "eventbus", "feature", "model", "logger", "response", "scheduler", "space", "sysconfig"}, false},
 	{"update", 6, []string{"audit", "config", "database", "feature", "logger", "response", "scheduler", "sysconfig", "version"}, false},
 	{"user", 6, []string{"audit", "auth", "database", "feature", "response", "sysconfig", "utils"}, false},
 
 	// T7
-	{"server", 7, []string{"apps", "audit", "auth", "config", "database", "feature", "logger", "middleware", "realtime", "response", "scheduler", "security", "sysconfig", "upload", "user", "version"}, false},
+	{"server", 7, []string{"apps", "audit", "auth", "config", "database", "feature", "logger", "middleware", "model", "realtime", "response", "scheduler", "security", "sysconfig", "upload", "user", "version"}, false},
 }
 
 // OptionalFeatures 是可插拔件名单：core/server 直接 import 其中任何一个都算违规。

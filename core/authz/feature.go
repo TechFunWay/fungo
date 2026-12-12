@@ -9,9 +9,14 @@ package authz
 import (
 	"github.com/TechFunWay/appforge/core/feature"
 	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/appforge/core/model"
 )
 
 func init() {
+	// 表元数据在 core/model 注册表声明一次（档位=提示：老备份包没这张表属正常，
+	// 缺了只 WARN 不拦恢复）。件被 import 即登记——不 import 就连声明都不存在。
+	model.Register(model.Spec{Table: "authz_templates", Owner: "authz", Bundle: model.BundleAdvisory,
+		Comment: "自定义权限模板落库"})
 	feature.Register(feature.Feature{
 		ID:     "authz",
 		Name:   "权限模板",
@@ -29,6 +34,5 @@ func init() {
 			}
 			return nil
 		},
-		BundleTables: func() []string { return []string{"authz_templates"} },
 	})
 }

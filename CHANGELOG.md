@@ -67,6 +67,29 @@
 - 迁移守卫的隐性缺陷同日修掉：服务型库没有物理快照能力时，旧实现会**拒绝启动**——
   等于"换库后永远不能升级"；现在改为放行并 WARN 提示自行 pg_dump/mysqldump（cmd/dbmigrate 落地后接管）。
 
+### core/model：表元数据注册表（模型层的骨架）
+
+- 新增纯件 `core/model`（T0，零第三方依赖）：每张表一处声明 Table/Owner/Bundle(必需·提示·不校验)/
+  Comment。此前同一事实散在三处——backup 包两个切片、各件 feature.go 的 BundleTables 回调、
+  模型自己的 TableName()；手抄漂移已真实咬过人（qrcode 索引表名抄错静默漏删）。
+- `feature.BundleTables` 钩子整套删除：件改在自己的 init（固定表名）或 AfterMigrate（带应用
+  前缀的动态表名，如 businessconfig）里 model.Register；backup 的 RegisterBundleRequiredTable/
+  RegisterBundleAdvisoryTable 保留为转发注册表的兼容入口（非法表名行为从「记日志跳过」
+  升级为「当场 panic」——表名要进 manifest 与恢复校验，混到恢复日才炸更糟）。
+- `core/database` 五个核心模型补显式 TableName()（users/system_configs/upgrade_records/
+  security_questions/audit_logs）并在 init 登记 spec：users 与 system_configs 为必备档
+  （恢复缺了拒绝，与单库备份 verifyBackupFile 同口径），其余不校验。
+- 新增 `GET /api/tables`（管理员）：表名/归属/档位/说明，排障与 cmd/dbmigrate 的同一数据源。
+- 测试隔离助手 `model.Snapshot()/Restore()`（仅回归用例使用；业务调用等于清空恢复校验清单）。
+- 脚手架生成的业务模板 init 里带 model.Register 示例（提示档 + Owner=app:<模块> + 选择口径注释）；
+  生成物实测 build/vet 通过。
+- 顺带修一处历史侥幸：bundle_restore_test 的必备表用例原本不清理全局清单，靠文件执行顺序
+  躲过污染；注册表化后必须显式 Snapshot/Restore，`-shuffle=on` 连跑验证顺序无关。
+- 治理表新增 model（T0 纯件）与各件新边；core/server 传递件数 22 → 23（预算 25）。
+- 验证：model 5 条用例（非法输入 panic、冲突 vs 幂等、档位视图、人话名、framework 地基）；
+  backup 全包 `-shuffle=on` 稳定；真机 `/api/tables` 返回 8 张表（framework 5 + preset 装配的
+  authz/businessconfig/timeline，件不导入即不出现）；大写登录规范化顺带复验通过。
+
 ### 数据安全：改表结构之前自动拍快照（补齐规范要求的最后一环）
 
 - 规范早写着「升级前做全盘备份」（父仓库 `data-migration-safety.md`），但底座此前只在

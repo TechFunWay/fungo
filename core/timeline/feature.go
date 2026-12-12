@@ -5,9 +5,13 @@ package timeline
 import (
 	"github.com/TechFunWay/appforge/core/eventbus"
 	"github.com/TechFunWay/appforge/core/feature"
+	"github.com/TechFunWay/appforge/core/model"
 )
 
 func init() {
+	// 时间线表进注册表提示档：旧包缺失只 WARN（时间线是 M2+ 新增件）。
+	model.Register(model.Spec{Table: "timeline_events", Owner: "timeline", Bundle: model.BundleAdvisory,
+		Comment: "跨模块事件镜像"})
 	feature.Register(feature.Feature{
 		ID:    "timeline",
 		Name:  "家庭时间线",
@@ -21,6 +25,5 @@ func init() {
 			Install(ctx.DB, eventbus.Default)
 			RegisterCleanup(ctx.DB)
 		},
-		BundleTables: func() []string { return []string{"timeline_events"} },
 	})
 }

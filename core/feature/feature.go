@@ -12,7 +12,6 @@
 //	AfterMigrate()  播种 / 回灌 / 校验，跑在 AutoMigrate 与分域迁移之后
 //	Mount()         挂路由，跑在核心路由之后、静态与 SPA 兜底之前
 //	Run()           启动期动作（订阅、心跳、清理任务注册）
-//	BundleTables()  声明本件的库表，交给整目录数据包做"缺失只告警"的提示档
 package feature
 
 import (
@@ -61,8 +60,7 @@ type Feature struct {
 	Mount         func(*Context)
 	Run           func(*Context)
 	// Shutdown 在进程退出前调用（心跳停止、连接释放这类）。按登记的逆序执行。
-	Shutdown     func(*Context)
-	BundleTables func() []string
+	Shutdown func(*Context)
 }
 
 var (
@@ -331,26 +329,6 @@ func RunShutdown(ctx *Context) {
 			items[i].Shutdown(ctx)
 		}
 	}
-}
-
-// BundleTables 汇总所有启用件声明的库表，供整目录数据包登记成「运行时提示表」。
-// 件自己不该 import core/backup（会造出同层依赖），所以经由这里传递。
-func BundleTables() []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, f := range All() {
-		if f.BundleTables == nil {
-			continue
-		}
-		for _, table := range f.BundleTables() {
-			if table != "" && !seen[table] {
-				seen[table] = true
-				out = append(out, table)
-			}
-		}
-	}
-	sort.Strings(out)
-	return out
 }
 
 // View 是 /api/features 的单件视图。

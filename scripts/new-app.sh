@@ -258,6 +258,7 @@ import (
 @TAB@"@MOD@/core/database"
 @TAB@"@MOD@/core/refuri"
 @TAB@"@MOD@/core/search"
+@TAB@"@MOD@/core/model"
 @TAB@"@MOD@/core/space"
 @TAB@"@MOD@/core/sysconfig"
 
@@ -268,6 +269,13 @@ import (
 // init 是本应用与底座的全部接线：注册模型、注册配置项、注册路由。
 func init() {
 @TAB@database.RegisterModels(&Item{})
+
+@TAB@// 表元数据在 core/model 注册表声明一次（单一真源，2026-12-12）：数据包档位用「提示」——
+@TAB@// 上线前打的旧包没这张表属正常，缺失只 WARN 不拦恢复；确有「第一天就该有、缺了就不是
+@TAB@// 本应用的库」的表才用 model.BundleRequired（定了不可回退）。这份清单同时是
+@TAB@// /api/tables 诊断与将来 cmd/dbmigrate 的数据源。
+@TAB@model.Register(model.Spec{Table: "@PKG@_items", Owner: "app:@PKG@", Bundle: model.BundleAdvisory,
+@TAB@@TAB@Comment: "@DISPLAY_JSON@ 条目"})
 
 @TAB@sysconfig.RegisterConfig(sysconfig.ConfigDef{
 @TAB@@TAB@Key:         "@PKG@_page_size",

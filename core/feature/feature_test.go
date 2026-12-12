@@ -107,16 +107,6 @@ func TestDisableSkipsMountAndNeeds(t *testing.T) {
 	}
 }
 
-// BundleTables 去重：两个件报同一张表，只登记一次。
-func TestBundleTablesDedupAndSort(t *testing.T) {
-	snapshot(t)
-	Register(Feature{ID: "x", Name: "X", BundleTables: func() []string { return []string{"b", "a", ""} }})
-	Register(Feature{ID: "y", Name: "Y", BundleTables: func() []string { return []string{"a", "c"} }})
-	if got := strings.Join(BundleTables(), ","); got != "a,b,c" {
-		t.Fatalf("表清单应去重去空并升序：%s", got)
-	}
-}
-
 // 钩子缺失是合法的（很多件只需要 Mount），且 AfterMigrate 的错误必须带上件名。
 func TestHooksAreOptionalAndErrorsNamed(t *testing.T) {
 	snapshot(t)

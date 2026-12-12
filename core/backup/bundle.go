@@ -42,6 +42,7 @@ import (
 	"github.com/TechFunWay/appforge/core/config"
 	"github.com/TechFunWay/appforge/core/dbdriver"
 	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/appforge/core/model"
 	"github.com/TechFunWay/appforge/core/response"
 	"github.com/TechFunWay/appforge/core/sysconfig"
 	"github.com/TechFunWay/appforge/core/version"
@@ -92,9 +93,7 @@ var (
 	bundleMetaMu           sync.RWMutex
 	bundleRegisteredDirs   []BundleDirSpec
 	bundleRegisteredTables []string
-	// bundleAdvisoryTables 是「运行时提示表」：本版本应用里有、旧包里没属正常，
-	// 缺失只记 WARN 不拦恢复（历史备份必须继续可用，2026-12-11 定口径）。
-	bundleAdvisoryTables []string
+	// （提示表清单已迁到 core/model 注册表：档位随表声明走，见 bundleAdvisoryTablesSnapshot）
 
 	// bundleMaxUploadBytes 是上传数据包的请求体上限（2 GiB）。做成变量仅便于测试
 	// 用小上限覆盖；生产默认与 rental 全盘备份口径一致。
@@ -143,7 +142,10 @@ func RegisterBundleDir(name string, root ...string) {
 // 底座新增表走 RegisterBundleAdvisoryTable；这一档只留给「本应用从第一天起就该有、
 // 缺了就说明这个包压根不是本应用的」业务表。
 func RegisterBundleRequiredTable(table string) {
-	registerBundleTable(&bundleRegisteredTables, table, "必需")
+	// 清单归 core/model 注册表（单一真源）；本函数保留为业务侧顺手入口。
+	// 行为变化一处：非法表名以前「记日志静默跳过」，现在登记即 panic——表名要进
+	// manifest 与恢复校验，坏名字混到恢复那天才炸更糟。
+	model.Register(model.Spec{Table: table, Owner: "app", Bundle: model.BundleRequired})
 }
 
 // RegisterBundleAdvisoryTable 追加一张「运行时提示表」：缺失只在恢复前记一条 WARN、
@@ -152,31 +154,13 @@ func RegisterBundleRequiredTable(table string) {
 //
 // 调用时机：底座装配（core/server）或业务模块 init()。
 func RegisterBundleAdvisoryTable(table string) {
-	registerBundleTable(&bundleAdvisoryTables, table, "提示")
+	model.Register(model.Spec{Table: table, Owner: "app", Bundle: model.BundleAdvisory})
 }
 
-// registerBundleTable 是两档清单共用的去重追加。表名会被当标识符查 sqlite_master，
-// 非法名一律拒绝并记日志，绝不让一个坏名字影响恢复主流程。
-func registerBundleTable(list *[]string, table, label string) {
-	if !bundleTreeNamePattern.MatchString(table) {
-		logger.Error("忽略非法的数据包%s表名: %q", label, table)
-		return
-	}
-	bundleMetaMu.Lock()
-	defer bundleMetaMu.Unlock()
-	for _, existing := range *list {
-		if existing == table {
-			return
-		}
-	}
-	*list = append(*list, table)
-}
-
-// bundleAdvisoryTablesSnapshot 返回当前登记的提示表副本（调用方可安全持有）。
+// bundleAdvisoryTablesSnapshot 返回当前登记的提示表（core/model 注册表现拼副本，
+// 调用方可安全持有）。
 func bundleAdvisoryTablesSnapshot() []string {
-	bundleMetaMu.RLock()
-	defer bundleMetaMu.RUnlock()
-	return append([]string(nil), bundleAdvisoryTables...)
+	return model.Tables(model.BundleAdvisory)
 }
 
 // bundleRequiredTables 返回底座核心表 + 业务追加表。底座只要求 users 与 system_configs：
@@ -206,21 +190,15 @@ func bundleRequiredTablesFor(manifest *BundleManifest) []string {
 }
 
 func bundleRequiredTables() []string {
-	tables := []string{"users", "system_configs"}
-	bundleMetaMu.RLock()
-	defer bundleMetaMu.RUnlock()
-	for _, extra := range bundleRegisteredTables {
-		seen := false
-		for _, existing := range tables {
-			if existing == extra {
-				seen = true
-				break
-			}
-		}
-		if !seen {
-			tables = append(tables, extra)
-		}
+	// 必备清单来自 core/model：users/system_configs 由 core/database 声明（framework），
+	// 业务追加走 RegisterBundleRequiredTable（app）。空表兜底是防御——单测只链
+	// backup 没装配 database 时，宁可误拦也不放行缺账号地基的包。
+	tables := model.Tables(model.BundleRequired)
+	if len(tables) == 0 {
+		tables = []string{"users", "system_configs"}
 	}
+	// 排序稳定，manifest 里 required_tables 的逐字节比对（金样测试）不受 map 顺序影响
+	sort.Strings(tables)
 	return tables
 }
 
