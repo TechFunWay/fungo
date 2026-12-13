@@ -22,6 +22,7 @@ const (
 	CodeUnauthorized       = codes.CodeUnauthorized
 	CodeForbidden          = codes.CodeForbidden
 	CodeBadRequest         = codes.CodeBadRequest
+	CodeConflict           = codes.CodeConflict
 	CodeNotFound           = codes.CodeNotFound
 	CodeInternalError      = codes.CodeInternalError
 	CodeUserExists         = codes.CodeUserExists

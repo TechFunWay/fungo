@@ -44,6 +44,19 @@
 - **边界要说清**：MySQL / PG 只做过离线单元验证，本机没有可连实例（无跑着的 MySQL/PG，
   Docker 守护未启动）。真连之后才能把 `FulltextCJK` 等改成按实际探测，并补跨库集成测试矩阵。
 
+### 幂等键中间件（core/idempotency）
+
+- 新增 `core/idempotency`：写路由挂 `Middleware(db, Options{})` 即生效，客户端带
+  `Idempotency-Key`（可配置头名）即可安全重试。
+- 同 key + 同方法/路径/请求体：回放第一次的 2xx 响应（状态码、Content-Type、body），
+  并加 `Idempotent-Replayed: true`；同 key 换了请求体返回 409。
+- 只缓存 2xx；4xx/5xx 与响应体超过缓存上限（默认 512KiB）时释放 key，允许修正后重试。
+- 并发占键靠 `(user_id, key)` 唯一索引；处理中记录超过 5 分钟视为僵死，可重新占用。
+- 每日 04:20 清理过期记录；未认证请求与未带键请求原样放行。
+- 新增通用业务码 `409`（HTTP 同义码），`response.CodeConflict` 可直接用。
+- 测试：同请求回放、异请求冲突、错误响应不缓存、无键放行、短键拒绝、
+  僵死处理重试、过期清理。
+
 ### 异步任务/导出产物框架（core/task）
 
 - 新增 `core/task`：任务表（状态/进度/参数/产物/错误/起止时间）+ 有界队列 + 可配置 worker 数；
