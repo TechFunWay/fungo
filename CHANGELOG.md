@@ -14,6 +14,23 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 图形验证码与 OTP（core/captcha）
+
+- 新增 `core/captcha`（T5）：图形验证码与邮箱/短信验证码共用一张 `captcha_challenges` 表。
+  库里只存随机盐 + SHA-256，明文不落库、不进日志；一次性使用、默认 5 分钟过期、
+  失败 5 次锁定，比较用常量时间。
+- 图形码：`CreateImage` 返回挑战 ID 与 PNG（浅色底、深色字符、随机位置与干扰线，
+  先小图绘制再放大），`Verify(db, id, code)` 在业务提交时校验；按 scene + IP 每分钟限次。
+- OTP：`CreateOTP` 生成 6 位数字并交给 `Sender` 发送，`VerifyOTP(db, scene, target, code)`
+  校验最近一条；同 scene + target 60 秒冷却、重发即让旧码失效；内置 `SMTPSender`
+  （net/smtp，From 支持 `名称 <邮箱>`），短信等通道实现 `Sender` 接口即可。
+- HTTP：公开组 `POST /api/captcha/image`（返回 data URL、ID、有效期）与
+  `POST /api/captcha/otp`；校验不单独开公开接口，由业务 handler 调服务函数，少一个刷次数入口。
+- 业务码新增 `CodeTooManyRequests=429`；前端新增 `CaptchaField.vue`（输入 + 点击换图）与
+  `OtpField.vue`（输入 + 获取验证码 + 60 秒倒计时），`web/vue` 到 20 个。
+- 测试：图形码 PNG 可解码、一次性与尝试次数/过期、OTP 发送/冷却/重发失效/发送失败回滚、
+  限次、清理、HTTP 路由、SMTP 配置校验；真实 Vite 预览 1440/375 截图与点击换图/倒计时断言通过。
+
 ### 农历、标签、AI 客户端、DOCX 与前端补件
 
 - 新增 `core/lunar`（T2）：公历 ↔ 农历、闰月、农历三十回退月末、干支生肖年名、

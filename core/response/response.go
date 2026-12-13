@@ -24,6 +24,7 @@ const (
 	CodeBadRequest         = codes.CodeBadRequest
 	CodeConflict           = codes.CodeConflict
 	CodeNotFound           = codes.CodeNotFound
+	CodeTooManyRequests    = codes.CodeTooManyRequests
 	CodeInternalError      = codes.CodeInternalError
 	CodeServiceUnavailable = codes.CodeServiceUnavailable
 	CodeUserExists         = codes.CodeUserExists

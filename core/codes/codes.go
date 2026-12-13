@@ -17,13 +17,14 @@ package codes
 // 通用码：与 HTTP 状态同义，单独列出来是为了让「业务码」与「HTTP 码」这两个
 // 概念在代码里不混（response.Error 同时需要两者）。
 const (
-	CodeSuccess       = 0
-	CodeBadRequest    = 400
-	CodeConflict      = 409
-	CodeUnauthorized  = 401
-	CodeForbidden     = 403
-	CodeNotFound      = 404
-	CodeInternalError = 500
+	CodeSuccess         = 0
+	CodeBadRequest      = 400
+	CodeConflict        = 409
+	CodeUnauthorized    = 401
+	CodeForbidden       = 403
+	CodeNotFound        = 404
+	CodeTooManyRequests = 429
+	CodeInternalError   = 500
 	// CodeServiceUnavailable 是维护模式等临时不可用（HTTP 503）。
 	CodeServiceUnavailable = 503
 )

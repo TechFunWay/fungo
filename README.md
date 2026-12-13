@@ -82,6 +82,7 @@ curl -s localhost:8080/api/version
 | `core/user` | 账号、注册登录、角色、飞牛身份绑定、安全问题、首屏 `bootstrap` 聚合 |
 | `core/middleware` | 认证（Bearer / X-API-Key / 网关 Cookie）、限流、CORS、静态缓存头、gzip 压缩、基础安全响应头（nosniff / SAMEORIGIN / Referrer-Policy / Permissions-Policy / HTTPS 下 HSTS；CSP 留给应用按自身资源清单加） |
 | `core/security` | 登录保护与安全问题 |
+| `core/captcha` | **图形验证码与 OTP**：图形码 PNG + 一次性校验、邮箱/短信验证码（Sender 接口 + 内置 SMTP）、过期/尝试次数/IP 限次/目标冷却；明文不落库，只存盐 + SHA-256 |
 | `core/idempotency` | **写接口幂等键中间件**：`group.Use(idempotency.Middleware(db, ...))`；同 key 同请求回放首次响应、同 key 异请求 409、只缓存 2xx、处理中僵死自动回收、过期清理；默认只认 `Idempotency-Key` 头，未带键的请求原样放行 |
 | `core/sysconfig` | 运行期配置注册表（system/user 两级作用域、四种类型、internal 键不外泄） |
 | `core/authz` | 能力矩阵与逐格授权（`模块:动作`），角色默认 + 成员显式覆盖两层判定、`Require` / `Guard` 中间件、**权限模板**（内置跟随角色 / 零权限 / 全部，自定义可落库与跨空间克隆，`GET /api/authz/templates`） |
@@ -140,7 +141,7 @@ curl -s localhost:8080/api/version
 | `web/api-response.js` | 统一响应解包与错误映射：非 2xx、**HTTP 200 但回 HTML（SPA 回落）**、非法 JSON、业务码 1001–1007 全部翻成中文文案 + 动作建议（跳登录 / 提示 / 静默）；后端原始错误只进 `detail`，不直抛 UI |
 | `web/app-url.js` | 网关前缀下的地址拼接 `appHref()`：`window.open("/x")` 在 `@GW@/` base 下会丢前缀（contract 2026-10-11 打印页实测坑）；支持 query/hash、外链不误加、`__FNOS_GATEWAY__` 与显式 base 两种来源 |
 | `web/control-sizes.js` | 手机端紧凑口径的**常量表**（按钮/输入框/卡片/列表行/页头/底栏/徽标 + 输入框 ≥16px、热区 ≥40px、底栏 ≥44px），组件模板与门禁共用同一份数 |
-| `web/vue/` | 18 个 Vue3 SFC **模板**（弹窗/Toast/登录注册/支持作者 + PageHeader / StatCard / EmptyState / FormField / TextField / SelectField / Pagination / DataTable / DateField / TimeField / Drawer + 用户权限管理页 UserPermission）：起仓时复制进应用 `web/src`，不是运行时依赖；统一用 `--af-*` 令牌，表格在手机端自动切卡片 |
+| `web/vue/` | 20 个 Vue3 SFC **模板**（弹窗/Toast/登录注册/支持作者 + PageHeader / StatCard / EmptyState / FormField / TextField / SelectField / Pagination / DataTable / DateField / TimeField / Drawer / CaptchaField / OtpField + 用户权限管理页 UserPermission）：起仓时复制进应用 `web/src`，不是运行时依赖；统一用 `--af-*` 令牌，表格在手机端自动切卡片 |
 | `scripts/check-web-conventions.mjs` | 前端硬约束可执行门禁：原生弹窗、认证表单缺 `type="submit"`、同表单多 submit、输入元素小字号、纯图标按钮热区不足；纯 Node 零依赖，`make web-check WEB_TARGET=../<应用>/web/src` 可对任意应用跑 |
 
 ## 数据库驱动（SQLite / MySQL / PostgreSQL）

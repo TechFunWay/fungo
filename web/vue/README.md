@@ -29,6 +29,8 @@
 | `DateField.vue` | 本轮新增 | 原生 `<input type="date">`：手机调系统日期选择器、16px 字号、min/max、可清空；不引第三方日期库 |
 | `TimeField.vue` | 本轮新增 | 原生 `<input type="time">`：分钟/秒粒度由 `step` 控制、16px 字号、可清空 |
 | `Drawer.vue` | 本轮新增 | 侧边抽屉：桌面从右/左滑出，手机自动变底部 sheet；头/身/脚分区、滚动锁与 Modal 共用计数 |
+| `CaptchaField.vue` | 本轮新增 | 图形验证码：输入框 + 图片点击换一张，配套 `core/captcha` 的 `/api/captcha/image` |
+| `OtpField.vue` | 本轮新增 | 邮箱/短信验证码：输入框 + 获取按钮 + 60 秒倒计时，配套 `/api/captcha/otp` |
 | `UserPermission.vue` | 本轮新增 | 配套 `core/iam` 的管理页：用户列表（含岗位）+ 岗位增删改 + 权限矩阵 + 分配岗位；依赖上面 7 个组件，复制到 `web/src/views/` |
 
 ## CSS 变量约定

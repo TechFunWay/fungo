@@ -3,7 +3,7 @@
 - 定位：TechFunWay 家族的 **Go 应用底座库**，不是可部署应用；不监听端口、不打飞牛包、不发 Docker 镜像。
 - 模块：`github.com/TechFunWay/fungo`，Go 1.26，公共 API 全在 `core/` 下。
 - 来源：2026-11-13 从 `smallgo/server` 基线分叉（**分叉时点**数字：21 个包、7,020 非测试行；
-  2026-12-13 实际为 59 个 `core/*` 包（含驱动层 4 个与迁移引擎）），除下表外代码原样保留；
+  2026-12-13 实际为 60 个 `core/*` 包（含驱动层 4 个与迁移引擎）），除下表外代码原样保留；
   **`smallgo` 仓库本身不做任何改动**，9 个存量应用也不迁移。
 
 ## 相对 smallgo 基线的改动
@@ -63,8 +63,8 @@ T2  驱动实现（8 件）     dbdriver/drvsqlite（默认内置）· drvmysql 
      csvx · imagex · lunar · upload · xlsx
 T3  底座基础件（1 件）   database
 T4  平台服务件（5 件）   authz · ical · middleware · security · sysconfig
-T5  领域能力件（13 件）  apps · attachment · audit · filegc · idempotency · maintenance · notify ·
-     review · share · space · stats · tag · trash
+T5  领域能力件（14 件）  apps · attachment · audit · captcha · filegc · idempotency · maintenance ·
+     notify · review · share · space · stats · tag · trash
 T6  业务与聚合件（10 件，可插拔件都在这里）  backup · businessconfig · iam · migrate · qrcode · search ·
      task · timeline · update · user
 T7  装配件（3 件）       server（只认 core/feature 注册表，一律不许直接 import T6 的可插拔件）·

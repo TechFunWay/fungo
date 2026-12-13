@@ -86,6 +86,7 @@ var Packages = []Pkg{
 	// T5
 	{"apps", 5, []string{"response", "sysconfig"}, false},
 	{"attachment", 5, []string{"database", "export", "model", "response", "upload"}, false},
+	{"captcha", 5, []string{"database", "model", "response", "scheduler"}, false},
 	{"audit", 5, []string{"database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
 	{"idempotency", 5, []string{"database", "feature", "logger", "model", "response", "scheduler"}, false},
 	{"filegc", 5, []string{"database", "logger", "model", "scheduler"}, false},
