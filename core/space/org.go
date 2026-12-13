@@ -231,6 +231,32 @@ func OrgCaps(db *gorm.DB, spaceID uint) ([]string, error) {
 	return orgCapsFromRaw(m, row.Permissions), nil
 }
 
+// ListOrgsForUser 返回用户仍在其中的组织。ListSpacesForUser 会连家庭、个人
+// 空间一起返回，组织管理页要的只是 type=organization 的那部分。
+func ListOrgsForUser(db *gorm.DB, userID uint) ([]SpaceView, error) {
+	var rows []SpaceView
+	err := db.Table("spaces").
+		Select("spaces.*, space_members.role as role").
+		Joins("JOIN space_members ON space_members.space_id = spaces.id").
+		Where("space_members.user_id = ? AND space_members.left_at IS NULL AND spaces.type = ?", userID, TypeOrganization).
+		Order("spaces.id ASC").
+		Scan(&rows).Error
+	return rows, err
+}
+
+// ListOrgs 返回全部组织，供超级管理员跨组织管理。Role 是当前用户在组织里的
+// 角色，不是成员时为空串——界面据此说明「以超级管理员身份进入」。
+func ListOrgs(db *gorm.DB, userID uint) ([]SpaceView, error) {
+	var rows []SpaceView
+	err := db.Table("spaces").
+		Select("spaces.*, COALESCE(space_members.role, '') as role").
+		Joins("LEFT JOIN space_members ON space_members.space_id = spaces.id AND space_members.user_id = ? AND space_members.left_at IS NULL", userID).
+		Where("spaces.type = ?", TypeOrganization).
+		Order("spaces.id ASC").
+		Scan(&rows).Error
+	return rows, err
+}
+
 func orgCapsFromRaw(m *authz.Matrix, raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return m.Keys()

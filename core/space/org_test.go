@@ -595,3 +595,63 @@ func TestNormalizeOrgAdminsRepairsSlots(t *testing.T) {
 }
 
 func ptrString(value string) *string { return &value }
+
+// 组织列表的可见范围：只列组织（不混家庭空间），?all=1 只对超级管理员生效。
+func TestListOrgsVisibility(t *testing.T) {
+	env := newOrgEnv(t)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	api := r.Group("/api")
+	who := ""
+	api.Use(func(c *gin.Context) {
+		c.Set("userID", env.users[who])
+		if who == "alice" {
+			c.Set("role", "admin")
+		} else {
+			c.Set("role", "user")
+		}
+		c.Next()
+	})
+	api.GET("/orgs", handleListOrgs(env.db))
+
+	env.add(t, "bob", RoleMember)
+	if _, err := CreateSpace(env.db, env.users["alice"], "第二组织", TypeOrganization); err != nil {
+		t.Fatal(err)
+	}
+	// bob 还是家庭空间的创建者：家庭空间不能出现在组织列表里。
+	if _, err := CreateSpace(env.db, env.users["bob"], "鲍勃的家", TypeFamily); err != nil {
+		t.Fatal(err)
+	}
+
+	list := func(username, query string) []SpaceView {
+		t.Helper()
+		who = username
+		req := httptest.NewRequest(http.MethodGet, "/api/orgs"+query, nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s %s = %d %s", username, query, w.Code, w.Body.String())
+		}
+		var out struct {
+			Data []SpaceView `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Data
+	}
+
+	got := list("bob", "")
+	if len(got) != 1 || got[0].ID != env.space.ID || got[0].Role != RoleMember {
+		t.Fatalf("bob 只应看到自己加入的组织（且带角色），得到 %+v", got)
+	}
+	if got := list("bob", "?all=1"); len(got) != 1 {
+		t.Fatalf("非超级管理员的 all=1 不应扩大可见范围，得到 %d 个", len(got))
+	}
+	if got := list("alice", "?all=1"); len(got) != 2 {
+		t.Fatalf("超级管理员应看到全部组织，得到 %d 个", len(got))
+	}
+	if got := list("dave", "?all=1"); len(got) != 0 {
+		t.Fatalf("不是成员的组织不应出现在普通用户列表，得到 %d 个", len(got))
+	}
+}

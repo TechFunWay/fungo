@@ -174,30 +174,7 @@
     <Modal v-model="capsModal.open" :title="'权限 · ' + (capsModal.role?.name || '')" size="lg">
       <div class="af-iam-scope">
         <p class="af-iam-hint">勾选这个岗位能做的事。用户级覆盖可在用户详情里单独调整，覆盖优先于岗位。</p>
-        <div v-if="modules.length" class="af-iam-matrix">
-          <section v-for="module in modules" :key="module.module" class="af-iam-module">
-            <header class="af-iam-module__head">
-              <div>
-                <strong>{{ module.label }}</strong>
-                <span v-if="module.hint" class="af-iam-muted">{{ module.hint }}</span>
-              </div>
-              <button type="button" class="af-btn af-btn--link" @click="toggleModule(module)">
-                {{ moduleAllSelected(module) ? '取消全选' : '全选' }}
-              </button>
-            </header>
-            <div class="af-iam-checks">
-              <label v-for="action in module.actions" :key="action.key" class="af-iam-check">
-                <input
-                  type="checkbox"
-                  :checked="capsModal.selected.has(action.key)"
-                  @change="toggleCap(action.key)"
-                />
-                <span>{{ action.label }}</span>
-              </label>
-            </div>
-          </section>
-        </div>
-        <p v-else class="af-iam-muted">应用还没有登记能力矩阵，先完成 authz.New(...) 并 iam.Configure。</p>
+        <CapsMatrix v-model="capsModal.selected" :modules="modules" />
         <p v-if="capsModal.error" class="af-iam-error">{{ capsModal.error }}</p>
       </div>
       <template #footer>
@@ -218,36 +195,14 @@
           <input v-model="userCapsModal.custom" type="checkbox" />
           <span class="af-iam-check__main">单独设置权限（关闭则跟随岗位）</span>
         </label>
-        <div v-if="userCapsModal.custom" class="af-iam-matrix">
-          <section v-for="module in modules" :key="module.module" class="af-iam-module">
-            <header class="af-iam-module__head">
-              <div>
-                <strong>{{ module.label }}</strong>
-                <span v-if="module.hint" class="af-iam-muted">{{ module.hint }}</span>
-              </div>
-              <button type="button" class="af-btn af-btn--link" @click="toggleUserModule(module)">
-                {{ userModuleAllSelected(module) ? '取消全选' : '全选' }}
-              </button>
-            </header>
-            <div class="af-iam-checks">
-              <label v-for="action in module.actions" :key="action.key" class="af-iam-check">
-                <input
-                  type="checkbox"
-                  :checked="userCapsModal.selected.has(action.key)"
-                  @change="toggleUserCap(action.key)"
-                />
-                <span>{{ action.label }}</span>
-              </label>
-            </div>
-          </section>
-        </div>
+        <CapsMatrix v-if="userCapsModal.custom" v-model="userCapsModal.selected" :modules="modules" />
         <div v-else class="af-iam-effective">
           <span class="af-iam-muted">
-            {{ userCapsModal.loading ? '读取中…' : '当前有效权限 ' + userCapsModal.selected.size + ' 项：' }}
+            {{ userCapsModal.loading ? '读取中…' : '当前有效权限 ' + userCapsModal.selected.length + ' 项：' }}
           </span>
           <div class="af-iam-chips">
             <span v-for="key in userCapsModal.selected" :key="key" class="af-iam-chip">{{ capLabel(key) }}</span>
-            <span v-if="!userCapsModal.loading && !userCapsModal.selected.size" class="af-iam-muted">没有任何权限</span>
+            <span v-if="!userCapsModal.loading && !userCapsModal.selected.length" class="af-iam-muted">没有任何权限</span>
           </div>
         </div>
         <p v-if="userCapsModal.error" class="af-iam-error">{{ userCapsModal.error }}</p>
@@ -308,6 +263,7 @@ import Pagination from './Pagination.vue'
 import TextField from './TextField.vue'
 import FormField from './FormField.vue'
 import Modal from './Modal.vue'
+import CapsMatrix from './CapsMatrix.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 
 /** 业务行允许额外字段：DataTable 的 rows 类型是 Record<string, unknown>。 */
@@ -400,7 +356,7 @@ const roleModal = reactive({
 const capsModal = reactive({
   open: false,
   role: null as RoleRow | null,
-  selected: new Set<string>(),
+  selected: [] as string[],
   saving: false,
   error: '',
 })
@@ -417,7 +373,7 @@ const userCapsModal = reactive({
   open: false,
   user: null as UserRow | null,
   custom: false,
-  selected: new Set<string>(),
+  selected: [] as string[],
   loading: false,
   saving: false,
   error: '',
@@ -578,29 +534,8 @@ async function saveRole() {
 
 function openCaps(row: RoleRow) {
   Object.assign(capsModal, {
-    open: true, role: row, selected: new Set(row.caps || []), saving: false, error: '',
+    open: true, role: row, selected: [...(row.caps || [])], saving: false, error: '',
   })
-}
-
-function toggleCap(key: string) {
-  const next = new Set(capsModal.selected)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  capsModal.selected = next
-}
-
-function moduleAllSelected(module: ModuleDef) {
-  return module.actions.length > 0 && module.actions.every((action) => capsModal.selected.has(action.key))
-}
-
-function toggleModule(module: ModuleDef) {
-  const next = new Set(capsModal.selected)
-  if (moduleAllSelected(module)) {
-    module.actions.forEach((action) => next.delete(action.key))
-  } else {
-    module.actions.forEach((action) => next.add(action.key))
-  }
-  capsModal.selected = next
 }
 
 async function saveCaps() {
@@ -610,7 +545,7 @@ async function saveCaps() {
   try {
     await api('/iam/roles/' + capsModal.role.id + '/caps', {
       method: 'PUT',
-      body: JSON.stringify({ caps: Array.from(capsModal.selected) }),
+      body: JSON.stringify({ caps: capsModal.selected }),
     })
     capsModal.open = false
     showNotice('ok', '岗位权限已保存')
@@ -657,40 +592,19 @@ async function saveAssign() {
 
 async function openUserCaps(row: UserRow) {
   Object.assign(userCapsModal, {
-    open: true, user: row, custom: false, selected: new Set<string>(),
+    open: true, user: row, custom: false, selected: [] as string[],
     loading: true, saving: false, error: '',
   })
   try {
     const data = await api<{ caps_override: string[] | null; effective: { caps: string[] } }>('/iam/users/' + row.id)
     const override = data?.caps_override
     userCapsModal.custom = Array.isArray(override)
-    userCapsModal.selected = new Set(Array.isArray(override) ? override : (data?.effective?.caps || []))
+    userCapsModal.selected = Array.isArray(override) ? override : (data?.effective?.caps || [])
   } catch (err) {
     userCapsModal.error = errorText(err)
   } finally {
     userCapsModal.loading = false
   }
-}
-
-function toggleUserCap(key: string) {
-  const next = new Set(userCapsModal.selected)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  userCapsModal.selected = next
-}
-
-function userModuleAllSelected(module: ModuleDef) {
-  return module.actions.length > 0 && module.actions.every((action) => userCapsModal.selected.has(action.key))
-}
-
-function toggleUserModule(module: ModuleDef) {
-  const next = new Set(userCapsModal.selected)
-  if (userModuleAllSelected(module)) {
-    module.actions.forEach((action) => next.delete(action.key))
-  } else {
-    module.actions.forEach((action) => next.add(action.key))
-  }
-  userCapsModal.selected = next
 }
 
 function capLabel(key: string) {
@@ -707,7 +621,7 @@ async function saveUserCaps() {
   userCapsModal.saving = true
   userCapsModal.error = ''
   try {
-    const caps = userCapsModal.custom ? Array.from(userCapsModal.selected) : null
+    const caps = userCapsModal.custom ? userCapsModal.selected : null
     await api('/iam/users/' + userCapsModal.user.id + '/caps', {
       method: 'PUT',
       body: JSON.stringify({ caps }),
@@ -724,7 +638,9 @@ async function saveUserCaps() {
 function askDelete(row: RoleRow) {
   deleteDialog.role = row
   deleteDialog.open = true
-}async function confirmDelete() {
+}
+
+async function confirmDelete() {
   const role = deleteDialog.role
   deleteDialog.open = false
   if (!role) return
@@ -853,23 +769,6 @@ onBeforeUnmount(() => {
 }
 .af-iam-form { display: grid; gap: 12px; }
 .af-iam-error { margin: 0; color: var(--af-danger); font-size: 12.5px; line-height: 1.5; }
-.af-iam-matrix { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.af-iam-module {
-  border: 1px solid var(--af-border);
-  border-radius: var(--af-radius);
-  padding: 10px 12px;
-  background: var(--af-surface);
-  min-width: 0;
-}
-.af-iam-module__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-.af-iam-module__head strong { font-size: 13px; }
-.af-iam-module__head .af-iam-muted { display: block; margin-top: 2px; }
 .af-iam-checks { display: grid; gap: 4px; }
 .af-iam-checks--single { gap: 2px; }
 .af-iam-switch { margin-bottom: 10px; padding: 8px 10px; background: var(--af-page); border-radius: 10px; }
@@ -922,8 +821,6 @@ onBeforeUnmount(() => {
   .af-iam-toolbar .af-btn { min-height: 32px; padding: 0 10px; font-size: 12.5px; }
   .af-iam-hint { flex: 1 1 100%; }
   .af-iam-avatar { width: 24px; height: 24px; font-size: 11px; }
-  .af-iam-matrix { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .af-iam-module { padding: 8px 10px; }
   .af-iam-check { min-height: 30px; font-size: 12.5px; }
   .af-iam-check input { width: 17px; height: 17px; }
 }

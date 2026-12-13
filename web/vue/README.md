@@ -31,7 +31,9 @@
 | `Drawer.vue` | 本轮新增 | 侧边抽屉：桌面从右/左滑出，手机自动变底部 sheet；头/身/脚分区、滚动锁与 Modal 共用计数 |
 | `CaptchaField.vue` | 本轮新增 | 图形验证码：输入框 + 图片点击换一张，配套 `core/captcha` 的 `/api/captcha/image` |
 | `OtpField.vue` | 本轮新增 | 邮箱/短信验证码：输入框 + 获取按钮 + 60 秒倒计时，配套 `/api/captcha/otp` |
-| `UserPermission.vue` | 本轮新增 | 配套 `core/iam` 的管理页：用户列表（含岗位）+ 岗位增删改 + 权限矩阵 + 分配岗位；依赖上面 7 个组件，复制到 `web/src/views/` |
+| `CapsMatrix.vue` | 本轮新增 | 能力矩阵的唯一实现：按模块分组勾选 + 模块全选，`v-model` 直接收 `string[]`（与后端 `caps` 同形）；组织上限、部门、岗位、成员单独权限都用它，不再各抄一份 |
+| `UserPermission.vue` | 本轮新增 | 配套 `core/iam` 的管理页：用户列表（含岗位）+ 岗位增删改 + 权限矩阵 + 分配岗位；依赖上面 8 个组件，复制到 `web/src/views/` |
+| `OrgPermission.vue` | 本轮新增 | 配套 `core/space` 组织模式：组织选择、组织权限上限、部门树、岗位、成员四层授权、移交组织管理员、多组织开关（仅超级管理员）；非管理员自动收起写入口，矩阵未配置时仍可管成员与部门；依赖上面 9 个组件，复制到 `web/src/views/` |
 
 ## CSS 变量约定
 

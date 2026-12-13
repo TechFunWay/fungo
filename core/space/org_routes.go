@@ -23,7 +23,7 @@ import (
 // 不依赖全局管理员，组织管理员在自己组织里就能完成管理。
 func RegisterOrgRoutes(auth, admin *gin.RouterGroup, db *gorm.DB) {
 	auth.POST("/orgs", handleCreate(db, TypeOrganization))
-	auth.GET("/orgs", handleListMine(db))
+	auth.GET("/orgs", handleListOrgs(db))
 	auth.GET("/orgs/settings", handleGetOrgSettings(db))
 	admin.PUT("/orgs/settings", handleSetOrgSettings(db))
 
@@ -47,6 +47,31 @@ func RegisterOrgRoutes(auth, admin *gin.RouterGroup, db *gorm.DB) {
 	auth.POST("/orgs/:spaceId/positions", OrgScope(db), RequireOrgAdmin(), handleCreatePosition(db))
 	auth.PATCH("/orgs/:spaceId/positions/:id", OrgScope(db), RequireOrgAdmin(), handleUpdatePosition(db))
 	auth.DELETE("/orgs/:spaceId/positions/:id", OrgScope(db), RequireOrgAdmin(), handleDeletePosition(db))
+}
+
+// handleListOrgs 列组织：默认只列自己加入的；超级管理员可以带 ?all=1 看全部。
+//
+// 跨组织修权限必须有个入口，否则 ResolveOrgCaps 里「超级管理员不受组织上限约束」
+// 这条能力在界面上永远触达不到（组织配错时没人能修）。
+func handleListOrgs(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID := c.GetUint("userID")
+		if c.Query("all") == "1" && c.GetString("role") == "admin" {
+			rows, err := ListOrgs(db, userID)
+			if err != nil {
+				response.ErrorInternal(c, "读取组织列表失败")
+				return
+			}
+			response.Success(c, rows)
+			return
+		}
+		rows, err := ListOrgsForUser(db, userID)
+		if err != nil {
+			response.ErrorInternal(c, "读取组织列表失败")
+			return
+		}
+		response.Success(c, rows)
+	}
 }
 
 func handleGetOrgSettings(db *gorm.DB) gin.HandlerFunc {
