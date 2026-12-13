@@ -497,6 +497,45 @@ func TestRecoverInterruptedBundleRestoreRollsBack(t *testing.T) {
 	}
 }
 
+// TestRecoverInterruptedBundleRestoreToleratesIntentWithoutRename 覆盖「日志已写停放意图、
+// rename 还没落地就崩」：原路径仍在时必须按「没搬过」处理，不能让服务卡在起不来。
+func TestRecoverInterruptedBundleRestoreToleratesIntentWithoutRename(t *testing.T) {
+	fixture := newBundleSwapFixture(t)
+	parkRoot := filepath.Join(fixture.dataDir, ".bundle-restore-intent")
+	if err := os.MkdirAll(parkRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	journal := &bundleRestoreJournal{
+		Version:     bundleJournalVersion,
+		Phase:       bundlePhaseSwapping,
+		DataDir:     fixture.dataDir,
+		StagingRoot: fixture.staging,
+		ParkRoot:    parkRoot,
+		Targets: []bundleSwapTarget{
+			// OldMoved=true 但 Old 不存在：故意模拟「意图已落盘、rename 未执行」。
+			{Kind: bundleKindDatabase, Name: "database", Target: fixture.dbPath, Staged: fixture.stagedDB,
+				Old: fixture.dbPath + ".bundle-old-intent", Existed: true, OldMoved: true},
+			{Kind: bundleKindSidecar, Name: "sidecar-wal", Target: fixture.dbPath + "-wal"},
+			{Kind: bundleKindTree, Name: "uploads", Target: fixture.uploads, Staged: filepath.Join(fixture.staging, bundleFilesDir, "uploads")},
+		},
+	}
+	if err := writeBundleRestoreJournal(journal); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered, err := RecoverInterruptedBundleRestore(fixture.dataDir)
+	if err != nil || !recovered {
+		t.Fatalf("意图未落地时不该判回滚失败: recovered=%v err=%v", recovered, err)
+	}
+	if got := readBundleDatabaseMarker(t, fixture.dbPath); got != "current-marker" {
+		t.Fatalf("原库被动了: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.uploads, "old.txt")); err != nil {
+		t.Fatalf("附件目录被动了: %v", err)
+	}
+	assertNoBundleTxn(t, fixture.dataDir)
+}
+
 // TestRecoverInterruptedBundleRestoreKeepsCommitted 已提交阶段的遗留只清现场，
 // 不能把成功的新数据又滚回去（那等于偷偷否掉一次已经生效的恢复）。
 func TestRecoverInterruptedBundleRestoreKeepsCommitted(t *testing.T) {
