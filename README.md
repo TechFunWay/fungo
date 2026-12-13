@@ -103,6 +103,8 @@ curl -s localhost:8080/api/version
 | `core/notify` | **通知中心**：站内（outbox + SSE）、Webhook、SMTP、钉钉、飞书、企业微信六类渠道；配置加密、密码/密钥回显打码、偏好开关、节流合并、投递落库与重启续跑重试 |
 | `core/recurrence` | **周期任务语义层**：interval/weekly/monthly/after_completion 纯函数推算（月末收敛）与每日扫描补算 |
 | `core/ical` | **iCalendar 订阅出站**：RFC 5545 构建器（转义、75 字节折行）、只读订阅令牌（可吊销） |
+| `core/share` | **公开分享令牌**：32 字节随机令牌只存 SHA256、有效期/限次/撤销、原子使用计数、过期清理；管理面 `POST/GET/DELETE /api/shares`，公开页自行调 `Resolve` 换 `Grant` |
+| `core/review` | **通用审核状态机**：提交 → 待审 → 通过/驳回/撤回；驳回必须填原因，重复待审与非法流转直接拒绝；只提供 Service 函数，谁有审核权由业务决定 |
 | `core/cryptfield` | **字段加密**：AES-256-GCM，敏感列落库前 Seal、读出后 Open，域分隔防挪用 |
 | `core/dbdriver` | **数据库驱动能力层**：驱动注册表、能力位（`Caps`）、元数据内省接口。默认只内置 SQLite，MySQL / PostgreSQL 靠空白导入选装；未知驱动**绝不兜底回 SQLite** |
 | `core/dbdriver/drvsqlite` | SQLite 实现（默认链接）：PRAGMA 连接串、`VACUUM INTO` 快照、`wal_checkpoint`、`sqlite_master` 结构指纹与表/列/完整性内省 |

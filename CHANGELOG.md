@@ -44,6 +44,21 @@
 - **边界要说清**：MySQL / PG 只做过离线单元验证，本机没有可连实例（无跑着的 MySQL/PG，
   Docker 守护未启动）。真连之后才能把 `FulltextCJK` 等改成按实际探测，并补跨库集成测试矩阵。
 
+### 公开分享令牌（core/share）与审核状态机（core/review）
+
+- 新增 `core/share`：面向免登录只读页、公开表单、租客门户。令牌 32 字节随机、
+  库里只存 SHA256；支持有效期、限次与撤销，`Resolve` 原子递增次数，并发下按当前
+  次数/上限判断；过期与撤销超过 30 天的记录每日清理。
+  管理面提供 `POST/GET /api/shares` 与 `DELETE /api/shares/:id`，公开页在业务 handler
+  里调 `Resolve` 拿到 `Grant` 后自行校验资源类型与 ID。
+- 新增 `core/review`：提交 → 待审核 → 通过/驳回/撤回四态；同一资源已有待审记录
+  拒绝重复提交；驳回必须填原因；只有 pending 能流转，非法流转返回
+  `ErrInvalidTransition`；提供 `Submit/Decide/Cancel/Get/List` Service 函数，
+  HTTP 面与审核权限由业务决定。
+- `corecheck` 登记 `share`（T5 可选件）与 `review`（T5）；share 的清理任务随件装配。
+- 测试：令牌创建/解析/限次/过期/撤销/他人撤销拒绝/并发计数/清理；审核提交/重复提交/
+  通过/驳回原因/撤回/非法流转/列表过滤/参数校验。
+
 ### 金额与分位纯件（core/money）
 
 - 新增 `core/money`（纯件、零第三方）：金额统一用分（int64），不使用 float。

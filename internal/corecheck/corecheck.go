@@ -82,6 +82,8 @@ var Packages = []Pkg{
 	{"audit", 5, []string{"database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
 	{"idempotency", 5, []string{"database", "feature", "logger", "model", "response", "scheduler"}, false},
 	{"notify", 5, []string{"cryptfield", "database", "feature", "logger", "model", "realtime", "response", "scheduler", "sysconfig"}, false},
+	{"review", 5, []string{"database", "model"}, false},
+	{"share", 5, []string{"database", "feature", "logger", "model", "response", "scheduler"}, false},
 	{"space", 5, []string{"authz", "database", "feature", "model", "response", "sysconfig"}, false},
 	{"stats", 5, []string{"feature", "response", "sysconfig", "version"}, false},
 
@@ -105,7 +107,7 @@ var Packages = []Pkg{
 }
 
 // OptionalFeatures 是可插拔件名单：core/server 直接 import 其中任何一个都算违规。
-var OptionalFeatures = []string{"authz", "backup", "businessconfig", "eventbus", "idempotency", "migrate", "notify", "search", "space", "stats", "task", "timeline", "update"}
+var OptionalFeatures = []string{"authz", "backup", "businessconfig", "eventbus", "idempotency", "migrate", "notify", "search", "share", "space", "stats", "task", "timeline", "update"}
 
 // Budget 是装配预算。数字来自实测，调上限必须同时写理由。
 type budget struct {
