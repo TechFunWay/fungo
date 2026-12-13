@@ -40,6 +40,35 @@
 - **边界要说清**：MySQL / PG 只做过离线单元验证，本机没有可连实例（无跑着的 MySQL/PG，
   Docker 守护未启动）。真连之后才能把 `FulltextCJK` 等改成按实际探测，并补跨库集成测试矩阵。
 
+### 基础安全头与上传档位
+
+- `core/middleware` 新增 `SecurityHeaders()` 并默认挂进 `core/server`：`nosniff`、
+  `X-Frame-Options: SAMEORIGIN`、`Referrer-Policy`、`Permissions-Policy`，HTTPS（含可信
+  `X-Forwarded-Proto`）时追加 HSTS。CSP 刻意不下发——各应用首帧主题脚本是内联的，
+  统一收紧 `script-src` 会把它们打掉，需要 CSP 的应用自行按资源清单加。
+- `core/upload` 增加上传档位：`-upload-profile image|document|all`（默认 `image`，
+  保持历史行为）与 `-upload-max-mb`（默认 20）。`document` 走扩展名白名单，
+  `all` 走脚本/可执行/网页类扩展名黑名单；网页与 SVG 载荷一律拒绝。
+- 静态服务对非图片附件强制 `Content-Disposition: attachment`，图片仍内联，
+  避免浏览器把上传文档当页面执行。
+- 测试新增：文档/压缩包上传、HTML/SVG/无扩展名拒绝、all 档拦截 exe、
+  附件下载头与图片内联、安全头与 HSTS 条件。
+
+### 通知渠道扩展（SMTP / 钉钉 / 飞书 / 企业微信）
+
+- `core/notify` 从「站内 + Webhook」扩到六类渠道：新增 `smtp`、`dingtalk`、`feishu`、`wecom`。
+  站外渠道统一走 `config` 对象，Webhook 保留原来的 `url` 兼容写法。
+- SMTP 支持 `starttls`（默认）/ `ssl`（465）/ `none`（内网明文），发件人与收件人按 RFC 5322
+  校验，中文标题走 RFC 2047；连接、握手、认证、DATA 全部带超时。
+- 钉钉按官方规则对 `timestamp + "\n" + secret` 做 HMAC-SHA256 加签并拼进 URL；
+  飞书按官方规则生成 `timestamp + sign` 放进 JSON 体；企业微信直接发 text 消息。
+- 轮询重试从「只重投 Webhook」改为按渠道类型通用重投；4xx 仍快速失败，5xx/网络错误按
+  2/4 分钟退避。
+- 渠道配置对外展示时把 `password`/`secret` 打码并标记 `secret_set`；编辑时留空沿用旧值，
+  避免回填一次就把凭据覆盖成空。
+- 测试新增：钉钉/飞书（含签名）/企业微信投递、SMTP 端到端（本地假 SMTP 服务）、
+  渠道类型与配置校验、密码打码与留空保留。
+
 ### 三库真机验证（OrbStack PostgreSQL 16 / MySQL 8.0，同日跟进）
 
 - 同一份 examples/minimal 二进制只换 `-db-driver`/`-db-dsn`：三库注册、登录、中文与 emoji

@@ -454,6 +454,7 @@ func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts
 	}
 	r.Use(middleware.Logger())
 	r.Use(gin.Recovery())
+	r.Use(middleware.SecurityHeaders())
 	r.Use(middleware.CORS(cfg.CORSOrigin))
 	r.Use(middleware.LimitJSONBody(1 << 20))
 
@@ -557,7 +558,7 @@ func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts
 
 	// File upload requires authentication; uploaded content is still readable by
 	// URL so it can be embedded in public pages.
-	authGroup.POST("/upload", upload.HandleUpload(cfg.UploadDir))
+	authGroup.POST("/upload", upload.HandleFileUpload(cfg.UploadDir, upload.OptionsFor(cfg.UploadProfile, cfg.UploadMaxMB)))
 	appGroup.GET("/uploads/*filepath", upload.ServeUpload(cfg.UploadDir))
 
 	user.RegisterRoutes(publicGroup, optionalAuthGroup, authGroup, adminGroup, db, cfg.FnOSApp, cfg.GatewayPrefix)

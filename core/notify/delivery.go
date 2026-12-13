@@ -7,12 +7,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/cryptfield"
 	"github.com/TechFunWay/appforge/core/logger"
 	"github.com/TechFunWay/appforge/core/realtime"
 	"github.com/TechFunWay/appforge/core/scheduler"
@@ -54,44 +52,9 @@ func sysconfigUpdate(db *gorm.DB, key, value string) error {
 	return sysconfig.UpdateConfig(db, key, value, 0)
 }
 
+// throttleKey 是节流合并的复合键。
 func throttleKey(userID uint, eventKey, anchor string) string {
 	return fmt.Sprintf("%d|%s|%s", userID, eventKey, anchor)
-}
-
-// webhookConfig 是 Webhook 渠道的明文配置（加密前/解密后的形态）。
-type webhookConfig struct {
-	URL    string `json:"url"`
-	Secret string `json:"secret,omitempty"`
-}
-
-func channelPayload(db *gorm.DB, ch Channel, secret string) (webhookConfig, error) {
-	var cfg webhookConfig
-	if secret == "" {
-		return cfg, errors.New("渠道加密密钥不可用")
-	}
-	plain, err := cryptfield.Open(ch.ConfigEnc, secret)
-	if err != nil {
-		return cfg, err
-	}
-	if err := json.Unmarshal([]byte(plain), &cfg); err != nil {
-		return cfg, fmt.Errorf("渠道配置 JSON 非法: %w", err)
-	}
-	if cfg.URL == "" {
-		return cfg, errors.New("渠道 URL 为空")
-	}
-	return cfg, nil
-}
-
-func sealChannelConfig(db *gorm.DB, cfg webhookConfig) (string, error) {
-	secret, err := channelSecret(db)
-	if err != nil {
-		return "", err
-	}
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return "", err
-	}
-	return cryptfield.Seal(string(raw), secret)
 }
 
 func deliverInApp(db *gorm.DB, outbox *Outbox) {
@@ -111,7 +74,7 @@ func deliverInApp(db *gorm.DB, outbox *Outbox) {
 	db.Save(&d)
 }
 
-func deliverWebhook(db *gorm.DB, d *Delivery, cfg webhookConfig, outbox *Outbox) {
+func deliverWebhook(db *gorm.DB, d *Delivery, cfg imConfig, outbox *Outbox) {
 	payload := map[string]interface{}{
 		"event_key": outbox.EventKey, "title": outbox.Title, "body": outbox.Body,
 		"space_id": outbox.SpaceID, "ref_uri": outbox.RefURI, "seq": outbox.Seq,
@@ -176,13 +139,13 @@ func markDeliveryFailed(db *gorm.DB, d *Delivery, msg string) {
 	db.Save(d)
 }
 
-// RetryDue 重投所有到点的 pending Webhook（重启续跑）。返回处理条数。
-// 调度任务与测试都直接调它。
+// RetryDue 重投所有到点的 pending 渠道投递（重启续跑）。返回处理条数。
+// 站内投递是同步完成的，不参与重试。
 func RetryDue(db *gorm.DB) int {
 	var due []Delivery
 	now := time.Now()
-	if err := db.Where("channel_type = ? AND status = ? AND attempts < ? AND next_retry_at <= ?",
-		ChannelWebhook, StatusPending, maxDeliveryAttempts, now).
+	if err := db.Where("channel_type <> ? AND status = ? AND attempts < ? AND next_retry_at <= ?",
+		ChannelInApp, StatusPending, maxDeliveryAttempts, now).
 		Limit(50).Find(&due).Error; err != nil {
 		return 0
 	}
@@ -203,12 +166,7 @@ func RetryDue(db *gorm.DB) int {
 			markDeliveryFailed(db, d, "关联渠道已删除")
 			continue
 		}
-		cfg, err := channelPayload(db, ch, secret)
-		if err != nil {
-			markDeliveryFailed(db, d, "渠道配置解密失败")
-			continue
-		}
-		deliverWebhook(db, d, cfg, &outbox)
+		deliverChannel(db, d, ch, secret, &outbox)
 		processed++
 	}
 	return processed

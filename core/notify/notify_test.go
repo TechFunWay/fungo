@@ -60,6 +60,20 @@ func (e *notifyEnv) do(t *testing.T, method, path, body string) (int, string) {
 	return w.Code, w.Body.String()
 }
 
+// mustSealIM 把一个 HTTP 机器人配置加密成渠道可落库的密文。
+func mustSealIM(t *testing.T, db *gorm.DB, cfg imConfig) string {
+	t.Helper()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := sealChannelConfig(db, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return enc
+}
+
 func TestSendInAppCreatesOutboxAndDelivery(t *testing.T) {
 	env := newNotifyEnv(t)
 	ob, err := Send(env.db, 3, 7, "chore.overdue", "拖地逾期", "今天轮到你拖地", "chore_occurrence:9", SendOptions{})
@@ -124,10 +138,7 @@ func TestWebhookDeliveryRoundtrip(t *testing.T) {
 	defer srv.Close()
 
 	env := newNotifyEnv(t)
-	enc, err := sealChannelConfig(env.db, webhookConfig{URL: srv.URL, Secret: "hush"})
-	if err != nil {
-		t.Fatalf("seal: %v", err)
-	}
+	enc := mustSealIM(t, env.db, imConfig{URL: srv.URL, Secret: "hush"})
 	ch := Channel{UserID: 7, Type: ChannelWebhook, Name: "家里钩子", ConfigEnc: enc, Enabled: true}
 	if err := env.db.Create(&ch).Error; err != nil {
 		t.Fatalf("seed channel: %v", err)
@@ -157,7 +168,7 @@ func TestWebhook4xxFailsFast(t *testing.T) {
 	}))
 	defer srv.Close()
 	env := newNotifyEnv(t)
-	enc, _ := sealChannelConfig(env.db, webhookConfig{URL: srv.URL})
+	enc := mustSealIM(t, env.db, imConfig{URL: srv.URL})
 	ch := Channel{UserID: 7, Type: ChannelWebhook, ConfigEnc: enc, Enabled: true}
 	env.db.Create(&ch)
 	Send(env.db, 1, 7, "chore.overdue", "t", "b", "", SendOptions{})
@@ -182,7 +193,7 @@ func TestWebhook5xxRetriesAndRecovers(t *testing.T) {
 	}))
 	defer srv.Close()
 	env := newNotifyEnv(t)
-	enc, _ := sealChannelConfig(env.db, webhookConfig{URL: srv.URL})
+	enc := mustSealIM(t, env.db, imConfig{URL: srv.URL})
 	ch := Channel{UserID: 7, Type: ChannelWebhook, ConfigEnc: enc, Enabled: true}
 	env.db.Create(&ch)
 	Send(env.db, 1, 7, "chore.overdue", "t", "b", "", SendOptions{})

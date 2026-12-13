@@ -23,9 +23,14 @@ type Config struct {
 	// 保持旧的单路由行为，存量应用升级底座不受影响。
 	GatewayWebDir string
 	UploadDir     string
-	LogMode       string
-	JWTSecret     string
-	DBPath        string
+	// UploadProfile 决定 /api/upload 收什么文件：image（默认，只收图片）/
+	// document（文档、表格、压缩包、音视频白名单）/ all（除脚本可执行外都收）。
+	UploadProfile string
+	// UploadMaxMB 是单个上传文件的上限（MB，默认 20）。
+	UploadMaxMB int
+	LogMode     string
+	JWTSecret   string
+	DBPath      string
 	// DBDriver 选数据库驱动（默认 sqlite）；DBDSN 给服务型库（MySQL/PG）整串连接参数。
 	// 文件型库仍用 DBPath，两者都给时以 DBDSN 为准（由驱动实现判断）。
 	DBDriver           string
@@ -64,6 +69,8 @@ func Parse() Config {
 	flag.StringVar(&C.WebDir, "web-dir", "./", "直连端口版前端静态文件目录（环境变量 WEB_DIR）")
 	flag.StringVar(&C.GatewayWebDir, "gateway-web-dir", "", "飞牛网关前缀版前端目录（仅 -fnos-app；默认与 -web-dir 相同，环境变量 GATEWAY_WEB_DIR）")
 	flag.StringVar(&C.UploadDir, "upload-dir", "", "上传文件目录（默认 <data-dir>/uploads）")
+	flag.StringVar(&C.UploadProfile, "upload-profile", "image", "上传档位：image（只收图片，默认）/ document（文档与压缩包白名单）/ all（除脚本可执行外都收）（环境变量 UPLOAD_PROFILE）")
+	flag.IntVar(&C.UploadMaxMB, "upload-max-mb", 20, "单个上传文件大小上限（MB，默认 20）（环境变量 UPLOAD_MAX_MB）")
 	flag.StringVar(&C.DBDriver, "db-driver", "sqlite", "数据库驱动：sqlite（默认，文件库）/ mysql / postgres。后两者需要 main.go 空白导入对应驱动包，否则启动即报未登记（环境变量 DB_DRIVER）")
 	flag.StringVar(&C.DBDSN, "db-dsn", "", "服务型库的完整连接串（mysql user:pass@tcp(host:3306)/db?charset=utf8mb4；postgres host=... user=... dbname=... sslmode=disable）。留空则用 -db-path 指向的 SQLite 文件（环境变量 DB_DSN）")
 	flag.StringVar(&C.LogMode, "logmode", "release", "日志模式：release 或 debug（环境变量 ENV）")
@@ -133,6 +140,14 @@ func Parse() Config {
 	}
 	if v := os.Getenv("DB_DSN"); v != "" {
 		C.DBDSN = v
+	}
+	if v := strings.TrimSpace(os.Getenv("UPLOAD_PROFILE")); v != "" {
+		C.UploadProfile = v
+	}
+	if v := os.Getenv("UPLOAD_MAX_MB"); v != "" {
+		if i, err := strconv.Atoi(v); err == nil {
+			C.UploadMaxMB = i
+		}
 	}
 	if v := os.Getenv("ENV"); v != "" {
 		C.LogMode = v

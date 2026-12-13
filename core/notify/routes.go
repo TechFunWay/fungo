@@ -3,7 +3,10 @@
 package notify
 
 import (
-	"github.com/TechFunWay/appforge/core/cryptfield"
+	"encoding/json"
+	"errors"
+	"strings"
+
 	"github.com/TechFunWay/appforge/core/response"
 
 	"github.com/gin-gonic/gin"
@@ -57,7 +60,20 @@ func handleRead(db *gorm.DB) gin.HandlerFunc {
 type channelRequest struct {
 	Type string `json:"type"`
 	Name string `json:"name"`
-	URL  string `json:"url"`
+	// URL 是 webhook 的兼容写法；新接入的渠道统一走 Config 对象。
+	URL    string          `json:"url"`
+	Config json.RawMessage `json:"config"`
+}
+
+// rawConfig 取本次请求的渠道配置：优先 config 对象，其次兼容 url 字段。
+func (r channelRequest) rawConfig() ([]byte, error) {
+	if len(r.Config) > 0 {
+		return r.Config, nil
+	}
+	if strings.TrimSpace(r.URL) != "" {
+		return json.Marshal(imConfig{URL: r.URL})
+	}
+	return nil, errors.New("config 必填")
 }
 
 func handleCreateChannel(db *gorm.DB) gin.HandlerFunc {
@@ -67,11 +83,21 @@ func handleCreateChannel(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "请求体不对：type 必填")
 			return
 		}
-		if req.Type != ChannelWebhook {
-			response.ErrorBadRequest(c, "暂只支持 webhook 渠道（站内通知无需配置）")
+		if !channelTypeAllowed(req.Type) {
+			response.ErrorBadRequest(c, "不支持的渠道类型："+req.Type)
 			return
 		}
-		enc, err := sealChannelConfig(db, webhookConfig{URL: req.URL})
+		raw, err := req.rawConfig()
+		if err != nil {
+			response.ErrorBadRequest(c, err.Error())
+			return
+		}
+		raw, err = validateChannelConfig(req.Type, raw)
+		if err != nil {
+			response.ErrorBadRequest(c, err.Error())
+			return
+		}
+		enc, err := sealChannelConfig(db, raw)
 		if err != nil {
 			response.ErrorInternal(c, "加密渠道配置失败")
 			return
@@ -98,8 +124,24 @@ func handleUpdateChannel(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorNotFound(c, "渠道不存在")
 			return
 		}
-		if req.URL != "" {
-			enc, err := sealChannelConfig(db, webhookConfig{URL: req.URL})
+		if len(req.Config) > 0 || strings.TrimSpace(req.URL) != "" {
+			raw, err := req.rawConfig()
+			if err != nil {
+				response.ErrorBadRequest(c, err.Error())
+				return
+			}
+			// 配置里留空的密码/密钥沿用旧值，避免编辑一次就丢凭据。
+			if secret, serr := channelSecret(db); serr == nil {
+				if oldRaw, oerr := openChannelConfig(db, ch, secret); oerr == nil {
+					raw = mergeChannelSecrets(oldRaw, raw)
+				}
+			}
+			raw, err = validateChannelConfig(ch.Type, raw)
+			if err != nil {
+				response.ErrorBadRequest(c, err.Error())
+				return
+			}
+			enc, err := sealChannelConfig(db, raw)
 			if err != nil {
 				response.ErrorInternal(c, "加密渠道配置失败")
 				return
@@ -131,13 +173,14 @@ func handleDeleteChannel(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-// channelView 渠道的对外形态：配置解密回填（编辑时用得到），密文列不出接口。
+// channelView 渠道的对外形态：配置回填，但密码与签名密钥一律打码。
+// 密文列不出接口。
 func channelView(db *gorm.DB, ch Channel) gin.H {
 	view := gin.H{"id": ch.ID, "type": ch.Type, "name": ch.Name, "enabled": ch.Enabled}
 	secret, err := channelSecret(db)
 	if err == nil {
-		if plain, err := cryptfield.Open(ch.ConfigEnc, secret); err == nil {
-			view["config"] = plain
+		if plain, err := openChannelConfig(db, ch, secret); err == nil {
+			view["config"] = json.RawMessage(maskChannelConfig(plain))
 		}
 	}
 	return view

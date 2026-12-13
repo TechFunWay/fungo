@@ -1,5 +1,5 @@
 // Package notify 是通知中心内核件（medcare 通知渠道模式下沉）：
-// 站内（outbox + SSE）与 Webhook 两类渠道开箱即用，SMTP/钉钉 P1 补；
+// 站内（outbox + SSE）、Webhook、SMTP、钉钉、飞书、企业微信六类渠道开箱即用；
 // 渠道可编辑、按事件开关、节流合并、投递结果落库并在重启后续跑重试。
 //
 // 模块只调 notify.Send / notify.SendThrottled，声明 event_key 与文案，
@@ -19,10 +19,14 @@ import (
 	"gorm.io/gorm"
 )
 
-// 渠道类型。P1 计划补 smtp 与 dingtalk（medcare 已验证这两类渠道实现）。
+// 渠道类型。
 const (
-	ChannelInApp   = "inapp"
-	ChannelWebhook = "webhook"
+	ChannelInApp    = "inapp"
+	ChannelWebhook  = "webhook"
+	ChannelSMTP     = "smtp"
+	ChannelDingTalk = "dingtalk"
+	ChannelFeishu   = "feishu"
+	ChannelWeCom    = "wecom"
 )
 
 // 投递状态：pending 待投/待重试（有 next_retry_at），sent 成功，
@@ -168,21 +172,28 @@ func Send(db *gorm.DB, spaceID uint, userID uint, eventKey string, title string,
 }
 
 // dispatch 解析「事件 × 渠道」开关，为每个应投的渠道建立 delivery 并执行。
-// inapp 无渠道配置也可用（默认开）；webhook 需要用户配置过渠道。
+// inapp 无渠道配置也可用（默认开）；站外渠道需要用户配置过且处于启用状态。
 func dispatch(db *gorm.DB, outbox *Outbox) {
 	secret, err := channelSecret(db)
 	if err != nil {
 		secret = "" // 渠道配置解不开就只投站内
 	}
 
+	// 一次性取本事件的偏好设置，避免每个渠道类型一次查询。
+	var prefRows []Prefs
+	if err := db.Where("user_id = ? AND event_key = ?", outbox.UserID, outbox.EventKey).
+		Find(&prefRows).Error; err != nil {
+		prefRows = nil
+	}
+	prefs := make(map[string]bool, len(prefRows))
+	for _, p := range prefRows {
+		prefs[p.Channel] = p.Enabled
+	}
 	enabled := func(channelType string) bool {
-		var pref Prefs
-		err := db.Where("user_id = ? AND event_key = ? AND channel = ?",
-			outbox.UserID, outbox.EventKey, channelType).First(&pref).Error
-		if err == nil {
-			return pref.Enabled
+		if v, ok := prefs[channelType]; ok {
+			return v
 		}
-		// 无偏好记录默认投递：inapp 开箱即用；webhook 配置了渠道即开启意图，
+		// 无偏好记录默认投递：inapp 开箱即用；站外渠道配置了就算开启意图，
 		// 关闭需显式写 enabled=false 的偏好。
 		return true
 	}
@@ -190,26 +201,24 @@ func dispatch(db *gorm.DB, outbox *Outbox) {
 	if enabled(ChannelInApp) {
 		deliverInApp(db, outbox)
 	}
+	if secret == "" {
+		return
+	}
 
 	var channels []Channel
-	if err := db.Where("user_id = ? AND type = ? AND enabled = ?", outbox.UserID, ChannelWebhook, true).
-		Find(&channels).Error; err != nil {
+	if err := db.Where("user_id = ? AND enabled = ? AND type <> ?",
+		outbox.UserID, true, ChannelInApp).Find(&channels).Error; err != nil {
 		return
 	}
 	for _, ch := range channels {
-		if !enabled(ChannelWebhook) {
+		if !enabled(ch.Type) {
 			continue
 		}
 		d := Delivery{OutboxID: outbox.ID, UserID: outbox.UserID, ChannelID: ch.ID,
-			ChannelType: ChannelWebhook, Status: StatusPending, Attempts: 1}
+			ChannelType: ch.Type, Status: StatusPending, Attempts: 1}
 		if err := db.Create(&d).Error; err != nil {
 			continue
 		}
-		payload, err := channelPayload(db, ch, secret)
-		if err != nil {
-			markDeliveryFailed(db, &d, "渠道配置解密失败")
-			continue
-		}
-		deliverWebhook(db, &d, payload, outbox)
+		deliverChannel(db, &d, ch, secret, outbox)
 	}
 }
