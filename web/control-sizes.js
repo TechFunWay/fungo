@@ -1,5 +1,5 @@
 /**
- * AppForge 控件尺寸常量表（无框架、零依赖）。
+ * Fungo 控件尺寸常量表（无框架、零依赖）。
  *
  * 把技能 .agents/skills/mobile-ui/SKILL.md 里「手机端一切控件一律紧凑」（2026-11-28 定调）
  * 的口径变成可 import、可断言的数据：模板从这里取类名，门禁脚本 scripts/check-web-conventions.mjs

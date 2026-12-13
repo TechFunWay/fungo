@@ -21,9 +21,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/dbdriver"
-	"github.com/TechFunWay/appforge/core/model"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/model"
 
 	"gorm.io/gorm"
 )

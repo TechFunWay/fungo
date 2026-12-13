@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 type Config struct {
@@ -271,7 +271,7 @@ func resolveWebDir(dir string, explicit bool) string {
 // PrintHelp prints a user-facing guide to the startup parameters. It is wired
 // as flag.Usage so it also shows on invalid flags.
 func PrintHelp() {
-	fmt.Printf(`%s — 基于 AppForge 底座的应用
+	fmt.Printf(`%s — 基于 Fungo 底座的应用
 
 用法:
   %s [选项]

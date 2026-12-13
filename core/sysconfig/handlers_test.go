@@ -9,7 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/fungo/core/database"
 )
 
 func runConfigHandler(handler gin.HandlerFunc, method, body string, setup func(*gin.Context)) *httptest.ResponseRecorder {

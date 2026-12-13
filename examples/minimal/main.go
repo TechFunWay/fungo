@@ -1,4 +1,4 @@
-// Command minimal 演示接入 AppForge 的最小后端：一份 appmanifest.json 是身份与
+// Command minimal 演示接入 Fungo 的最小后端：一份 appmanifest.json 是身份与
 // 打包元数据的唯一真源，登录、权限、系统配置、审计、备份、自更新、实时通道、
 // 匿名统计全部由底座提供。
 //
@@ -10,22 +10,22 @@ package main
 import (
 	_ "embed"
 
-	"github.com/TechFunWay/appforge/core/config"
-	"github.com/TechFunWay/appforge/core/manifest"
-	"github.com/TechFunWay/appforge/core/server"
+	"github.com/TechFunWay/fungo/core/config"
+	"github.com/TechFunWay/fungo/core/manifest"
+	"github.com/TechFunWay/fungo/core/server"
 
 	// 空白导入即注册：apps.Register 会把模块路由挂到 /api 下。
 	// 底座自带的 qrcode 模块可以当范本抄。
-	_ "github.com/TechFunWay/appforge/core/qrcode"
+	_ "github.com/TechFunWay/fungo/core/qrcode"
 	// 标准全家桶：空白导入即装配全部可插拔件（空间域、业务配置、时间线、搜索、
-	// 通知、备份、自更新、匿名统计）。不要哪件就删掉对应件——见 appforge/preset/standard。
-	_ "github.com/TechFunWay/appforge/preset/dbswitch"
-	_ "github.com/TechFunWay/appforge/preset/standard"
+	// 通知、备份、自更新、匿名统计）。不要哪件就删掉对应件——见 fungo/preset/standard。
+	_ "github.com/TechFunWay/fungo/preset/dbswitch"
+	_ "github.com/TechFunWay/fungo/preset/standard"
 	// 多数据库演示：应用代码与业务件完全不感知库种类，只要空白导入部署要用的驱动，
 	// 运行时靠 -db-driver / -db-dsn 切换（用户装哪个配哪个，业务代码一行不改）。
 	// 生产应用只导自己支持的那一两种即可——不导入的驱动不进二进制。
-	_ "github.com/TechFunWay/appforge/core/dbdriver/drvmysql"
-	_ "github.com/TechFunWay/appforge/core/dbdriver/drvpostgres"
+	_ "github.com/TechFunWay/fungo/core/dbdriver/drvmysql"
+	_ "github.com/TechFunWay/fungo/core/dbdriver/drvpostgres"
 )
 
 // 清单与 main.go 同目录：go:embed 不能跨目录，这也是清单放在 server/ 下的原因。

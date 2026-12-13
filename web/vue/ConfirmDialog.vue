@@ -1,5 +1,5 @@
 <!--
-  AppForge 前端模板 · ConfirmDialog.vue（确认弹窗）
+  Fungo 前端模板 · ConfirmDialog.vue（确认弹窗）
 
   这是什么：
   家族统一的「确认 / 取消」弹窗，替代浏览器原生 confirm()。

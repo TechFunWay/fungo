@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/TechFunWay/appforge/internal/corecheck"
+	"github.com/TechFunWay/fungo/internal/corecheck"
 )
 
 func main() {

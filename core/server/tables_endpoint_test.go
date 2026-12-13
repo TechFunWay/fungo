@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/model"
+	"github.com/TechFunWay/fungo/core/model"
 
 	"github.com/gin-gonic/gin"
 )

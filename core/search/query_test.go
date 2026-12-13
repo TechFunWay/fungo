@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/apps"
-	"github.com/TechFunWay/appforge/core/refuri"
+	"github.com/TechFunWay/fungo/core/apps"
+	"github.com/TechFunWay/fungo/core/refuri"
 
 	"gorm.io/gorm"
 )

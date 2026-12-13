@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/fungo/core/database"
 
 	"gorm.io/gorm"
 )
@@ -99,7 +99,7 @@ func Render(calendarName string, events []VEvent, now time.Time) string {
 	var b strings.Builder
 	b.WriteString("BEGIN:VCALENDAR\r\n")
 	b.WriteString("VERSION:2.0\r\n")
-	b.WriteString("PRODID:-//TechFunWay//appforge ical//CN\r\n")
+	b.WriteString("PRODID:-//TechFunWay//fungo ical//CN\r\n")
 	b.WriteString("CALSCALE:GREGORIAN\r\n")
 	if calendarName != "" {
 		b.WriteString(line("X-WR-CALNAME", escapeText(calendarName)))

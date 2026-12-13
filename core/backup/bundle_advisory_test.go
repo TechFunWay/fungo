@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/model"
+	"github.com/TechFunWay/fungo/core/model"
 )
 
 // TestBundleAdvisoryTableDoesNotBlockRestore 锁死底座新增表的兼容口径（2026-12-11）：

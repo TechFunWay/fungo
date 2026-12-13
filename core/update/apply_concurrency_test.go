@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 func TestApplyConcurrentCallReturnsWithoutQueuing(t *testing.T) {

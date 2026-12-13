@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * AppForge 家族前端硬约束门禁（纯 Node、零依赖）。
+ * Fungo 家族前端硬约束门禁（纯 Node、零依赖）。
  *
  * 干什么：把一个应用的前端源码扫一遍，命中父仓库定下来的界面硬约束就逐条报出
  * 「文件:行号 + 规则 id」，退出码非 0。规范来源：
@@ -669,7 +669,7 @@ export function run(targets, cwd = process.cwd()) {
 }
 
 const USAGE = [
-  "AppForge 家族前端硬约束门禁",
+  "Fungo 家族前端硬约束门禁",
   "",
   "用法：node scripts/check-web-conventions.mjs [目录或文件...] [选项]",
   "不给参数时默认扫 web/src。",

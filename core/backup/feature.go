@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/TechFunWay/appforge/core/feature"
-	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/fungo/core/feature"
+	"github.com/TechFunWay/fungo/core/logger"
 )
 
 func init() {

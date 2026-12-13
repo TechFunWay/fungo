@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/fungo/core/logger"
 )
 
 type Job struct {

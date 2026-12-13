@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/dbdriver"
 	// 测试里显式导入默认驱动：验证"只要链了 core/database 就一定能连 SQLite"这条承诺。
-	_ "github.com/TechFunWay/appforge/core/dbdriver/drvsqlite"
+	_ "github.com/TechFunWay/fungo/core/dbdriver/drvsqlite"
 
 	"gorm.io/gorm"
 )

@@ -3,7 +3,7 @@ package notify
 // feature.go：通知中心登记成可插拔件。
 
 import (
-	"github.com/TechFunWay/appforge/core/feature"
+	"github.com/TechFunWay/fungo/core/feature"
 )
 
 func init() {

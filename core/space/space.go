@@ -18,8 +18,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/response"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/response"
 )
 
 // 内置三档角色名常量。应用把它们放进自己的 authz.Options.RoleDefaults /

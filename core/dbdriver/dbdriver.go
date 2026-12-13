@@ -6,8 +6,8 @@
 //
 // 与按需装配同一口径：默认只带 SQLite。要连 MySQL / PostgreSQL，应用加一行空白导入：
 //
-//	_ "github.com/TechFunWay/appforge/core/dbdriver/drvmysql"
-//	_ "github.com/TechFunWay/appforge/core/dbdriver/drvpostgres"
+//	_ "github.com/TechFunWay/fungo/core/dbdriver/drvmysql"
+//	_ "github.com/TechFunWay/fungo/core/dbdriver/drvpostgres"
 //
 // 再用启动参数 -db-driver 与 -db-dsn 指定。没导入的驱动启动时明确报「未登记」，绝不悄悄
 // 退回 SQLite——那会把数据写到别的地方，是最坏的一种「容错」。
@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/fungo/core/logger"
 
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"

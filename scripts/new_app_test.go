@@ -26,12 +26,12 @@ func TestNewAppScaffoldDefaultDescriptionAndSelfCheck(t *testing.T) {
 		Port        int    `json:"port"`
 	}
 	readJSON(t, filepath.Join(result.output, "server", "appmanifest.json"), &manifest)
-	wantDesc := display + "：基于 AppForge 底座的应用（登录、权限、审计、备份、实时、统计由底座提供）"
+	wantDesc := display + "：基于 Fungo 底座的应用（登录、权限、审计、备份、实时、统计由底座提供）"
 	if manifest.DisplayName != display || manifest.Desc != wantDesc || manifest.Port != 8921 {
 		t.Fatalf("生成清单不符: %#v", manifest)
 	}
-	if !strings.Contains(result.goLog, "run github.com/TechFunWay/appforge/cmd/gen-manifest -dir .. -write") ||
-		!strings.Contains(result.goLog, "run github.com/TechFunWay/appforge/cmd/gen-manifest -dir .. -check") {
+	if !strings.Contains(result.goLog, "run github.com/TechFunWay/fungo/cmd/gen-manifest -dir .. -write") ||
+		!strings.Contains(result.goLog, "run github.com/TechFunWay/fungo/cmd/gen-manifest -dir .. -check") {
 		t.Fatalf("自检没有调用真实派生器路径:\n%s", result.goLog)
 	}
 	if strings.Contains(result.goLog, "@MOD@") {

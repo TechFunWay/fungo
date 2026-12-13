@@ -23,7 +23,7 @@ import (
 
 const (
 	prefix   = "v1:"
-	aadValue = "appforge:cryptfield:v1"
+	aadValue = "fungo:cryptfield:v1"
 )
 
 // Seal 加密明文。空串原样返回空串（让空列保持空，不做无意义的密文）。

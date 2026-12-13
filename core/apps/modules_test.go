@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/fungo/core/database"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/sqlite"

@@ -8,8 +8,8 @@ package space
 import (
 	"strconv"
 
-	"github.com/TechFunWay/appforge/core/authz"
-	"github.com/TechFunWay/appforge/core/response"
+	"github.com/TechFunWay/fungo/core/authz"
+	"github.com/TechFunWay/fungo/core/response"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

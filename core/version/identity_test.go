@@ -39,7 +39,7 @@ func TestDotPackageNamesNormalize(t *testing.T) {
 func TestUnconfiguredIdentityHasNoReleaseRepo(t *testing.T) {
 	base := Ident
 	defer func() { Ident = base }()
-	Ident = Identity{Name: "appforge-app", DefaultPort: 8080}
+	Ident = Identity{Name: "fungo-app", DefaultPort: 8080}
 	if got := Ident.ReleaseRepo(); got != "" {
 		t.Fatalf("库默认身份不应推出发版仓库，实际 %q", got)
 	}

@@ -5,7 +5,7 @@ package drvpostgres
 // 真库集成测试：**没有 DSN 环境变量就整体跳过**，CI 与日常开发不受影响；
 // 本机用 OrbStack 起实例后显式开启（README「数据库驱动」一节有一行命令）。
 //
-//	AF_TEST_PG_DSN="host=127.0.0.1 port=5433 user=postgres password=afpass dbname=appforge sslmode=disable" \
+//	AF_TEST_PG_DSN="host=127.0.0.1 port=5433 user=postgres password=afpass dbname=fungo sslmode=disable" \
 //	  go test -tags integration ./core/dbdriver/drvpostgres/
 
 import (
@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/dbdriver"
 )
 
 func dsn(t *testing.T) string {

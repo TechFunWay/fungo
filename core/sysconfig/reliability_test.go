@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/fungo/core/database"
 )
 
 func TestUpdateConfigConcurrentFirstWrite(t *testing.T) {

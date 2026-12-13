@@ -19,7 +19,7 @@ import (
 )
 
 // SelfModule 是本仓模块路径。改名时只动这一处 + 目录。
-const SelfModule = "github.com/TechFunWay/appforge"
+const SelfModule = "github.com/TechFunWay/fungo"
 
 // Pkg 是一个 core 件的治理属性。
 type Pkg struct {

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/model"
-	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/model"
+	"github.com/TechFunWay/fungo/core/sysconfig"
 )
 
 // assertNoBundleTxn 断言数据目录里没有遗留恢复事务目录。

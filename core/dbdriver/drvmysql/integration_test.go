@@ -5,7 +5,7 @@ package drvmysql
 // 真库集成测试：**没有 DSN 环境变量就整体跳过**，CI 与日常开发不受影响；
 // 本机用 OrbStack 起实例后显式开启（README「数据库驱动」一节有一行命令）。
 //
-//	AF_TEST_MYSQL_DSN="af:afpass@tcp(127.0.0.1:3307)/appforge?charset=utf8mb4&parseTime=True&loc=Local" \
+//	AF_TEST_MYSQL_DSN="af:afpass@tcp(127.0.0.1:3307)/fungo?charset=utf8mb4&parseTime=True&loc=Local" \
 //	  go test -tags integration ./core/dbdriver/drvmysql/
 
 import (
@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/dbdriver"
 )
 
 func dsn(t *testing.T) string {
@@ -89,7 +89,7 @@ func TestIntegrationMySQL(t *testing.T) {
 // DSN 缺 charset=utf8mb4 必须被驱动拒绝（真机踩过中文写坏的坑）。
 func TestIntegrationMySQLRejectsBadDSN(t *testing.T) {
 	dsn(t)
-	if _, err := dbdriver.Open("mysql", dbdriver.Options{DSN: "af:afpass@tcp(127.0.0.1:3307)/appforge"}); err == nil || !strings.Contains(err.Error(), "utf8mb4") {
+	if _, err := dbdriver.Open("mysql", dbdriver.Options{DSN: "af:afpass@tcp(127.0.0.1:3307)/fungo"}); err == nil || !strings.Contains(err.Error(), "utf8mb4") {
 		t.Fatalf("缺 charset=utf8mb4 的 DSN 必须报错：%v", err)
 	}
 }

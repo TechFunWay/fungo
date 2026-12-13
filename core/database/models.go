@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/model"
+	"github.com/TechFunWay/fungo/core/model"
 
 	"gorm.io/gorm"
 )

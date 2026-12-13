@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/version"
 	"gorm.io/gorm"
 )
 

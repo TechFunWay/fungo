@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/TechFunWay/appforge/core/manifest"
+	"github.com/TechFunWay/fungo/core/manifest"
 )
 
 // 用 medcare 的真实参数渲染整套 fnpack 文件，与 medcare/fnpack/ 逐字节比对。

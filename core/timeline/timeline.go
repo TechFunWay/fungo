@@ -42,8 +42,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/sysconfig"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/TechFunWay/appforge/core/eventbus"
-	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/fungo/core/eventbus"
+	"github.com/TechFunWay/fungo/core/logger"
 
 	"gorm.io/gorm"
 )

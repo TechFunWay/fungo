@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 // setupFakeApp 造一个假的应用目录：二进制 + ui，返回目录路径。

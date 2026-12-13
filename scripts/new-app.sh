@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# new-app.sh —— 生成一个依赖 AppForge 底座的新应用骨架。
+# new-app.sh —— 生成一个依赖 Fungo 底座的新应用骨架。
 #
 # 与 smallgo/scripts/new-app.sh 的区别：那个把框架复制一份当模板，这个只写业务代码，
-# 公共能力通过 go.mod 引用 appforge。
+# 公共能力通过 go.mod 引用 fungo。
 #
 # 用法：
 #   ./scripts/new-app.sh <仓库名> "<显示名>" [默认端口|-] [生成目录] ["<一句话描述>"]
@@ -19,10 +19,10 @@
 # 生成后自动跑 go mod tidy + go build 自检，失败就保留现场并明确报出失败阶段。
 set -euo pipefail
 
-MOD=github.com/TechFunWay/appforge
+MOD=github.com/TechFunWay/fungo
 # 底座版本：发新 tag 后同步这里（父仓库 review 保留项 #7）。
 # 要用**未发版**的底座能力（core/daemon、core/businessconfig、整目录数据包…）时，
-# 按记忆 appforge-library.md 的口径用 APPFORGE_LOCAL=<appforge 目录> 生成本地 replace，
+# 按记忆 fungo-library.md 的口径用 APPFORGE_LOCAL=<fungo 目录> 生成本地 replace，
 # 不要提交 replace，发版时改回正式版本号。
 LIB_VERSION="${LIB_VERSION:-v0.0.6}"
 
@@ -35,7 +35,7 @@ NAME=$1
 DISPLAY=$2
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT=${4:-"$(dirname "$HERE")/$NAME"}
-DESC=${5:-"${DISPLAY}：基于 AppForge 底座的应用（登录、权限、审计、备份、实时、统计由底座提供）"}
+DESC=${5:-"${DISPLAY}：基于 Fungo 底座的应用（登录、权限、审计、备份、实时、统计由底座提供）"}
 
 # 端口家族表在父仓库；脚手架靠它避免撞端口（本机日常实例按 89xx→99xx 换算，表里
 # 出现过的号一律算占用）。
@@ -904,13 +904,13 @@ tpl > "$OUT/CHANGELOG.md" <<"GOSRC"
 
 ### 新增
 
-- 基于 AppForge 底座的首个骨架：条目列表、新建、修改、删除，按用户隔离。
+- 基于 Fungo 底座的首个骨架：条目列表、新建、修改、删除，按用户隔离。
 GOSRC
 
 tpl > "$OUT/README.md" <<"GOSRC"
 # @DISPLAY@（@NAME@）
 
-基于 AppForge 底座的应用：账号与登录、角色权限、系统配置、审计、备份与上传恢复、自更新、
+基于 Fungo 底座的应用：账号与登录、角色权限、系统配置、审计、备份与上传恢复、自更新、
 实时通道、匿名统计都来自依赖 @MOD@，本仓库只有业务代码。
 
 ```bash
@@ -987,7 +987,7 @@ APP := @NAME@
 LDFLAGS := -s -w -X @MOD@/core/version.Version=$(shell cat VERSION) -X @MOD@/core/version.AppName=techfunway-@NAME@
 
 # APPFORGE_DIR：底座仓库的本地位置，用来调前端门禁脚本；换机器时改这里或传变量。
-APPFORGE_DIR ?= ../appforge
+APPFORGE_DIR ?= ../fungo
 
 .PHONY: build build-web build-linux build-all build-docker build-docker-multi fnpack run setup start stop restart status test test-race web-check vet tidy gen check-meta
 # gen：从 server/appmanifest.json（+ CHANGELOG.md）派生 VERSION / app.json / fnpack/manifest
@@ -1066,7 +1066,7 @@ jobs:
           go-version: "1.26"
       - name: 离线内网构建时才需要改写公共库地址
         run: |
-          if [ -n "${APPFORGE_SSH:-}" ]; then git config --global url."$APPFORGE_SSH".insteadOf https://github.com/TechFunWay/appforge; fi
+          if [ -n "${APPFORGE_SSH:-}" ]; then git config --global url."$APPFORGE_SSH".insteadOf https://github.com/TechFunWay/fungo; fi
       - run: cd server && go mod tidy
       - run: cd server && go vet ./...
       - name: 打包元数据与真源一致性门禁
@@ -1076,11 +1076,11 @@ jobs:
         run: cd server && go test -race -count=1 ./...
       - name: 前端硬约束门禁（找不到底座脚本就明确跳过）
         run: |
-          DIR="${APPFORGE_DIR:-../appforge}"
+          DIR="${APPFORGE_DIR:-../fungo}"
           if [ -f "$DIR/scripts/check-web-conventions.mjs" ]; then
             node "$DIR/scripts/check-web-conventions.mjs" web/src
           else
-            echo "跳过前端门禁：把 APPFORGE_DIR 指到 appforge 仓库即可启用"
+            echo "跳过前端门禁：把 APPFORGE_DIR 指到 fungo 仓库即可启用"
           fi
       - name: 桌面交叉编译冒烟（CGO 关掉只验语法与依赖）
         run: |
@@ -1154,8 +1154,8 @@ cat <<"GOSRC"
   3. 未发版能力的引用口径（**重要**）：双入口、启动就绪门禁、core/daemon、core/businessconfig
      都只在底座 main 分支上，还没打 tag。直接按 @LIB@ 生成会拿到旧模板：飞牛包仍是
      「单入口 + 起进程就返回」的老架构。所以要么先发 v0.0.7（并同步这里的 LIB_VERSION），
-     要么用 APPFORGE_LOCAL=$PWD/../appforge 生成、开发期保留 replace，
-     **提交前把 replace 行删掉换成正式版本号引用**（父仓库记忆 appforge-library.md 口径）
+     要么用 APPFORGE_LOCAL=$PWD/../fungo 生成、开发期保留 replace，
+     **提交前把 replace 行删掉换成正式版本号引用**（父仓库记忆 fungo-library.md 口径）
   4. 父仓库建档：.gitignore 第 1 节加一行 <仓库名>/、.agents/apps/<仓库名>.md 档案、
      .agents/requirements/apps/<仓库名>.md 需求清单、.agents/apps/INDEX.md 端口表登记
   5. 建仓与推送：内网 Gitea 建仓（内网身份 + --local），发版库 GitHub/Gitee 用 techfunway 身份；

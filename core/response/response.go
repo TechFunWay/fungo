@@ -3,7 +3,7 @@ package response
 import (
 	"net/http"
 
-	"github.com/TechFunWay/appforge/core/codes"
+	"github.com/TechFunWay/fungo/core/codes"
 
 	"github.com/gin-gonic/gin"
 )

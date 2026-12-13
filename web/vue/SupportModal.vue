@@ -1,5 +1,5 @@
 <!--
-  AppForge 前端模板 · SupportModal.vue（「支持作者」赞赏弹窗）
+  Fungo 前端模板 · SupportModal.vue（「支持作者」赞赏弹窗）
 
   这是什么：
   全应用统一的「支持作者」弹窗，按 2026-12-09 用户定稿的文案与一屏要求做，

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/fungo/core/database"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )

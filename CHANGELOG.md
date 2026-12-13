@@ -1,12 +1,16 @@
-# AppForge 更新日志
+# Fungo 更新日志
 
 ## 未发布（拟 v0.0.7）
 
-> **破坏性变更（改名）**：公共 API 目录 `kit/` 全部改为 `core/`，import 路径从
-> `github.com/TechFunWay/appforge/kit/<件>` 变成 `.../core/<件>`；同时 `core/server` 不再
+> **仓库改名（2026-12-13）**：AppForge 改名为 **Fungo**，Go 模块路径从
+> `github.com/TechFunWay/appforge` 改为 `github.com/TechFunWay/fungo`；
+> 本文件的历史条目保留当时的 AppForge 名称。
+>
+> **破坏性变更（目录改名）**：公共 API 目录 `kit/` 全部改为 `core/`，import 路径从
+> `github.com/TechFunWay/fungo/kit/<件>` 变成 `.../core/<件>`；同时 `core/server` 不再
 > 自动装配可插拔件（见下）。这两条是 v0.0.7 唯一需要应用改代码的地方：
-> 把 `appforge/kit/` 批量替换成 `appforge/core/`，再在 main.go 加一行
-> `_ "github.com/TechFunWay/appforge/preset/standard"` 即完成迁移。
+> 把 `fungo/kit/` 批量替换成 `fungo/core/`，再在 main.go 加一行
+> `_ "github.com/TechFunWay/fungo/preset/standard"` 即完成迁移。
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 

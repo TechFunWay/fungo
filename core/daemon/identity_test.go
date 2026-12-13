@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 // 测试身份：本包所有派生名都由它来，既验证「应用注入什么就得到什么」，

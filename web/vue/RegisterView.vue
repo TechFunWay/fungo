@@ -1,5 +1,5 @@
 <!--
-  AppForge 前端模板片段 · RegisterView.vue（注册页 + 首次使用说明默认折叠）
+  Fungo 前端模板片段 · RegisterView.vue（注册页 + 首次使用说明默认折叠）
 
   这是什么：
   注册页骨架，重点演示两条口径：
@@ -88,7 +88,7 @@ const emit = defineEmits<{
   (e: 'submit', payload: { username: string; password: string }): void
 }>()
 
-const TIP_KEY = 'appforge:register:first-use-tip-open'
+const TIP_KEY = 'fungo:register:first-use-tip-open'
 const username = ref('')
 const password = ref('')
 const confirm = ref('')

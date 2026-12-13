@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"unicode/utf8"
 
-	"github.com/TechFunWay/appforge/core/auth"
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/logger"
-	"github.com/TechFunWay/appforge/core/response"
+	"github.com/TechFunWay/fungo/core/auth"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/response"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

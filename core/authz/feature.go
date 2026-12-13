@@ -7,9 +7,9 @@ package authz
 // 所以这里只负责建表与启动回灌，路由仍由应用在 admin 组上调 RegisterRoutes*。
 
 import (
-	"github.com/TechFunWay/appforge/core/feature"
-	"github.com/TechFunWay/appforge/core/logger"
-	"github.com/TechFunWay/appforge/core/model"
+	"github.com/TechFunWay/fungo/core/feature"
+	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/model"
 )
 
 func init() {

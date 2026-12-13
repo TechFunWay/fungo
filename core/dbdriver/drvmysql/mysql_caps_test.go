@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/dbdriver"
 )
 
 // 没有真库可连时也必须能验的东西：登记名、能力表、缺 DSN 的报错，

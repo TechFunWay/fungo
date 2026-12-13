@@ -1,6 +1,6 @@
 package qrcode
 
-import "github.com/TechFunWay/appforge/core/model"
+import "github.com/TechFunWay/fungo/core/model"
 
 // 本件全部库表的元数据声明（core/model 注册表，2026-12-12 收口）。
 // 固定表名在 init 登记：件被导入即出现在迁移计划与 /api/tables，

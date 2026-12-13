@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/fungo/core/logger"
 )
 
 // Event 是一次领域事实。Topic 形如 "chore.occurrence.completed"，

@@ -3,9 +3,9 @@ package timeline
 // feature.go：家庭时间线登记成可插拔件。
 
 import (
-	"github.com/TechFunWay/appforge/core/eventbus"
-	"github.com/TechFunWay/appforge/core/feature"
-	"github.com/TechFunWay/appforge/core/model"
+	"github.com/TechFunWay/fungo/core/eventbus"
+	"github.com/TechFunWay/fungo/core/feature"
+	"github.com/TechFunWay/fungo/core/model"
 )
 
 func init() {

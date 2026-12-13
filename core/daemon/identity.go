@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 // AppName 返回用于文件名的应用短名：配置文件是 <短名>.config.json、PID 是

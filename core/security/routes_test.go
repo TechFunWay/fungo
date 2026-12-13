@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/auth"
-	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/fungo/core/auth"
+	"github.com/TechFunWay/fungo/core/database"
 )
 
 func uidStr(id uint) string { return strconv.FormatUint(uint64(id), 10) }

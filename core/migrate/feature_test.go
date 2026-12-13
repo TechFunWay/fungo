@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/feature"
+	"github.com/TechFunWay/fungo/core/feature"
 
 	"github.com/gin-gonic/gin"
 )
@@ -69,7 +69,7 @@ func TestAdminAPIFlow(t *testing.T) {
 
 // maskDSN 两种连接串风格的口令都必须抹掉。
 func TestMaskDSN(t *testing.T) {
-	a := maskDSN("af:secretpw@tcp(127.0.0.1:3307)/appforge?charset=utf8mb4")
+	a := maskDSN("af:secretpw@tcp(127.0.0.1:3307)/fungo?charset=utf8mb4")
 	if strings.Contains(a, "secretpw") {
 		t.Fatalf("mysql 口令泄露: %s", a)
 	}

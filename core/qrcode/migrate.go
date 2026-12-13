@@ -3,8 +3,8 @@ package qrcode
 import (
 	"fmt"
 
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/logger"
 
 	"gorm.io/gorm"
 )

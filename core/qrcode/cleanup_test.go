@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/apps"
-	"github.com/TechFunWay/appforge/core/scheduler"
+	"github.com/TechFunWay/fungo/core/apps"
+	"github.com/TechFunWay/fungo/core/scheduler"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

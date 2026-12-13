@@ -1,5 +1,5 @@
 /**
- * AppForge 统一响应解包（无框架、零依赖）。
+ * Fungo 统一响应解包（无框架、零依赖）。
  *
  * 输入 fetch 的 status 与 bodyText，输出 { ok, code, message, data, action }，
  * 让家族各应用共用同一套「这次请求到底成没成功、该跟用户说什么」的判定口径。

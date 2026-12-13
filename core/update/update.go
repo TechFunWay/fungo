@@ -21,8 +21,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/TechFunWay/appforge/core/response"
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/response"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 const cacheTTL = 24 * time.Hour

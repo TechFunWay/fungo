@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 // ConfigLookup 按键读取系统配置；生产实现是 sysconfig.GetConfig(db, key, 0)，
@@ -108,8 +108,8 @@ func releaseRepo() string {
 		return repo
 	}
 	// ldflags 只覆盖 version.AppName 的旧接入仍保留家族仓库推导；库自带
-	// appforge-app 占位身份是例外，不能拿它对外请求一个不存在的仓库。
-	if repo := RepoName(); repo != "" && repo != "appforge-app" {
+	// fungo-app 占位身份是例外，不能拿它对外请求一个不存在的仓库。
+	if repo := RepoName(); repo != "" && repo != "fungo-app" {
 		return "TechFunWay/" + repo
 	}
 	return ""

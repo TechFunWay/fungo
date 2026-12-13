@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/logger"
-	"github.com/TechFunWay/appforge/core/refuri"
+	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/refuri"
 
 	"gorm.io/gorm"
 )

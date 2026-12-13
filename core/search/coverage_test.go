@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/refuri"
+	"github.com/TechFunWay/fungo/core/refuri"
 
 	"github.com/gin-gonic/gin"
 )

@@ -10,10 +10,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"github.com/TechFunWay/appforge/core/audit"
-	"github.com/TechFunWay/appforge/core/config"
-	"github.com/TechFunWay/appforge/core/response"
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/audit"
+	"github.com/TechFunWay/fungo/core/config"
+	"github.com/TechFunWay/fungo/core/response"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 // RegisterAdminRoutes 挂载管理员更新接口，并记住运行时依赖供自动更新任务使用。

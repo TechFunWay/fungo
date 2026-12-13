@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/apps"
-	"github.com/TechFunWay/appforge/core/config"
+	"github.com/TechFunWay/fungo/core/apps"
+	"github.com/TechFunWay/fungo/core/config"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )

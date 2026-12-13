@@ -9,8 +9,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/TechFunWay/appforge/core/scheduler"
-	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/scheduler"
+	"github.com/TechFunWay/fungo/core/sysconfig"
 )
 
 func preserveAutoBackupDeps(t *testing.T) {

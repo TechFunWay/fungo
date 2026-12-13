@@ -4,8 +4,8 @@ package businessconfig
 // 之前这些动作写死在 core/server 里，导致"只想用备份"的应用也被迫背上业务配置表。
 
 import (
-	"github.com/TechFunWay/appforge/core/feature"
-	"github.com/TechFunWay/appforge/core/model"
+	"github.com/TechFunWay/fungo/core/feature"
+	"github.com/TechFunWay/fungo/core/model"
 
 	"gorm.io/gorm"
 )

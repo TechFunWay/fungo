@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/logger"
-	"github.com/TechFunWay/appforge/core/scheduler"
-	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/scheduler"
+	"github.com/TechFunWay/fungo/core/sysconfig"
 
 	"gorm.io/gorm"
 )

@@ -4,14 +4,14 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/response"
-	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/response"
+	"github.com/TechFunWay/fungo/core/sysconfig"
 )
 
 // HandleBootstrap 把 SPA 首屏必需的公开配置、初始化状态和当前会话合成一次请求。
 // fnOS 模式下附带真实服务端口；不返回隐式网关身份或 session_source，保持
-// AppForge「飞牛身份只在用户显式确认后使用」的边界。
+// Fungo「飞牛身份只在用户显式确认后使用」的边界。
 func HandleBootstrap(db *gorm.DB, fnOSApp bool, servicePort string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		configs, err := sysconfig.GetPublicConfigs(db)

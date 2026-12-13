@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/eventbus"
+	"github.com/TechFunWay/fungo/core/eventbus"
 )
 
 func TestInstallMirrorsEvents(t *testing.T) {

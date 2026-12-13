@@ -1,5 +1,5 @@
 <!--
-  AppForge 前端模板 · LoginView.vue（登录页）
+  Fungo 前端模板 · LoginView.vue（登录页）
 
   这是什么：
   家族统一登录页骨架，把两条硬约束做成模板里改不掉的写法：

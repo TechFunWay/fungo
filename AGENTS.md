@@ -1,7 +1,7 @@
-# AppForge（appforge）
+# Fungo（fungo）
 
 - 定位：TechFunWay 家族的 **Go 应用底座库**，不是可部署应用；不监听端口、不打飞牛包、不发 Docker 镜像。
-- 模块：`github.com/TechFunWay/appforge`，Go 1.26，公共 API 全在 `core/` 下。
+- 模块：`github.com/TechFunWay/fungo`，Go 1.26，公共 API 全在 `core/` 下。
 - 来源：2026-11-13 从 `smallgo/server` 基线分叉（**分叉时点**数字：21 个包、7,020 非测试行；
   2026-12-12 实际为 43 个 `core/*` 包（含驱动层 4 个与迁移引擎）），除下表外代码原样保留；
   **`smallgo` 仓库本身不做任何改动**，9 个存量应用也不迁移。
@@ -11,13 +11,13 @@
 | 位置 | 改动 | 原因 |
 |---|---|---|
 | `core/version/identity.go` | 新增 `Identity` 与 `Configure` | 库不内置应用身份：端口、网关前缀、数据库文件名、发版仓库改由应用注入 |
-| `core/version/version.go` | `AppName` 默认值由 `smallgo` 改为 `appforge-app` | 同上；仍可用 ldflags 覆盖 |
+| `core/version/version.go` | `AppName` 默认值由 `smallgo` 改为 `fungo-app` | 同上；仍可用 ldflags 覆盖 |
 | `core/config/config.go` | 三处默认值改读 `version.Ident`；帮助文案参数化 | 去掉 8900、`/app/techfunway-smallgo`、`smallgo.db` 硬编码 |
 | `core/backup/backup.go` | 回退库文件名改用 `version.Ident.DBFileName()` | 同上 |
 | `core/update/update.go` | `CheckURL` 由身份推导，推不出时返回空串 | 库不该假装自己有发版仓库 |
 | `core/sysconfig` | `ConfigDef.DefaultFunc` + `DefaultValue()`，四处读取点改用 | **包 init() 早于应用 Configure**，`site_title` 会把占位身份写进数据库（已复现并修复） |
 | `core/manifest` + `cmd/gen-manifest` | 新增（2026-11-15） | 应用清单 `appmanifest.json` 做身份与打包元数据唯一真源；VERSION / app.json / fnpack/manifest 派生 + CI 一致性门禁 |
-| 2026-11-27 审查改进 | 安全、备份、统计、SSE、迁移配置、自更新与脚手架成组修复 | 依据现有应用实测与公开 API 探针；完整清单见父仓库 `docs/appforge-review-2026-11-27.md`，当前未发布 |
+| 2026-11-27 审查改进 | 安全、备份、统计、SSE、迁移配置、自更新与脚手架成组修复 | 依据现有应用实测与公开 API 探针；完整清单见父仓库 `docs/fungo-review-2026-11-27.md`，当前未发布 |
 | `core/qrcode` | 2026-12-11 改掉「逐请求永久留存原文」：默认只存 sha256 前 8 位指纹 + 字节数 + 尺寸，原文留存改成 `qrcode_retain_content` 开关（默认关；打开后也有默认 7 天、硬上限 30 天），并按 `core/audit` 模式挂清理任务 | 仍是「怎么写业务模块」的范本，且顺手示范「留存必须有保留期」 |
 | `examples/minimal` | 新增 | 演示注入身份 + 空白导入注册模块 |
 | 全仓 | `gofmt -w` | 基线有 3 个文件未过 gofmt，本仓库要求为零 |
@@ -37,7 +37,7 @@ make run                     # 起 examples/minimal，默认 8080
 
 ## 约定
 
-- 提交备注：全中文 `类型(AppForge)：备注`，两字类型，按父仓库 `commit-notes` 技能。
+- 提交备注：全中文 `类型(Fungo)：备注`，两字类型，按父仓库 `commit-notes` 技能。
 - 新增公共能力先判「业务无关吗」，无关才进 `core/`，同时更新 README 包清单。
 - 任何默认值涉及应用身份（名字/端口/前缀/仓库）一律走 `version.Identity`，不许写死。
 - **应用元数据唯一真源是 `appmanifest.json`**（`core/manifest`）：运行时 `MustParse().Inject()`，

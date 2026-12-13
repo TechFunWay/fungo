@@ -23,7 +23,7 @@ import {
  * 夹具写成临时目录里的真实文件，走 run() 全流程，避免只测内部函数却漏了文件遍历与行号映射。
  */
 
-const FIXTURE_ROOT = join(tmpdir(), "appforge-web-conventions-" + process.pid)
+const FIXTURE_ROOT = join(tmpdir(), "fungo-web-conventions-" + process.pid)
 
 /** 把源码写成夹具文件，返回可直接喂给 run() 的 cwd 与相对路径。 */
 function fixture(name, source) {

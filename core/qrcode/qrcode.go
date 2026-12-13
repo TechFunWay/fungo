@@ -2,7 +2,7 @@
 // 注册模型、贡献一次性数据迁移、挂公开与管理端路由、读系统配置、挂后台清理任务
 // 五个扩展点。抄这个包起新模块时，请连同下面这段留存口径一起抄走。
 //
-// 数据留存口径（2026-12-11 定，父仓库 appforge 审查保留项 #5）：
+// 数据留存口径（2026-12-11 定，父仓库 fungo 审查保留项 #5）：
 //
 //	默认**不留存请求原文**。每次出图只落 sha256(content) 十六进制前 8 位指纹、
 //	原文字节数、出图尺寸与时间；要留原文必须由管理员显式打开 qrcode_retain_content，
@@ -26,10 +26,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/apps"
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/logger"
-	"github.com/TechFunWay/appforge/core/response"
+	"github.com/TechFunWay/fungo/core/apps"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/response"
 
 	"github.com/gin-gonic/gin"
 	"github.com/skip2/go-qrcode"

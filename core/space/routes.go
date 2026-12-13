@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/response"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/response"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

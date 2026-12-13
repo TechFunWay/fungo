@@ -12,8 +12,8 @@ package backup
 import (
 	"fmt"
 
-	"github.com/TechFunWay/appforge/core/dbdriver"
-	"github.com/TechFunWay/appforge/core/dbdriver/drvsqlite"
+	"github.com/TechFunWay/fungo/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/dbdriver/drvsqlite"
 
 	"gorm.io/gorm"
 )

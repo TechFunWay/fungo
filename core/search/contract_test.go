@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/fungo/core/database"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"

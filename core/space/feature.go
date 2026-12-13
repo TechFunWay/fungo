@@ -3,7 +3,7 @@ package space
 // feature.go：空间域登记成可插拔件（需要空间语义的应用才 import）。
 
 import (
-	"github.com/TechFunWay/appforge/core/feature"
+	"github.com/TechFunWay/fungo/core/feature"
 )
 
 func init() {

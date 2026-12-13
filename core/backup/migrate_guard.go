@@ -16,12 +16,12 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/TechFunWay/appforge/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/dbdriver"
 
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/logger"
-	"github.com/TechFunWay/appforge/core/sysconfig"
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/version"
 
 	"gorm.io/gorm"
 )

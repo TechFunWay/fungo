@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/config"
-	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/config"
+	"github.com/TechFunWay/fungo/core/sysconfig"
 )
 
 func TestMissingStaticAssetDoesNotReturnSPA(t *testing.T) {

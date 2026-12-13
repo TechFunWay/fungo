@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/auth"
+	"github.com/TechFunWay/fungo/core/auth"
 )
 
 var vRaw = [3]string{"First Answer", "第二个答案", "3rd-answer!"}

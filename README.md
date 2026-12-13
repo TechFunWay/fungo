@@ -1,4 +1,4 @@
-# AppForge
+# Fungo
 
 > 一个 Go import 就带上：账号与 JWT 登录、角色权限、空间域与成员、系统配置、审计日志、数据库备份与上传恢复、
 > 版本检查与应用自更新、实时通道（SSE）、定时任务与周期规则、领域事件总线、通知中心、iCal 订阅、字段加密、
@@ -12,7 +12,7 @@ TechFunWay 家族现有 19 个应用目录（含门户 techfunway-web 与内容�
 与基线同源的代码合计约 4.9 万行，占这 9 个应用后端代码的 **47%**。改一处公共逻辑要改 9 遍，
 漂移靠 `check-sync.sh` 人工比对。
 
-AppForge 把同一批能力改成**依赖**：应用只写业务包，公共部分 `go get` 进来。它从 smallgo 基线分叉而来，
+Fungo 把同一批能力改成**依赖**：应用只写业务包，公共部分 `go get` 进来。它从 smallgo 基线分叉而来，
 **smallgo 与 9 个存量应用一律不迁移**，新应用从这里起步。
 
 ## 快速开始
@@ -20,7 +20,7 @@ AppForge 把同一批能力改成**依赖**：应用只写业务包，公共部�
 ```bash
 mkdir -p notes/server && cd notes/server
 go mod init notes/server
-go get github.com/TechFunWay/appforge@latest
+go get github.com/TechFunWay/fungo@latest
 ```
 
 写完 `main.go` 之后**必须先 `go mod tidy`**：库的传递依赖（Gin、GORM 等）要由它写进本应用的 `go.mod`
@@ -32,11 +32,11 @@ package main
 import (
 	_ "embed"
 
-	"github.com/TechFunWay/appforge/core/config"
-	"github.com/TechFunWay/appforge/core/manifest"
-	"github.com/TechFunWay/appforge/core/server"
+	"github.com/TechFunWay/fungo/core/config"
+	"github.com/TechFunWay/fungo/core/manifest"
+	"github.com/TechFunWay/fungo/core/server"
 
-	_ "github.com/TechFunWay/appforge/core/qrcode" // 空白导入即注册业务模块
+	_ "github.com/TechFunWay/fungo/core/qrcode" // 空白导入即注册业务模块
 )
 
 //go:embed appmanifest.json
@@ -57,7 +57,7 @@ func main() {
 与 CI 里挂了 `gen-manifest -check` 门禁）：
 
 ```bash
-go run github.com/TechFunWay/appforge/cmd/gen-manifest -dir . -write
+go run github.com/TechFunWay/fungo/cmd/gen-manifest -dir . -write
 ```
 
 完整可跑示例见 `examples/minimal`：
@@ -135,11 +135,11 @@ curl -s localhost:8080/api/version
 // 默认：SQLite，什么都不用改（core/database 已内置该驱动）
 
 // 换 PostgreSQL：main.go 加一行空白导入 + 两个启动参数
-import _ "github.com/TechFunWay/appforge/core/dbdriver/drvpostgres"
+import _ "github.com/TechFunWay/fungo/core/dbdriver/drvpostgres"
 //   <应用> -db-driver postgres -db-dsn "host=127.0.0.1 port=5432 user=app password=… dbname=app sslmode=disable"
 
 // 换 MySQL：同理（DSN 必须带 charset=utf8mb4，否则中文写坏，驱动会直接拒绝启动）
-import _ "github.com/TechFunWay/appforge/core/dbdriver/drvmysql"
+import _ "github.com/TechFunWay/fungo/core/dbdriver/drvmysql"
 //   <应用> -db-driver mysql -db-dsn "app:pass@tcp(127.0.0.1:3306)/app?charset=utf8mb4&parseTime=True&loc=Local"
 ```
 
@@ -172,13 +172,13 @@ Failed to connect database: 驱动未登记：postgres（本次构建登记的�
 
 ```bash
 # 一次性起实例
-docker run -d --name af-pg -e POSTGRES_PASSWORD=afpass -e POSTGRES_DB=appforge -p 5433:5432 postgres:16-alpine
-docker run -d --name af-mysql -e MYSQL_ROOT_PASSWORD=afpass -e MYSQL_DATABASE=appforge \
+docker run -d --name af-pg -e POSTGRES_PASSWORD=afpass -e POSTGRES_DB=fungo -p 5433:5432 postgres:16-alpine
+docker run -d --name af-mysql -e MYSQL_ROOT_PASSWORD=afpass -e MYSQL_DATABASE=fungo \
   -e MYSQL_USER=af -e MYSQL_PASSWORD=afpass -p 3307:3306 mysql:8.0
 # 跑集成
-AF_TEST_MYSQL_DSN="af:afpass@tcp(127.0.0.1:3307)/appforge?charset=utf8mb4&parseTime=True&loc=Local" \
+AF_TEST_MYSQL_DSN="af:afpass@tcp(127.0.0.1:3307)/fungo?charset=utf8mb4&parseTime=True&loc=Local" \
   go test -tags integration ./core/dbdriver/drvmysql/
-AF_TEST_PG_DSN="host=127.0.0.1 port=5433 user=postgres password=afpass dbname=appforge sslmode=disable" \
+AF_TEST_PG_DSN="host=127.0.0.1 port=5433 user=postgres password=afpass dbname=fungo sslmode=disable" \
   go test -tags integration ./core/dbdriver/drvpostgres/
 ```
 
@@ -216,15 +216,15 @@ Go 的按需发生在 **import 图**，与仓库数量无关：没被 import 的
 ```go
 // 想要全家桶（家族新应用的默认形态）：一行
 import (
-	_ "github.com/TechFunWay/appforge/preset/standard"
-	"github.com/TechFunWay/appforge/core/server"
+	_ "github.com/TechFunWay/fungo/preset/standard"
+	"github.com/TechFunWay/fungo/core/server"
 )
 
 // 只想要其中几件：删掉上面那行，按需空白导入
 import (
-	_ "github.com/TechFunWay/appforge/core/backup"
-	_ "github.com/TechFunWay/appforge/core/search"
-	"github.com/TechFunWay/appforge/core/server"
+	_ "github.com/TechFunWay/fungo/core/backup"
+	_ "github.com/TechFunWay/fungo/core/search"
+	"github.com/TechFunWay/fungo/core/server"
 )
 ```
 
@@ -336,19 +336,19 @@ func init() {
 
 ## 从内网 Git 服务取代码（可选）
 
-本仓库在 GitHub 公开，`go get github.com/TechFunWay/appforge` 开箱即用，**正常情况什么都不用配**。
+本仓库在 GitHub 公开，`go get github.com/TechFunWay/fungo` 开箱即用，**正常情况什么都不用配**。
 
 只有两种情况需要一条地址改写：库还没公开的过渡期，或要在离线的内网 Git 服务上取代码。
 把 `<gitea-host>` 换成你自己的内网地址（库自身与各应用的 import、`go.mod` 都不用改）：
 
 ```bash
 go env -w GOPRIVATE=github.com/TechFunWay/* GOSUMDB=off GOPROXY=direct
-git config --global url."ssh://git@<gitea-host>/org/appforge".insteadOf \
-  "https://github.com/TechFunWay/appforge"
+git config --global url."ssh://git@<gitea-host>/org/fungo".insteadOf \
+  "https://github.com/TechFunWay/fungo"
 ```
 
 > 为什么不能把自建 Git 的带端口地址直接写成模块路径：Go 的模块路径**不允许带端口**，
-> 形如 `192.0.2.10:9080/org/appforge` 会直接报 `malformed module path: invalid char ':'`。
+> 形如 `192.0.2.10:9080/org/fungo` 会直接报 `malformed module path: invalid char ':'`。
 所以路径固定用 GitHub 形式，物理来源靠 `insteadOf` 切换——开源前后应用侧代码零改动。
 
 
@@ -361,7 +361,7 @@ git config --global url."ssh://git@<gitea-host>/org/appforge".insteadOf \
 
 ## 与 smallgo 的关系
 
-| | smallgo | AppForge |
+| | smallgo | Fungo |
 |---|---|---|
 | 定位 | 家族**模板**：复制出新应用 | 家族**依赖**：`go get` 进应用 |
 | 存量 9 个应用 | 继续按它的基线维护 | 不要求迁移 |

@@ -6,8 +6,8 @@ package stats
 // 关掉整个件比关掉上报更彻底——不需要统计的应用应当连包都不 import。
 
 import (
-	"github.com/TechFunWay/appforge/core/feature"
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/feature"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 func init() {

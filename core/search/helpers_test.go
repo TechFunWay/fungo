@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/apps"
+	"github.com/TechFunWay/fungo/core/apps"
 	"github.com/gin-gonic/gin"
 
-	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/fungo/core/database"
 
 	"gorm.io/gorm"
 )

@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 func TestPickFPKAsset(t *testing.T) {
@@ -205,8 +205,8 @@ func TestBuiltInChannelsRejectPlaceholderIdentity(t *testing.T) {
 		version.Ident, version.AppName, checkClient = origIdent, origAppName, origClient
 	})
 	t.Setenv("UPDATE_REPO", "")
-	version.Ident = version.Identity{Name: "appforge-app", DisplayName: "示例"}
-	version.AppName = "appforge-app"
+	version.Ident = version.Identity{Name: "fungo-app", DisplayName: "示例"}
+	version.AppName = "fungo-app"
 	var calls atomic.Int32
 	checkClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		calls.Add(1)

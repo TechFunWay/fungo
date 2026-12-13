@@ -1,5 +1,5 @@
 /**
- * AppForge 前端纯策略：支持作者提示频次与按目标版本关闭的提醒。
+ * Fungo 前端纯策略：支持作者提示频次与按目标版本关闭的提醒。
  * 不依赖 Vue/Pinia/DOM，可在浏览器、Node 或单元测试中复用。
  */
 
@@ -24,7 +24,7 @@ const defaultStorage = () => {
 const normalizeVersion = (version) => String(version ?? "").trim();
 
 const createNamespacedStorage = (appID, storage) => {
-  const prefix = "appforge:" + String(appID) + ":";
+  const prefix = "fungo:" + String(appID) + ":";
   const target = storage || defaultStorage();
   return {
     get(key) {

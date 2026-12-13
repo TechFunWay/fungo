@@ -3,10 +3,10 @@ package database
 import (
 	"sync"
 
-	"github.com/TechFunWay/appforge/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/dbdriver"
 	// 默认驱动必须常驻：core/database 空白导入它，用 InitDB 与测试的既有代码一行都不用改。
 	// MySQL / PostgreSQL 反过来——不导入就不链接（见 core/dbdriver 包注释）。
-	_ "github.com/TechFunWay/appforge/core/dbdriver/drvsqlite"
+	_ "github.com/TechFunWay/fungo/core/dbdriver/drvsqlite"
 
 	"gorm.io/gorm"
 )

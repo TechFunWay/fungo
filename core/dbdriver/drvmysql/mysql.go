@@ -2,7 +2,7 @@
 //
 // 用法：
 //
-//	import _ "github.com/TechFunWay/appforge/core/dbdriver/drvmysql"
+//	import _ "github.com/TechFunWay/fungo/core/dbdriver/drvmysql"
 //	<应用> -db-driver mysql -db-dsn "app:pass@tcp(127.0.0.1:3306)/app?charset=utf8mb4&parseTime=True&loc=Local"
 //
 // 与 SQLite 的三处实质差别（改代码前先看这里）：
@@ -23,7 +23,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/TechFunWay/appforge/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/dbdriver"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"

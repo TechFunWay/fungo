@@ -6,7 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"github.com/TechFunWay/appforge/core/response"
+	"github.com/TechFunWay/fungo/core/response"
 )
 
 func handleGetPublicConfigs(db *gorm.DB) gin.HandlerFunc {

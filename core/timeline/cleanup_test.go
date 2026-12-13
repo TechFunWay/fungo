@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/scheduler"
+	"github.com/TechFunWay/fungo/core/scheduler"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"

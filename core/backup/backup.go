@@ -19,14 +19,14 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"github.com/TechFunWay/appforge/core/audit"
-	"github.com/TechFunWay/appforge/core/config"
-	"github.com/TechFunWay/appforge/core/dbdriver"
-	"github.com/TechFunWay/appforge/core/logger"
-	"github.com/TechFunWay/appforge/core/response"
-	"github.com/TechFunWay/appforge/core/scheduler"
-	"github.com/TechFunWay/appforge/core/sysconfig"
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/audit"
+	"github.com/TechFunWay/fungo/core/config"
+	"github.com/TechFunWay/fungo/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/response"
+	"github.com/TechFunWay/fungo/core/scheduler"
+	"github.com/TechFunWay/fungo/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 const dirName = "backups"

@@ -10,16 +10,16 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/version"
 	"gorm.io/gorm"
 )
 
 // fallbackTableName 是身份尚未 Configure 时使用的中性表名。
 // 例：单元测试直接 import 本包（没有应用 main）；或极少数应用启动顺序把 Migrate 放到了
 // manifest.Inject / version.Configure 之前——本仓库不允许这种写法，但也不能因为写错顺序就崩。
-// 表名用中性 appforge_ 前缀，方便一眼看出「这里身份没配置」，不与应用真实表混。
-const fallbackTableName = "appforge_business_configs"
+// 表名用中性 fungo_ 前缀，方便一眼看出「这里身份没配置」，不与应用真实表混。
+const fallbackTableName = "fungo_business_configs"
 
 // tableNamePattern 是 SQL 标识符的宽松白名单：小写字母开头，只含 [a-z0-9_]，长度 4~63。
 // 应用短名（version.Ident.ShortName()）经 sanitizeIdent 后一定满足这个规则；
@@ -31,14 +31,14 @@ var tableNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{2,62}$`)
 // 规则（优先级从高到低）：
 //  1. 应用短名（version.Ident.ShortName()，已去掉 techfunway- 前缀）规范化后作前缀，
 //     拼上 _business_configs——与首个应用的 <短名>_business_configs 命名保持一致；
-//  2. 短名为空、身份仍是库默认 appforge-app，或规范化结果不合 SQL 标识符白名单，
-//     回退到中性表名 appforge_business_configs。
+//  2. 短名为空、身份仍是库默认 fungo-app，或规范化结果不合 SQL 标识符白名单，
+//     回退到中性表名 fungo_business_configs。
 //
 // 每次调用现读现算：绝不能在包 init() 里调，也不能把结果缓存进变量后长期复用——
 // 身份可能在 init 之后才被 Configure（这是底座默认值规矩的一部分）。
 func TableName() string {
 	short := version.Ident.ShortName()
-	if short == "" || short == "appforge-app" {
+	if short == "" || short == "fungo-app" {
 		return fallbackTableName
 	}
 	candidate := sanitizeIdent(short) + "_business_configs"
@@ -100,7 +100,7 @@ func RegisterModels() {
 //   - 库里已有的 key 一律不覆盖 value（管理员改过就永久保留，不追溯改写历史数据）；
 //   - 库里没有的 key 用 DefaultValue 补种；
 //   - 只补种已注册（RegisterDefaults）过的 key，注册之外的历史遗留 key 不动；
-//   - 若身份未 Configure，走中性表名 appforge_business_configs，不污染真实应用的表。
+//   - 若身份未 Configure，走中性表名 fungo_business_configs，不污染真实应用的表。
 func Migrate(db *gorm.DB) error {
 	if db == nil {
 		return fmt.Errorf("businessconfig: Migrate 传入 db 为空")

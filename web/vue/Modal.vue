@@ -1,5 +1,5 @@
 <!--
-  AppForge 前端模板 · Modal.vue（通用弹窗外壳）
+  Fungo 前端模板 · Modal.vue（通用弹窗外壳）
 
   这是什么：
   表单/详情类弹窗的通用外壳，替代原生 prompt() 与「自己每页写一个 fixed div」。

@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/auth"
-	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/fungo/core/auth"
+	"github.com/TechFunWay/fungo/core/database"
 
 	"gorm.io/gorm"
 )

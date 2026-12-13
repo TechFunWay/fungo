@@ -5,8 +5,8 @@ package update
 // 这里只把"要不要挂管理面、要不要结算上次更新"变成可插拔的决定。
 
 import (
-	"github.com/TechFunWay/appforge/core/feature"
-	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/fungo/core/feature"
+	"github.com/TechFunWay/fungo/core/logger"
 )
 
 func init() {

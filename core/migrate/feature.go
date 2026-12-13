@@ -18,10 +18,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/TechFunWay/appforge/core/dbdriver"
-	"github.com/TechFunWay/appforge/core/feature"
-	"github.com/TechFunWay/appforge/core/logger"
-	"github.com/TechFunWay/appforge/core/response"
+	"github.com/TechFunWay/fungo/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/feature"
+	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/response"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

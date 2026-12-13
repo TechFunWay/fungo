@@ -1,5 +1,5 @@
 <!--
-  AppForge 前端模板 · Toast.vue（轻提示 + 队列）
+  Fungo 前端模板 · Toast.vue（轻提示 + 队列）
 
   这是什么：
   全局一次性提示，替代 alert()。父仓库硬约束禁用原生弹窗

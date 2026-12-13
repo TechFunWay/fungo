@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/auth"
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/response"
-	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/auth"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/response"
+	"github.com/TechFunWay/fungo/core/sysconfig"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )

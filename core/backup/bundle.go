@@ -38,19 +38,19 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
-	"github.com/TechFunWay/appforge/core/audit"
-	"github.com/TechFunWay/appforge/core/config"
-	"github.com/TechFunWay/appforge/core/dbdriver"
-	"github.com/TechFunWay/appforge/core/logger"
-	"github.com/TechFunWay/appforge/core/model"
-	"github.com/TechFunWay/appforge/core/response"
-	"github.com/TechFunWay/appforge/core/sysconfig"
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/audit"
+	"github.com/TechFunWay/fungo/core/config"
+	"github.com/TechFunWay/fungo/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/model"
+	"github.com/TechFunWay/fungo/core/response"
+	"github.com/TechFunWay/fungo/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 const (
 	// BundleFormat 是 manifest.format 的固定值；恢复时用它拒绝非本工具产出的归档。
-	BundleFormat = "appforge-data-bundle"
+	BundleFormat = "fungo-data-bundle"
 	// BundleFormatVersion 是当前实现读写的归档格式版本（只增不减，读侧按版本兼容）。
 	BundleFormatVersion = 1
 	// BundleManifestPath 是归档内清单的固定路径，也是唯一的包级元数据来源。
@@ -823,7 +823,7 @@ func validateBundleManifest(m *BundleManifest) error {
 		return errors.New("manifest 为空")
 	}
 	if m.Format != BundleFormat {
-		return fmt.Errorf("不是 AppForge 数据包（format=%q）", m.Format)
+		return fmt.Errorf("不是 Fungo 数据包（format=%q）", m.Format)
 	}
 	if m.FormatVersion < 1 || m.FormatVersion > BundleFormatVersion {
 		return fmt.Errorf("数据包格式版本 %d 不受支持（当前最高 %d）", m.FormatVersion, BundleFormatVersion)
@@ -974,7 +974,7 @@ func verifyBundleArchive(archivePath string) (*BundleManifest, error) {
 		}
 		dst := ""
 		if entry.Name == manifest.Database.Path {
-			tmp, tmpErr := os.CreateTemp("", "appforge-bundle-db-*")
+			tmp, tmpErr := os.CreateTemp("", "fungo-bundle-db-*")
 			if tmpErr != nil {
 				return nil, fmt.Errorf("创建主库校验临时文件失败: %w", tmpErr)
 			}

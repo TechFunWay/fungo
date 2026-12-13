@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/eventbus"
-	"github.com/TechFunWay/appforge/core/response"
-	"github.com/TechFunWay/appforge/core/space"
+	"github.com/TechFunWay/fungo/core/eventbus"
+	"github.com/TechFunWay/fungo/core/response"
+	"github.com/TechFunWay/fungo/core/space"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

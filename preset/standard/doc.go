@@ -5,14 +5,14 @@
 // 用法：
 //
 //	import (
-//		_ "github.com/TechFunWay/appforge/preset/standard"
-//		_ "github.com/TechFunWay/appforge/preset/standard"  // 一行拿到默认全套
+//		_ "github.com/TechFunWay/fungo/preset/standard"
+//		_ "github.com/TechFunWay/fungo/preset/standard"  // 一行拿到默认全套
 //	)
 //
 // 不要全家桶怎么办：删掉这一行，改成只空白导入用得上的件，例如
 //
-//	_ "github.com/TechFunWay/appforge/core/backup"
-//	_ "github.com/TechFunWay/appforge/core/search"
+//	_ "github.com/TechFunWay/fungo/core/backup"
+//	_ "github.com/TechFunWay/fungo/core/search"
 //
 // 那么其余件既不会建表、也不会挂路由，更不会进二进制（Go 的按需发生在
 // import 图，与仓库数量无关）。

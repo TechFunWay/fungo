@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/sysconfig"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"

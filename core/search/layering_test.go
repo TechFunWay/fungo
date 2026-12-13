@@ -70,11 +70,11 @@ func TestImportsRespectLayering(t *testing.T) {
 		}
 		for _, line := range strings.Split(string(raw), "\n") {
 			trimmed := strings.TrimSpace(line)
-			if !strings.HasPrefix(trimmed, importQuote+"github.com/TechFunWay/appforge/") {
+			if !strings.HasPrefix(trimmed, importQuote+"github.com/TechFunWay/fungo/") {
 				continue
 			}
 			path := strings.Trim(trimmed, importQuote)
-			const head = "github.com/TechFunWay/appforge/"
+			const head = "github.com/TechFunWay/fungo/"
 			if !strings.HasPrefix(path, head) {
 				continue
 			}

@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 // Scope identifies who a config belongs to: the whole installation (system,

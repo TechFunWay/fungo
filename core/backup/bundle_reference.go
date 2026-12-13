@@ -29,7 +29,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/fungo/core/logger"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"

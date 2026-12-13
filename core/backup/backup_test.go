@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/config"
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/config"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/sysconfig"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

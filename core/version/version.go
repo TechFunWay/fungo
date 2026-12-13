@@ -10,7 +10,7 @@ var (
 	Version   = "dev"
 	BuildTime = "unknown"
 	GitCommit = "unknown"
-	AppName   = "appforge-app"
+	AppName   = "fungo-app"
 )
 
 func GetVersion() map[string]string {

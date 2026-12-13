@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/config"
-	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/config"
+	"github.com/TechFunWay/fungo/core/sysconfig"
 
 	"github.com/gin-gonic/gin"
 )

@@ -1,4 +1,4 @@
-# AppForge 前端公共件
+# Fungo 前端公共件
 
 分两类，**都不引第三方依赖**：
 
@@ -68,7 +68,7 @@
 - `createSupportPromptPolicy({appID, storage, legacy})`：永久「已支持」与「当前版本已提示」分离；
   关闭 / 暂不支持 / 手动打开只记当前版本；升级后可再自动提示一次。
 - `createVersionedDismissal({appID, channel, storage})`：按目标版本关闭提醒，关 v1 不影响 v2。
-- 键统一带 `appforge:<appID>:` 命名空间；存储异常安全降级。
+- 键统一带 `fungo:<appID>:` 命名空间；存储异常安全降级。
 
 ## vue/ 组件模板
 

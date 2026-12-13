@@ -3,8 +3,8 @@
 //
 // 用法：
 //
-//	go run github.com/TechFunWay/appforge/cmd/gen-manifest -dir <应用目录> -write
-//	go run github.com/TechFunWay/appforge/cmd/gen-manifest -dir <应用目录> -check   # 不一致 exit 1，CI 门禁
+//	go run github.com/TechFunWay/fungo/cmd/gen-manifest -dir <应用目录> -write
+//	go run github.com/TechFunWay/fungo/cmd/gen-manifest -dir <应用目录> -check   # 不一致 exit 1，CI 门禁
 package main
 
 import (
@@ -16,7 +16,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/TechFunWay/appforge/core/manifest"
+	"github.com/TechFunWay/fungo/core/manifest"
 )
 
 func main() {

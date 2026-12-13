@@ -8,7 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/TechFunWay/appforge/core/response"
+	"github.com/TechFunWay/fungo/core/response"
 )
 
 // fnOSLoginTicket carries a gateway-verified NAS identity to the plain TCP

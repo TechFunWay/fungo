@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/dbdriver"
 
-	_ "github.com/TechFunWay/appforge/core/dbdriver/drvmysql"
-	_ "github.com/TechFunWay/appforge/core/dbdriver/drvpostgres"
+	_ "github.com/TechFunWay/fungo/core/dbdriver/drvmysql"
+	_ "github.com/TechFunWay/fungo/core/dbdriver/drvpostgres"
 
 	"gorm.io/gorm"
 )

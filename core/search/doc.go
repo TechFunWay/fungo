@@ -30,7 +30,7 @@
 // 向下依赖：L0（response / logger / refuri / utils）、L2（apps，读停用快照），
 // 以及调用方递进来的 *gorm.DB。本包与 core/server、core/timeline 同属 **L3 跨模块聚合件**：
 // 只许被 core/server 与各应用 import，任何 core/* 都不许 import 本包。
-// 这一档已经写进 appforge/AGENTS.md 的分层表（search 要 apps 的停用快照，是显式例外）。
+// 这一档已经写进 fungo/AGENTS.md 的分层表（search 要 apps 的停用快照，是显式例外）。
 //
 // 边界由 layering_test.go 钉住：出现 import core/server / core/space / core/authz /
 // core/version，或在 init() 里读应用身份、写裸业务码，测试直接红。

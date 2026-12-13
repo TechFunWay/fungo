@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/TechFunWay/appforge/core/export"
+	"github.com/TechFunWay/fungo/core/export"
 
 	"github.com/gin-gonic/gin"
 )

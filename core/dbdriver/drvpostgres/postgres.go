@@ -2,7 +2,7 @@
 //
 // 用法：
 //
-//	import _ "github.com/TechFunWay/appforge/core/dbdriver/drvpostgres"
+//	import _ "github.com/TechFunWay/fungo/core/dbdriver/drvpostgres"
 //	<应用> -db-driver postgres -db-dsn "host=127.0.0.1 port=5432 user=app password=... dbname=app sslmode=disable"
 //
 // 与 SQLite 的三处实质差别（改代码前先看这里）：
@@ -21,7 +21,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/TechFunWay/appforge/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/dbdriver"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"

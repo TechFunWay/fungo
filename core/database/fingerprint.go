@@ -11,7 +11,7 @@ package database
 // 本包不出现任何方言字面量——internal/corecheck 有门禁钉着。
 
 import (
-	"github.com/TechFunWay/appforge/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/dbdriver"
 
 	"gorm.io/gorm"
 )

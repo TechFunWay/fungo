@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/apps"
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/scheduler"
-	"github.com/TechFunWay/appforge/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/apps"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/scheduler"
+	"github.com/TechFunWay/fungo/core/sysconfig"
 )
 
 // 测试夹具的指纹是本地算好写死的（sha256 前 8 位十六进制）：

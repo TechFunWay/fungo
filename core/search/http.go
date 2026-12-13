@@ -19,9 +19,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/TechFunWay/appforge/core/logger"
-	"github.com/TechFunWay/appforge/core/response"
-	"github.com/TechFunWay/appforge/core/utils"
+	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/response"
+	"github.com/TechFunWay/fungo/core/utils"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

@@ -101,7 +101,7 @@ test("旧 dismissed/seen 裸键不被信任或删除", () => {
   assert.equal(policy.isSupported(), false);
   assert.equal(policy.shouldAutoPrompt("v1.0.0"), true);
   policy.markAutoShown("v1.0.0");
-  assert.equal(storage.getItem("appforge:demo:support:prompt-seen"), "v1.0.0");
+  assert.equal(storage.getItem("fungo:demo:support:prompt-seen"), "v1.0.0");
   for (const [key, value] of Object.entries(legacyBareKeys)) {
     assert.equal(storage.getItem(key), value);
   }

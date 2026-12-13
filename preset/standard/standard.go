@@ -2,18 +2,18 @@ package standard
 
 import (
 	// 可插拔件：空白导入即装配。顺序无所谓，真正的装配序由各件 Needs 的拓扑排序决定。
-	_ "github.com/TechFunWay/appforge/core/authz"
-	_ "github.com/TechFunWay/appforge/core/backup"
-	_ "github.com/TechFunWay/appforge/core/businessconfig"
-	_ "github.com/TechFunWay/appforge/core/notify"
-	_ "github.com/TechFunWay/appforge/core/search"
-	_ "github.com/TechFunWay/appforge/core/space"
-	_ "github.com/TechFunWay/appforge/core/stats"
-	_ "github.com/TechFunWay/appforge/core/timeline"
-	_ "github.com/TechFunWay/appforge/core/update"
+	_ "github.com/TechFunWay/fungo/core/authz"
+	_ "github.com/TechFunWay/fungo/core/backup"
+	_ "github.com/TechFunWay/fungo/core/businessconfig"
+	_ "github.com/TechFunWay/fungo/core/notify"
+	_ "github.com/TechFunWay/fungo/core/search"
+	_ "github.com/TechFunWay/fungo/core/space"
+	_ "github.com/TechFunWay/fungo/core/stats"
+	_ "github.com/TechFunWay/fungo/core/timeline"
+	_ "github.com/TechFunWay/fungo/core/update"
 
-	"github.com/TechFunWay/appforge/core/search"
-	"github.com/TechFunWay/appforge/core/space"
+	"github.com/TechFunWay/fungo/core/search"
+	"github.com/TechFunWay/fungo/core/space"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"

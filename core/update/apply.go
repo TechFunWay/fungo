@@ -25,12 +25,12 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/TechFunWay/appforge/core/config"
-	"github.com/TechFunWay/appforge/core/database"
-	"github.com/TechFunWay/appforge/core/logger"
-	"github.com/TechFunWay/appforge/core/scheduler"
-	"github.com/TechFunWay/appforge/core/sysconfig"
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/config"
+	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/scheduler"
+	"github.com/TechFunWay/fungo/core/sysconfig"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 // ErrNoUpdate 当前已是最新版本，无需更新。

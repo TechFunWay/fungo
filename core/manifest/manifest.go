@@ -29,7 +29,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/TechFunWay/appforge/core/version"
+	"github.com/TechFunWay/fungo/core/version"
 )
 
 // Manifest 是应用清单。必填：Name、DisplayName、Version、Desc、Port。

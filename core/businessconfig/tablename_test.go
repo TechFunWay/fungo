@@ -20,10 +20,10 @@ func TestTableNameDerivesFromIdentity(t *testing.T) {
 		{name: "无前缀", ident: "widgets", want: "widgets_business_configs"},
 		{name: "含空格", ident: "My App!", want: "my_app_business_configs"},
 		{name: "混合大小写", ident: "techfunway-Bookmarks", want: "bookmarks_business_configs"},
-		{name: "库默认身份", ident: "appforge-app", want: "appforge_business_configs"},
-		{name: "空身份", ident: "", want: "appforge_business_configs"},
-		{name: "数字开头", ident: "123app", want: "appforge_business_configs"},
-		{name: "只有符号", ident: "!!!", want: "appforge_business_configs"},
+		{name: "库默认身份", ident: "fungo-app", want: "fungo_business_configs"},
+		{name: "空身份", ident: "", want: "fungo_business_configs"},
+		{name: "数字开头", ident: "123app", want: "fungo_business_configs"},
+		{name: "只有符号", ident: "!!!", want: "fungo_business_configs"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -38,7 +38,7 @@ func TestTableNameDerivesFromIdentity(t *testing.T) {
 // 未 Configure 时也能安全返回中性表名（对齐底座默认值规矩）。
 func TestTableNameFallsBackWhenIdentityNotConfigured(t *testing.T) {
 	// 不 setIdentityForTest——直接用库默认。
-	if TableName() != "appforge_business_configs" {
+	if TableName() != "fungo_business_configs" {
 		t.Fatalf("默认身份应走中性表名, got %q", TableName())
 	}
 }

@@ -1,4 +1,4 @@
-/** AppForge 无框架 SSE 客户端：流解析 + 可取消的有限重连。 */
+/** Fungo 无框架 SSE 客户端：流解析 + 可取消的有限重连。 */
 
 const abortError = () => new DOMException("The operation was aborted", "AbortError");
 

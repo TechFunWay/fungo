@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/TechFunWay/appforge/core/database"
+	"github.com/TechFunWay/fungo/core/database"
 
 	"gorm.io/gorm"
 )

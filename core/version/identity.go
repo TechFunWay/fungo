@@ -4,7 +4,7 @@ import "strings"
 
 // Identity 描述接入应用的身份与部署默认值。
 //
-// AppForge 是公共库，不内置任何具体应用的名字、端口、数据库文件名与发版仓库：
+// Fungo 是公共库，不内置任何具体应用的名字、端口、数据库文件名与发版仓库：
 // 应用在自己的 main 里、调用 config.Parse 之前 Configure 一次即可。
 // 也可以用 ldflags 覆盖 -X .../version.AppName，两种方式等价，Configure 优先。
 type Identity struct {
@@ -24,8 +24,8 @@ type Identity struct {
 // Ident 是所有默认值的单一来源。这里的兜底值只服务库自带的示例，
 // 任何真实应用都应当用 Configure 覆盖。
 var Ident = Identity{
-	Name:        "appforge-app",
-	DisplayName: "AppForge 示例应用",
+	Name:        "fungo-app",
+	DisplayName: "Fungo 示例应用",
 	DefaultPort: 8080,
 }
 
@@ -84,7 +84,7 @@ func (i Identity) ReleaseRepo() string {
 	if i.UpdateRepo != "" {
 		return i.UpdateRepo
 	}
-	if i.Name == "" || i.Name == "appforge-app" {
+	if i.Name == "" || i.Name == "fungo-app" {
 		return ""
 	}
 	return "TechFunWay/" + i.ShortName()

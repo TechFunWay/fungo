@@ -30,8 +30,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TechFunWay/appforge/core/cryptfield"
-	"github.com/TechFunWay/appforge/core/logger"
+	"github.com/TechFunWay/fungo/core/cryptfield"
+	"github.com/TechFunWay/fungo/core/logger"
 
 	"gorm.io/gorm"
 )
