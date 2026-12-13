@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   go:
@@ -54,3 +58,13 @@ jobs:
           if grep -rnE "$PATTERN" core cmd scripts web examples 2>/dev/null; then
             echo "上面命中的内容含内网地址或真实工作区路径，必须先清掉" >&2; exit 1
           fi
+      - name: 示例应用可启动冒烟
+        run: |
+          go build -o /tmp/minimal ./examples/minimal
+          /tmp/minimal -port 18080 -data-dir /tmp/d -disable-stats > /tmp/boot.log 2>&1 &
+          sleep 3
+          curl -fsS http://127.0.0.1:18080/api/version
+          curl -fsS http://127.0.0.1:18080/api/health
+          kill %1
+      - name: 脚手架离线自测（假 go，只验生成物）
+        run: go test -count=1 ./scripts/...
