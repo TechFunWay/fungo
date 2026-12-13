@@ -89,6 +89,7 @@ curl -s localhost:8080/api/version
 | `core/update` | 版本检查（Gitee → GitHub 多渠道）与 fpk **自更新**（原子换装、回滚、re-exec） |
 | `core/scheduler` | 定时任务（panic 恢复、启停顺序） |
 | `core/realtime` | 每用户 SSE 推送（慢客户端丢弃旧帧，事件/心跳自动续期写超时） |
+| `core/task` | **异步任务/导出产物框架**：任务表 + 队列 + worker、进度与取消、产物下载（按用户隔离）、重启中断恢复、过期产物清理；业务只注册 `kind` 对应的 handler 并调 `Run.Progress/WriteArtifact` |
 | `core/stats` | 匿名使用统计与赞赏计数（启动/运行时双开关、业务结果校验、有限退避重试） |
 | `core/upload` | 上传目录与静态服务；`-upload-profile` 三档：`image`（默认，只收图片）/ `document`（文档、表格、压缩包、音视频白名单）/ `all`（除脚本可执行外都收），`-upload-max-mb` 控单文件上限；非图片静态访问强制 `Content-Disposition: attachment` |
 | `core/utils` | 分页、CSV/JSON 导出（Excel 安全 BOM、公式注入防护、可信数值单元格与时间戳文件名） |

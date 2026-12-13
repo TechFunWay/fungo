@@ -90,19 +90,20 @@ var Packages = []Pkg{
 	{"search", 6, []string{"apps", "feature", "logger", "refuri", "response", "utils"}, false},
 	{"timeline", 6, []string{"database", "eventbus", "feature", "model", "logger", "response", "scheduler", "space", "sysconfig"}, false},
 	{"migrate", 6, []string{"database", "dbdriver", "feature", "logger", "model", "response"}, false},
+	{"task", 6, []string{"database", "feature", "logger", "model", "response", "scheduler"}, false},
 	{"update", 6, []string{"audit", "config", "database", "feature", "logger", "model", "response", "scheduler", "sysconfig", "version"}, false},
 	{"user", 6, []string{"audit", "auth", "database", "feature", "response", "sysconfig", "utils"}, false},
 
 	// T7
 	// preset 是「一行开关」聚合包：只允许空白导入，本身不导其他东西。
 	// 治理收编它们，preset 想多装件时会强制在这里登记依赖边。
-	{"preset/standard", 7, []string{"authz", "backup", "businessconfig", "notify", "search", "space", "stats", "timeline", "update"}, false},
+	{"preset/standard", 7, []string{"authz", "backup", "businessconfig", "notify", "search", "space", "stats", "task", "timeline", "update"}, false},
 	{"preset/dbswitch", 7, []string{"migrate", "dbdriver/drvmysql", "dbdriver/drvpostgres"}, false},
 	{"server", 7, []string{"apps", "audit", "auth", "config", "database", "feature", "logger", "middleware", "model", "realtime", "response", "scheduler", "security", "sysconfig", "upload", "user", "version"}, false},
 }
 
 // OptionalFeatures 是可插拔件名单：core/server 直接 import 其中任何一个都算违规。
-var OptionalFeatures = []string{"authz", "backup", "businessconfig", "eventbus", "migrate", "notify", "search", "space", "stats", "timeline", "update"}
+var OptionalFeatures = []string{"authz", "backup", "businessconfig", "eventbus", "migrate", "notify", "search", "space", "stats", "task", "timeline", "update"}
 
 // Budget 是装配预算。数字来自实测，调上限必须同时写理由。
 type budget struct {

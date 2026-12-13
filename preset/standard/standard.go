@@ -9,6 +9,7 @@ import (
 	_ "github.com/TechFunWay/fungo/core/search"
 	_ "github.com/TechFunWay/fungo/core/space"
 	_ "github.com/TechFunWay/fungo/core/stats"
+	_ "github.com/TechFunWay/fungo/core/task"
 	_ "github.com/TechFunWay/fungo/core/timeline"
 	_ "github.com/TechFunWay/fungo/core/update"
 

@@ -44,6 +44,24 @@
 - **边界要说清**：MySQL / PG 只做过离线单元验证，本机没有可连实例（无跑着的 MySQL/PG，
   Docker 守护未启动）。真连之后才能把 `FulltextCJK` 等改成按实际探测，并补跨库集成测试矩阵。
 
+### 异步任务/导出产物框架（core/task）
+
+- 新增 `core/task`：任务表（状态/进度/参数/产物/错误/起止时间）+ 有界队列 + 可配置 worker 数；
+  业务在 `init()` 里 `task.Register("export.bills", handler)`，发起时只给 `kind + payload`。
+- HTTP 面统一提供：`POST /api/tasks` 发起、`GET /api/tasks` 列表、`GET /api/tasks/:id` 详情、
+  `GET /api/tasks/kinds` 已注册类型、`POST /api/tasks/:id/cancel` 取消、
+  `GET /api/tasks/:id/download` 下载产物；全部按 `user_id` 隔离。
+- handler 现场提供 `Run.Progress(percent,msg)` 与 `Run.WriteArtifact(name,data)`；
+  产物写在 `<data-dir>/tasks/<id>/`，文件名做路径穿越校验，下载走
+  `Content-Disposition: attachment`。
+- 取消：待执行直接标记取消；执行中通过 `context` 通知 handler，状态以库里为准，
+  结束后不会被 worker 覆盖。
+- 可靠性：worker panic 转失败；服务重启把 `running/pending` 标记为「重启中断」；
+  每日 04:10 清理超过 7 天的结束任务与产物目录；队列满时快速失败并给中文提示。
+- 装配：`preset/standard` 默认带上；`corecheck` 登记 T6 与可选件，server 不直接 import。
+- 测试：成功产物与下载隔离、失败、取消执行中任务、payload 透传、未知类型、重启恢复、
+  过期清理、产物文件名穿越拦截。
+
 ### XLSX 读写与通用导入框架
 
 - 新增 `core/xlsx`：基于 `excelize v2.11.0` 的薄封装，`ReadRows/ReadFile` 读成
