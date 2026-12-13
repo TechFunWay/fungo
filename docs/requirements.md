@@ -23,7 +23,7 @@
 | REQ-FUNGO-20261213-004 | 2026-12-13 | P2 治理件：维护模式、图片缩放、回收站、文件清理 | 已完成未发版 | maintenance/imagex/trash/filegc | c145ef8、7d96927、7e8d91c |
 | REQ-FUNGO-20261213-005 | 2026-12-13 | 用户与权限做成一个模块（角色=岗位） | 已完成未发版 | iam/attachment/csvx/zipx + UserPermission | dc1aa0b、81310f4 |
 | REQ-FUNGO-20261213-006 | 2026-12-13 | 继续补齐：农历、标签、AI、DOCX、日期时间/抽屉 | 已完成未发版 | lunar/tag/ai/docx + 4 个前端件 | 5dfd911 |
-| REQ-FUNGO-20261213-007 | 2026-12-13 | 仓库需要文档目录，记录功能/需求/变更以便追溯 | 已完成未发版 | `fungo/docs/` 四份文档 | 13789ea |
+| REQ-FUNGO-20261213-007 | 2026-12-13 | 仓库需要文档目录，记录功能/需求/变更以便追溯 | 已完成未发版 | `fungo/docs/` 四份文档 | 3dc23bf |
 
 ## 明细
 
@@ -150,7 +150,7 @@
   `requirements.md`（本文件）、`changes.md`（变更索引）、`decisions.md`（架构决策）。
 - **口径**：变更正文仍以根 `CHANGELOG.md` 为准，`changes.md` 只做索引；需求状态只在本文件维护。
 - **证据**：文档自查（包数 59、清单与 `make boundary` 一致）；根 README / AGENTS 已加入口。
-- **提交**：`13789ea`（见 [changes.md](changes.md)）。
+- **提交**：`3dc23bf`（见 [changes.md](changes.md)）。
 - **状态**：已完成未发版。
 
 ## 新需求模板

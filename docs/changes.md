@@ -8,7 +8,7 @@
 
 | 日期 | 需求 | 变更摘要 | 提交 | 状态 |
 |---|---|---|---|---|
-| 2026-12-13 | REQ-FUNGO-20261213-007 | 新建 `docs/`：功能清单、需求登记、变更索引、架构决策 | `13789ea` | 已完成 |
+| 2026-12-13 | REQ-FUNGO-20261213-007 | 新建 `docs/`：功能清单、需求登记、变更索引、架构决策 | `3dc23bf` | 已完成 |
 | 2026-12-13 | REQ-FUNGO-20261213-006 | `lunar` / `tag` / `ai` / `docx`；前端 DateField、TimeField、Drawer；DataTable 操作列对齐 | `5dfd911` | 已完成 |
 | 2026-12-13 | REQ-FUNGO-20261213-005 | `iam` / `attachment` / `csvx` / `zipx`；用户权限管理页与用户级权限覆盖 | `dc1aa0b`、`81310f4` | 已完成 |
 | 2026-12-13 | REQ-FUNGO-20261213-004 | `maintenance` / `imagex` / `trash` / `filegc` | `c145ef8`、`7d96927`、`7e8d91c` | 已完成 |
