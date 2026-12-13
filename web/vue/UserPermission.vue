@@ -99,6 +99,7 @@
       </template>
       <template #actions="{ row }">
         <button type="button" class="af-btn af-btn--link" @click="openAssign(row)">分配岗位</button>
+        <button type="button" class="af-btn af-btn--link" @click="openUserCaps(row)">单独权限</button>
       </template>
 
       <template #footer>
@@ -204,6 +205,58 @@
           <button type="button" class="af-btn" @click="capsModal.open = false">取消</button>
           <button type="button" class="af-btn af-btn--primary" :disabled="capsModal.saving" @click="saveCaps">
             {{ capsModal.saving ? '保存中…' : '保存权限' }}
+          </button>
+        </div>
+      </template>
+    </Modal>
+
+    <!-- 给用户单独设置权限（覆盖岗位） -->
+    <Modal v-model="userCapsModal.open" :title="'单独权限 · ' + (userCapsModal.user?.username || '')" size="lg">
+      <div class="af-iam-scope">
+        <p class="af-iam-hint">用户级权限覆盖优先于岗位；关闭时跟随岗位并集。</p>
+        <label class="af-iam-check af-iam-switch">
+          <input v-model="userCapsModal.custom" type="checkbox" />
+          <span class="af-iam-check__main">单独设置权限（关闭则跟随岗位）</span>
+        </label>
+        <div v-if="userCapsModal.custom" class="af-iam-matrix">
+          <section v-for="module in modules" :key="module.module" class="af-iam-module">
+            <header class="af-iam-module__head">
+              <div>
+                <strong>{{ module.label }}</strong>
+                <span v-if="module.hint" class="af-iam-muted">{{ module.hint }}</span>
+              </div>
+              <button type="button" class="af-btn af-btn--link" @click="toggleUserModule(module)">
+                {{ userModuleAllSelected(module) ? '取消全选' : '全选' }}
+              </button>
+            </header>
+            <div class="af-iam-checks">
+              <label v-for="action in module.actions" :key="action.key" class="af-iam-check">
+                <input
+                  type="checkbox"
+                  :checked="userCapsModal.selected.has(action.key)"
+                  @change="toggleUserCap(action.key)"
+                />
+                <span>{{ action.label }}</span>
+              </label>
+            </div>
+          </section>
+        </div>
+        <div v-else class="af-iam-effective">
+          <span class="af-iam-muted">
+            {{ userCapsModal.loading ? '读取中…' : '当前有效权限 ' + userCapsModal.selected.size + ' 项：' }}
+          </span>
+          <div class="af-iam-chips">
+            <span v-for="key in userCapsModal.selected" :key="key" class="af-iam-chip">{{ capLabel(key) }}</span>
+            <span v-if="!userCapsModal.loading && !userCapsModal.selected.size" class="af-iam-muted">没有任何权限</span>
+          </div>
+        </div>
+        <p v-if="userCapsModal.error" class="af-iam-error">{{ userCapsModal.error }}</p>
+      </div>
+      <template #footer>
+        <div class="af-iam-scope af-iam-actions">
+          <button type="button" class="af-btn" @click="userCapsModal.open = false">取消</button>
+          <button type="button" class="af-btn af-btn--primary" :disabled="userCapsModal.saving || userCapsModal.loading" @click="saveUserCaps">
+            {{ userCapsModal.saving ? '保存中…' : '保存' }}
           </button>
         </div>
       </template>
@@ -356,6 +409,16 @@ const assignModal = reactive({
   open: false,
   user: null as UserRow | null,
   selected: new Set<number>(),
+  saving: false,
+  error: '',
+})
+
+const userCapsModal = reactive({
+  open: false,
+  user: null as UserRow | null,
+  custom: false,
+  selected: new Set<string>(),
+  loading: false,
   saving: false,
   error: '',
 })
@@ -592,12 +655,76 @@ async function saveAssign() {
   }
 }
 
+async function openUserCaps(row: UserRow) {
+  Object.assign(userCapsModal, {
+    open: true, user: row, custom: false, selected: new Set<string>(),
+    loading: true, saving: false, error: '',
+  })
+  try {
+    const data = await api<{ caps_override: string[] | null; effective: { caps: string[] } }>('/iam/users/' + row.id)
+    const override = data?.caps_override
+    userCapsModal.custom = Array.isArray(override)
+    userCapsModal.selected = new Set(Array.isArray(override) ? override : (data?.effective?.caps || []))
+  } catch (err) {
+    userCapsModal.error = errorText(err)
+  } finally {
+    userCapsModal.loading = false
+  }
+}
+
+function toggleUserCap(key: string) {
+  const next = new Set(userCapsModal.selected)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  userCapsModal.selected = next
+}
+
+function userModuleAllSelected(module: ModuleDef) {
+  return module.actions.length > 0 && module.actions.every((action) => userCapsModal.selected.has(action.key))
+}
+
+function toggleUserModule(module: ModuleDef) {
+  const next = new Set(userCapsModal.selected)
+  if (userModuleAllSelected(module)) {
+    module.actions.forEach((action) => next.delete(action.key))
+  } else {
+    module.actions.forEach((action) => next.add(action.key))
+  }
+  userCapsModal.selected = next
+}
+
+function capLabel(key: string) {
+  for (const module of modules.value) {
+    for (const action of module.actions) {
+      if (action.key === key) return module.label + '·' + action.label
+    }
+  }
+  return key
+}
+
+async function saveUserCaps() {
+  if (!userCapsModal.user) return
+  userCapsModal.saving = true
+  userCapsModal.error = ''
+  try {
+    const caps = userCapsModal.custom ? Array.from(userCapsModal.selected) : null
+    await api('/iam/users/' + userCapsModal.user.id + '/caps', {
+      method: 'PUT',
+      body: JSON.stringify({ caps }),
+    })
+    userCapsModal.open = false
+    showNotice('ok', userCapsModal.custom ? '单独权限已保存' : '已恢复跟随岗位')
+  } catch (err) {
+    userCapsModal.error = errorText(err)
+  } finally {
+    userCapsModal.saving = false
+  }
+}
+
 function askDelete(row: RoleRow) {
   deleteDialog.role = row
   deleteDialog.open = true
-}
-
-async function confirmDelete() {
+}async function confirmDelete() {
   const role = deleteDialog.role
   deleteDialog.open = false
   if (!role) return
@@ -745,6 +872,8 @@ onBeforeUnmount(() => {
 .af-iam-module__head .af-iam-muted { display: block; margin-top: 2px; }
 .af-iam-checks { display: grid; gap: 4px; }
 .af-iam-checks--single { gap: 2px; }
+.af-iam-switch { margin-bottom: 10px; padding: 8px 10px; background: var(--af-page); border-radius: 10px; }
+.af-iam-effective { display: grid; gap: 6px; padding: 2px 0 4px; }
 .af-iam-check {
   display: flex;
   align-items: center;
