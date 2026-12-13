@@ -35,9 +35,11 @@ type Pkg struct {
 // Packages 是全仓件的治理表。Tier 由真实依赖图反推（最长路径），因此每条边严格向下。
 var Packages = []Pkg{
 	// T0
+	{"ai", 0, nil, true},
 	{"auth", 0, nil, false},
 	{"codes", 0, nil, true},
 	{"cryptfield", 0, nil, true},
+	{"docx", 0, nil, true},
 	{"export", 0, nil, true},
 	{"importer", 0, nil, true},
 	{"model", 0, nil, true},
@@ -69,6 +71,7 @@ var Packages = []Pkg{
 	{"imagex", 2, nil, false},
 	{"xlsx", 2, nil, false},
 	{"csvx", 2, nil, false},
+	{"lunar", 2, nil, false},
 
 	// T3
 	{"database", 3, []string{"model", "dbdriver", "dbdriver/drvsqlite", "logger", "version"}, false},
@@ -92,6 +95,7 @@ var Packages = []Pkg{
 	{"share", 5, []string{"database", "feature", "logger", "model", "response", "scheduler"}, false},
 	{"space", 5, []string{"authz", "database", "feature", "model", "response", "sysconfig"}, false},
 	{"stats", 5, []string{"feature", "response", "sysconfig", "version"}, false},
+	{"tag", 5, []string{"database", "model", "response"}, false},
 	{"trash", 5, []string{"feature", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
 
 	// T6

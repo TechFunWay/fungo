@@ -26,6 +26,10 @@
 | `SelectField.vue` | 本轮新增 | 单选下拉：原生 select + 自定义箭头，手机自带选择器 |
 | `Pagination.vue` | 本轮新增 | 分页：页码省略号、每页条数、总数；手机只保留上一页/下一页与第 x/y 页 |
 | `DataTable.vue` | 本轮新增 | 表格：粘顶表头、列对齐、数字 tabular-nums、加载骨架、空态；**手机自动切卡片列表**，`#cell-<key>` 与 `#actions` 插槽 |
+| `DateField.vue` | 本轮新增 | 原生 `<input type="date">`：手机调系统日期选择器、16px 字号、min/max、可清空；不引第三方日期库 |
+| `TimeField.vue` | 本轮新增 | 原生 `<input type="time">`：分钟/秒粒度由 `step` 控制、16px 字号、可清空 |
+| `Drawer.vue` | 本轮新增 | 侧边抽屉：桌面从右/左滑出，手机自动变底部 sheet；头/身/脚分区、滚动锁与 Modal 共用计数 |
+| `UserPermission.vue` | 本轮新增 | 配套 `core/iam` 的管理页：用户列表（含岗位）+ 岗位增删改 + 权限矩阵 + 分配岗位；依赖上面 7 个组件，复制到 `web/src/views/` |
 
 ## CSS 变量约定
 

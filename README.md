@@ -102,15 +102,19 @@ curl -s localhost:8080/api/version
 | `core/utils` | 分页、CSV/JSON 导出（Excel 安全 BOM、公式注入防护、可信数值单元格与时间戳文件名） |
 | `core/xlsx` | **XLSX 读写薄封装**：读成 `[][]string`、写成字节或文件；单元格统一按文本写入（`SetCellStr`）防公式注入，默认 5 万行上限。按需导入——不 import 就只多一个 `core/` 包，不进装配 |
 | `core/importer` | **通用导入纯逻辑**：表头别名映射、必填/整数/小数/布尔/日期校验、自定义校验、逐行错误定位（真实表格行号 + 列名）；日期兼容常见写法与 Excel 序列号。与 `core/xlsx` 组合：`xlsx.ReadRows` → `importer.Parse` → 业务落库 |
+| `core/docx` | **DOCX 读取与模板填充**：`ExtractText` 读正文段落，`Fill` 替换 `${key}`/`{{key}}` 占位符并写回新 docx；支持占位符被拆到多个文本段、页眉页脚、XML 转义，zip 部件与压缩炸弹有上限 |
+| `core/ai` | **OpenAI 兼容文本/视觉客户端**：`Chat` / `Vision` / `ExtractText`，支持图片 data URL 或外链、JSON 模式、用量返回、429/5xx 退避重试；不绑定厂商 SDK，密钥不进日志 |
 | `core/qrcode` | 二维码模块，同时是「怎么写一个业务模块」的范本 |
 | `core/apps` | 模块注册表与装配运行面：`Setup/SetupAuth/SetupAdmin/Migrate/Shutdown` 生命周期、**依赖声明 `Requires` + 事件/任务声明 + `Check()` 装配期校验**（ID 重复、依赖缺失、成环、前缀冲突一次报全部）、按依赖拓扑排序装配与倒序关停、`GET /api/modules` 导航元数据、管理员启停端点、`DisableGuard` 404+1004（停用沿依赖链传递）、`IsDisabled` / `Unavailable` 空转检查、可选 `RootFallback` 直连根路径扩展 |
 | `core/space` | **空间域**：用户↔空间↔成员↔角色（软删除复活、最后一名管理员守卫）；`SpaceScope` 两层守卫第一层（非成员 404 不暴露存在性） |
 | `core/eventbus` | **领域事件总线**：`module.entity.action` 三段主题、同步分发 + panic 隔离、通配订阅（时间线落库） |
 | `core/notify` | **通知中心**：站内（outbox + SSE）、Webhook、SMTP、钉钉、飞书、企业微信六类渠道；配置加密、密码/密钥回显打码、偏好开关、节流合并、投递落库与重启续跑重试 |
 | `core/recurrence` | **周期任务语义层**：interval/weekly/monthly/after_completion 纯函数推算（月末收敛）与每日扫描补算 |
+| `core/lunar` | **农历换算**：公历 ↔ 农历、闰月、农历三十回退到月末、干支生肖年名、整月日历格子、按农历月日推算下次发生日；底层与提醒应用同一份 lunar-go 数据源，调用串行化 |
 | `core/ical` | **iCalendar 订阅出站**：RFC 5545 构建器（转义、75 字节折行）、只读订阅令牌（可吊销） |
 | `core/share` | **公开分享令牌**：32 字节随机令牌只存 SHA256、有效期/限次/撤销、原子使用计数、过期清理；管理面 `POST/GET/DELETE /api/shares`，公开页自行调 `Resolve` 换 `Grant` |
 | `core/review` | **通用审核状态机**：提交 → 待审 → 通过/驳回/撤回；驳回必须填原因，重复待审与非法流转直接拒绝；只提供 Service 函数，谁有审核权由业务决定 |
+| `core/tag` | **通用标签/分类**：标签按用户隔离、名字大小写不敏感去重；对象用 `owner_type + owner_id` 挂标签，提供替换、按对象查标签、按标签反查对象、使用次数统计与颜色；路由挂在认证组 |
 | `core/trash` | **通用回收站**：业务表只需有 `gorm.DeletedAt` + `ID`，在 init 里登记一个 `Kind` 就获得列取/恢复/彻底删除/按保留期自动清理；`OwnerField` 做归属过滤与越权删除拦截，`BeforeRestore`/`AfterPurge` 钩子处理级联；管理面 `GET /api/trash/kinds`、`GET /api/trash`、`POST/DELETE /api/trash/:kind/:id`、`DELETE /api/trash/:kind` |
 | `core/filegc` | **文件清理 outbox**：删除记录时把附件相对路径登记进 `file_gc_items`，后台按宽限期（默认 1 小时）与退避重试再删；绝对路径与越界路径直接拒绝，文件不存在视为已达成；`RegisterJob(db, Options{Root: 上传目录})` 一处接入，与 `core/trash` 的 `AfterPurge` 组合可避免孤儿文件 |
 | `core/cryptfield` | **字段加密**：AES-256-GCM，敏感列落库前 Seal、读出后 Open，域分隔防挪用 |
@@ -136,7 +140,7 @@ curl -s localhost:8080/api/version
 | `web/api-response.js` | 统一响应解包与错误映射：非 2xx、**HTTP 200 但回 HTML（SPA 回落）**、非法 JSON、业务码 1001–1007 全部翻成中文文案 + 动作建议（跳登录 / 提示 / 静默）；后端原始错误只进 `detail`，不直抛 UI |
 | `web/app-url.js` | 网关前缀下的地址拼接 `appHref()`：`window.open("/x")` 在 `@GW@/` base 下会丢前缀（contract 2026-10-11 打印页实测坑）；支持 query/hash、外链不误加、`__FNOS_GATEWAY__` 与显式 base 两种来源 |
 | `web/control-sizes.js` | 手机端紧凑口径的**常量表**（按钮/输入框/卡片/列表行/页头/底栏/徽标 + 输入框 ≥16px、热区 ≥40px、底栏 ≥44px），组件模板与门禁共用同一份数 |
-| `web/vue/` | 14 个 Vue3 SFC **模板**（弹窗/Toast/登录注册/支持作者 + PageHeader / StatCard / EmptyState / FormField / TextField / SelectField / Pagination / DataTable）：起仓时复制进应用 `web/src`，不是运行时依赖；统一用 `--af-*` 令牌，表格在手机端自动切卡片 |
+| `web/vue/` | 18 个 Vue3 SFC **模板**（弹窗/Toast/登录注册/支持作者 + PageHeader / StatCard / EmptyState / FormField / TextField / SelectField / Pagination / DataTable / DateField / TimeField / Drawer + 用户权限管理页 UserPermission）：起仓时复制进应用 `web/src`，不是运行时依赖；统一用 `--af-*` 令牌，表格在手机端自动切卡片 |
 | `scripts/check-web-conventions.mjs` | 前端硬约束可执行门禁：原生弹窗、认证表单缺 `type="submit"`、同表单多 submit、输入元素小字号、纯图标按钮热区不足；纯 Node 零依赖，`make web-check WEB_TARGET=../<应用>/web/src` 可对任意应用跑 |
 
 ## 数据库驱动（SQLite / MySQL / PostgreSQL）

@@ -14,6 +14,32 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 农历、标签、AI 客户端、DOCX 与前端补件
+
+- 新增 `core/lunar`（T2）：公历 ↔ 农历、闰月、农历三十回退月末、干支生肖年名、
+  整月日历格子与「按农历月日推算下次发生日」。底层与提醒应用同一份
+  `github.com/6tail/lunar-go v1.4.6`，全包调用串行化（该库全局缓存读路径非并发安全）。
+- 新增 `core/tag`（T5，可选件不进 preset）：通用标签，表 `tag_items` / `tag_links`；
+  标签按用户隔离、名字大小写不敏感去重，对象用 `owner_type + owner_id` 挂标签；
+  提供 `Ensure`/`SetForOwner`/`TagsForOwner`/`OwnersByTag`/`List`/`Delete`/`SetColor`
+  与 `/api/tags*` 路由。
+- 新增 `core/ai`（T0 纯件）：OpenAI 兼容的文本/视觉客户端 `Chat`/`Vision`/`ExtractText`，
+  支持图片 data URL 或外链、JSON 模式、用量返回、429/5xx 退避重试与超时；
+  不绑定厂商 SDK，错误里带状态码与厂商 message，不含密钥。
+- 新增 `core/docx`（T0 纯件）：`ExtractText` 读正文，`Fill` 把 `${key}`/`{{key}}`
+  占位符替换后写回新 docx；支持占位符被拆到多个 `<w:t>`、页眉页脚、XML 转义，
+  zip 部件与压缩炸弹有上限；旧版 .doc 给出明确提示。
+- 前端 `web/vue/` 由 14 个扩到 **18 个**：新增 `DateField`（原生日期）、
+  `TimeField`（原生时间，分钟/秒粒度）、`Drawer`（桌面侧滑/手机底部 sheet）、
+  `UserPermission`（配套 `core/iam` 的完整管理页：用户列表 + 岗位增删改 + 权限矩阵 +
+  分配岗位）。`DataTable` 修正操作列标题与单元格的右对齐（`.af-table th.af-th-actions`
+  选择器优先级不足）。用真实 Vite 预览页做桌面 1440 与 375 手机截图自审，并用
+  无头浏览器真实点击走完「建岗位 → 勾权限 → 分配 → 删除在用岗位被拒 → 解绑后删除 →
+  重复编码报错」全流程，无 JS 报错、无横向溢出。
+- `internal/corecheck` 登记 `lunar`（T2）、`tag`（T5）、`ai`/`docx`（T0 纯件）。
+- 测试：农历已知节日与闰月、标签去重/隔离/替换/反查/HTTP、AI 请求形状/视觉 data URL/
+  错误重试/超时/图片上限、DOCX 读取/单段与跨段替换/转义/页眉/缺键保留/超大输入。
+
 ### 用户与权限模块（core/iam）
 
 - 新增 `core/iam`：把「岗位（角色）管理 + 用户挂岗位 + 用户级权限覆盖 + 有效权限解析」

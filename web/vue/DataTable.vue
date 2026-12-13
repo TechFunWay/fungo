@@ -229,7 +229,7 @@ function display(value: unknown): string {
 .af-table.is-dense td { padding: 7px 12px; }
 .af-table tr.is-clickable { cursor: pointer; }
 .af-table .is-num { font-variant-numeric: tabular-nums; }
-.af-th-actions, .af-td-actions { text-align: right; white-space: nowrap; }
+.af-table th.af-th-actions, .af-table td.af-td-actions { text-align: right; white-space: nowrap; }
 .af-td-actions :deep(button) { margin-left: 6px; }
 
 .af-skeleton { padding: 12px 14px; }
