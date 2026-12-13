@@ -79,7 +79,7 @@ curl -s localhost:8080/api/version
 | `core/logger` | 文件日志、保留策略、可选同时输出终端 |
 | `core/database` | GORM + SQLite（WAL、外键、单连接）、模型注册、版本化升降级、用户删除守卫与清理钩子 |
 | `core/auth` | JWT 签发与校验，TTL 跟随 `login_expiry_days` |
-| `core/user` | 账号、注册登录、角色、飞牛身份绑定、安全问题、首屏 `bootstrap` 聚合 |
+| `core/user` | 账号、注册登录、角色、飞牛身份绑定、安全问题、首屏 `bootstrap` 聚合；**超级管理员唯一槽位、登录失败按账号+IP 锁定（可配置阈值与时长）** |
 | `core/middleware` | 认证（Bearer / X-API-Key / 网关 Cookie）、限流、CORS、静态缓存头、gzip 压缩、基础安全响应头（nosniff / SAMEORIGIN / Referrer-Policy / Permissions-Policy / HTTPS 下 HSTS；CSP 留给应用按自身资源清单加） |
 | `core/security` | 登录保护与安全问题 |
 | `core/captcha` | **图形验证码与 OTP**：图形码 PNG + 一次性校验、邮箱/短信验证码（Sender 接口 + 内置 SMTP）、过期/尝试次数/IP 限次/目标冷却；明文不落库，只存盐 + SHA-256 |
@@ -107,7 +107,7 @@ curl -s localhost:8080/api/version
 | `core/ai` | **OpenAI 兼容文本/视觉客户端**：`Chat` / `Vision` / `ExtractText`，支持图片 data URL 或外链、JSON 模式、用量返回、429/5xx 退避重试；不绑定厂商 SDK，密钥不进日志 |
 | `core/qrcode` | 二维码模块，同时是「怎么写一个业务模块」的范本 |
 | `core/apps` | 模块注册表与装配运行面：`Setup/SetupAuth/SetupAdmin/Migrate/Shutdown` 生命周期、**依赖声明 `Requires` + 事件/任务声明 + `Check()` 装配期校验**（ID 重复、依赖缺失、成环、前缀冲突一次报全部）、按依赖拓扑排序装配与倒序关停、`GET /api/modules` 导航元数据、管理员启停端点、`DisableGuard` 404+1004（停用沿依赖链传递）、`IsDisabled` / `Unavailable` 空转检查、可选 `RootFallback` 直连根路径扩展 |
-| `core/space` | **组织域**：组织 ↔ 部门（树）↔ 岗位 ↔ 成员；四层权限解析（用户覆盖 > 岗位 > 部门继承 > 组织默认，并与组织上限取交集）、组织管理员唯一、管理者、多组织开关、当前组织；`SpaceScope` / `OrgScope` 两层守卫第一层（非成员 404 不暴露存在性） |
+| `core/space` | **组织域**：组织 ↔ 部门（树）↔ 岗位 ↔ 成员；四层权限解析（用户覆盖 > 岗位 > 部门继承 > 组织默认，并与组织上限取交集）、组织管理员唯一槽位、管理者、多组织开关、当前组织；`SpaceScope` / `OrgScope` 两层守卫第一层（非成员 404 不暴露存在性） |
 | `core/eventbus` | **领域事件总线**：`module.entity.action` 三段主题、同步分发 + panic 隔离、通配订阅（时间线落库） |
 | `core/notify` | **通知中心**：站内（outbox + SSE）、Webhook、SMTP、钉钉、飞书、企业微信六类渠道；配置加密、密码/密钥回显打码、偏好开关、节流合并、投递落库与重启续跑重试 |
 | `core/recurrence` | **周期任务语义层**：interval/weekly/monthly/after_completion 纯函数推算（月末收敛）与每日扫描补算 |

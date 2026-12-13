@@ -21,6 +21,10 @@ type User struct {
 	// MustChangePassword 是管理端建号的首登强制改密标记（问答 Q2）：
 	// 登录结果带出，改密成功后清除；是否硬拦截其他接口由应用决定。
 	MustChangePassword bool `gorm:"default:false"`
+	// SuperAdminSlot 是「超级管理员」的唯一槽位：超级管理员写 1，其余为 NULL。
+	// 唯一索引允许多个 NULL，因此 SQLite / MySQL / PostgreSQL 都能靠它保证
+	// 进程内最多一个超级管理员，而不依赖服务层的并发检查。
+	SuperAdminSlot *int `gorm:"uniqueIndex:idx_users_super_admin_slot" json:"-"`
 	// FnOSUserID is the NAS-local UID from the fnOS unified gateway. It is a
 	// binding identifier, never an API token or credential.
 	FnOSUserID   *uint `gorm:"uniqueIndex"`

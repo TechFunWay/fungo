@@ -34,6 +34,28 @@ const MultiOrgKey = "org_multi_enabled"
 // maxDepartmentDepth 是部门树的最大层数（根为第 1 层）。
 const maxDepartmentDepth = 10
 
+// orgAdminSlot 返回组织管理员唯一槽位值 1；普通成员存 NULL。
+func orgAdminSlot() *int {
+	value := 1
+	return &value
+}
+
+func slotForRole(role string) *int {
+	if role == RoleAdmin {
+		return orgAdminSlot()
+	}
+	return nil
+}
+
+// isOrgAdminSlotViolation 判断错误是否来自组织管理员唯一槽位。
+func isOrgAdminSlotViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "org_admin_slot") || strings.Contains(message, "idx_space_org_admin")
+}
+
 // 部门域错误。
 var (
 	ErrMultiOrgDisabled   = errors.New("当前部署未开启多组织，只能有一个组织，且只有超级管理员能创建")
@@ -762,11 +784,19 @@ func TransferOrgAdmin(db *gorm.DB, spaceID, newMemberID uint) error {
 			return nil
 		}
 		if current != nil {
-			if err := tx.Model(&SpaceMember{}).Where("id = ?", current.ID).Update("role", RoleManager).Error; err != nil {
+			if err := tx.Model(&SpaceMember{}).Where("id = ?", current.ID).
+				Updates(map[string]interface{}{"role": RoleManager, "org_admin_slot": nil}).Error; err != nil {
 				return err
 			}
 		}
-		return tx.Model(&SpaceMember{}).Where("id = ?", next.ID).Update("role", RoleAdmin).Error
+		if err := tx.Model(&SpaceMember{}).Where("id = ?", next.ID).
+			Updates(map[string]interface{}{"role": RoleAdmin, "org_admin_slot": 1}).Error; err != nil {
+			if isOrgAdminSlotViolation(err) {
+				return ErrOrgAdminExists
+			}
+			return err
+		}
+		return nil
 	})
 }
 
@@ -774,42 +804,56 @@ func TransferOrgAdmin(db *gorm.DB, spaceID, newMemberID uint) error {
 // （ID 最小的在册管理员），其余降为管理者；没有管理员但有成员时，
 // 把最早加入的成员提升为管理员，避免组织无人可管。
 func NormalizeOrgAdmins(db *gorm.DB) error {
-	var spaces []Space
-	if err := db.Select("id").Find(&spaces).Error; err != nil {
-		return err
-	}
-	for _, sp := range spaces {
-		var admins []SpaceMember
-		if err := db.Where("space_id = ? AND role = ? AND left_at IS NULL", sp.ID, RoleAdmin).
-			Order("id ASC").Find(&admins).Error; err != nil {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var spaces []Space
+		if err := tx.Select("id").Find(&spaces).Error; err != nil {
 			return err
 		}
-		if len(admins) > 1 {
-			ids := make([]uint, 0, len(admins)-1)
-			for _, admin := range admins[1:] {
-				ids = append(ids, admin.ID)
-			}
-			if err := db.Model(&SpaceMember{}).Where("id IN ?", ids).Update("role", RoleManager).Error; err != nil {
+		for _, sp := range spaces {
+			// 先清空本组织所有槽位，避免旧数据里多个 1 撞唯一索引。
+			if err := tx.Model(&SpaceMember{}).Where("space_id = ?", sp.ID).
+				Update("org_admin_slot", nil).Error; err != nil {
 				return err
 			}
-			logger.Warn("space: 组织 #%d 有 %d 个管理员，已保留 #%d，其余降为管理者", sp.ID, len(admins), admins[0].ID)
-			continue
+			var admins []SpaceMember
+			if err := tx.Where("space_id = ? AND role = ? AND left_at IS NULL", sp.ID, RoleAdmin).
+				Order("id ASC").Find(&admins).Error; err != nil {
+				return err
+			}
+			var keeperID uint
+			switch {
+			case len(admins) > 0:
+				keeperID = admins[0].ID
+				if len(admins) > 1 {
+					ids := make([]uint, 0, len(admins)-1)
+					for _, admin := range admins[1:] {
+						ids = append(ids, admin.ID)
+					}
+					if err := tx.Model(&SpaceMember{}).Where("id IN ?", ids).Update("role", RoleManager).Error; err != nil {
+						return err
+					}
+					logger.Warn("space: 组织 #%d 有 %d 个管理员，已保留 #%d，其余降为管理者", sp.ID, len(admins), keeperID)
+				}
+			default:
+				var first SpaceMember
+				err := tx.Where("space_id = ? AND left_at IS NULL", sp.ID).Order("id ASC").First(&first).Error
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if err := tx.Model(&SpaceMember{}).Where("id = ?", first.ID).Update("role", RoleAdmin).Error; err != nil {
+					return err
+				}
+				keeperID = first.ID
+				logger.Warn("space: 组织 #%d 没有管理员，已把成员 #%d 提升为管理员", sp.ID, keeperID)
+			}
+			if err := tx.Model(&SpaceMember{}).Where("id = ?", keeperID).
+				Update("org_admin_slot", 1).Error; err != nil {
+				return err
+			}
 		}
-		if len(admins) == 1 {
-			continue
-		}
-		var first SpaceMember
-		err := db.Where("space_id = ? AND left_at IS NULL", sp.ID).Order("id ASC").First(&first).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if err := db.Model(&SpaceMember{}).Where("id = ?", first.ID).Update("role", RoleAdmin).Error; err != nil {
-			return err
-		}
-		logger.Warn("space: 组织 #%d 没有管理员，已把成员 #%d 提升为管理员", sp.ID, first.ID)
-	}
-	return nil
+		return nil
+	})
 }

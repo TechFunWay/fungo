@@ -100,8 +100,22 @@ func handleLogin(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 		}
 
 		secret := getJWTSecret(db)
-		result, err := Login(db, req.Username, req.Password, req.PasswordMd5, secret)
+		result, err := LoginWithGuard(db, req.Username, req.Password, req.PasswordMd5, secret, c.ClientIP())
 		if err != nil {
+			var locked *LoginLockedError
+			if errors.As(err, &locked) {
+				retry := int(locked.RetryAfter.Seconds())
+				if retry < 1 {
+					retry = 1
+				}
+				c.Header("Retry-After", strconv.Itoa(retry))
+				audit.Log(db, c, "login_locked", "user", 0, "登录失败次数过多，已临时锁定")
+				response.Error(c, http.StatusTooManyRequests, response.CodeTooManyRequests, locked.Error())
+				return
+			}
+			if errors.Is(err, ErrInvalidCredentials) {
+				audit.Log(db, c, "login_failed", "user", 0, "用户名或密码错误")
+			}
 			response.Error(c, http.StatusUnauthorized, response.CodeInvalidCredentials, err.Error())
 			return
 		}

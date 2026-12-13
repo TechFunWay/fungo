@@ -134,6 +134,8 @@ func Start() {
 	if err := user.NormalizeSuperAdmin(db); err != nil {
 		logger.Warn("归一超级管理员失败（继续启动）: %v", err)
 	}
+	// 登录失败计数的定期清理；必须在 scheduler.Start 之前注册。
+	user.RegisterLoginCleanupJob(db)
 
 	if err := sysconfig.InitDefaultConfigs(db); err != nil {
 		fmt.Printf("Failed to init default configs: %v\n", err)

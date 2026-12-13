@@ -109,7 +109,7 @@ var Packages = []Pkg{
 	{"migrate", 6, []string{"database", "dbdriver", "feature", "logger", "model", "response"}, false},
 	{"task", 6, []string{"database", "feature", "logger", "model", "response", "scheduler"}, false},
 	{"update", 6, []string{"audit", "config", "database", "feature", "logger", "model", "response", "scheduler", "sysconfig", "version"}, false},
-	{"user", 6, []string{"audit", "auth", "database", "feature", "logger", "response", "sysconfig", "utils"}, false},
+	{"user", 6, []string{"audit", "auth", "database", "feature", "logger", "model", "response", "scheduler", "sysconfig", "utils"}, false},
 
 	// T7
 	// preset 是「一行开关」聚合包：只允许空白导入，本身不导其他东西。

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -26,11 +27,16 @@ var (
 	ErrUserExists       = errors.New("用户名已存在")
 	ErrPasswordTooShort = errors.New("密码长度不能少于6位")
 	ErrPasswordTooLong  = errors.New("密码长度不能超过72字节")
-	ErrLastAdmin        = errors.New("不能降级、禁用或删除最后一个管理员")
-	ErrUserNotFound     = errors.New("用户不存在")
+	// ErrInvalidCredentials 是登录凭据错误。统一成哨兵，登录失败计数与
+	// HTTP 映射都靠 errors.Is 判断，不再比字符串。
+	ErrInvalidCredentials = errors.New("用户名或密码错误")
+	ErrLastAdmin          = errors.New("不能降级、禁用或删除最后一个管理员")
+	ErrUserNotFound       = errors.New("用户不存在")
 	// ErrSuperAdminExists 是「超级管理员只能有一个」：不能再提升第二个，
 	// 需要走移交接口（原管理员自动降为普通用户）。
 	ErrSuperAdminExists = errors.New("超级管理员只能有一个；请把现有超级管理员移交给该用户")
+	// ErrSetupInProgress 是并发初始化（两个「第一个用户」同时注册）的冲突。
+	ErrSetupInProgress = errors.New("系统正在初始化超级管理员，请稍后重试")
 	// ErrUserDeleteBlocked is returned when a registered app guard wants to
 	// keep the user (its business data still references the account).
 	ErrUserDeleteBlocked = errors.New("该用户在应用中已有数据，不能删除；可改为禁用账号")
@@ -137,16 +143,24 @@ func Register(db *gorm.DB, username string, password string, jwtSecret string) (
 		if userCount == 0 {
 			role = "admin"
 		}
+		var slot *int
+		if role == "admin" {
+			slot = superAdminSlot()
+		}
 
 		user := database.User{
-			Username:    username,
-			Password:    hashedPassword,
-			Role:        role,
-			Status:      1,
-			APIKey:      auth.GenerateAPIKey(),
-			AuthVersion: 1,
+			Username:       username,
+			Password:       hashedPassword,
+			Role:           role,
+			Status:         1,
+			APIKey:         auth.GenerateAPIKey(),
+			AuthVersion:    1,
+			SuperAdminSlot: slot,
 		}
 		if err := tx.Create(&user).Error; err != nil {
+			if isSuperAdminSlotViolation(err) {
+				return ErrSetupInProgress
+			}
 			return err
 		}
 
@@ -168,17 +182,35 @@ func Register(db *gorm.DB, username string, password string, jwtSecret string) (
 	return result, err
 }
 
+// superAdminSlot 返回唯一槽位值 1。用指针是为了让数据库存 NULL 而不是 0，
+// 这样唯一索引允许多个普通用户、只允许一个超级管理员。
+func superAdminSlot() *int {
+	value := 1
+	return &value
+}
+
+// isSuperAdminSlotViolation 判断错误是否来自超级管理员唯一槽位。
+// 三种驱动的报错里都会带列名或索引名。
+func isSuperAdminSlotViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "super_admin_slot") || strings.Contains(message, "idx_users_super_admin_slot")
+}
+
+// Login 校验用户名密码并签发令牌。
 func Login(db *gorm.DB, username string, password string, passwordMd5 string, jwtSecret string) (map[string]interface{}, error) {
 	username = NormalizeUsername(username)
 	var user database.User
 	if err := db.Where("username = ?", username).First(&user).Error; err != nil {
-		return nil, fmt.Errorf("用户名或密码错误")
+		return nil, ErrInvalidCredentials
 	}
 
 	if user.Status != 1 {
 		// Generic error — masking disabled accounts as "wrong credentials"
 		// prevents username enumeration via response inspection.
-		return nil, fmt.Errorf("用户名或密码错误")
+		return nil, ErrInvalidCredentials
 	}
 
 	if user.Password == "" {
@@ -188,7 +220,7 @@ func Login(db *gorm.DB, username string, password string, passwordMd5 string, jw
 
 	verified, needsRehash := verifyStoredPassword(user.Password, password, passwordMd5)
 	if !verified {
-		return nil, fmt.Errorf("用户名或密码错误")
+		return nil, ErrInvalidCredentials
 	}
 	if user.AuthVersion == 0 {
 		user.AuthVersion = 1
@@ -654,7 +686,28 @@ func UpdateUser(db *gorm.DB, userID uint, role *string, status *int) error {
 				return err
 			}
 		}
-		return tx.Model(&target).Updates(updates).Error
+		// 最终角色/状态决定唯一槽位：在册管理员占 1，其余一律 NULL。
+		finalRole := target.Role
+		if role != nil {
+			finalRole = *role
+		}
+		finalStatus := target.Status
+		if status != nil {
+			finalStatus = *status
+		}
+		if finalRole == "admin" && finalStatus == 1 {
+			updates["super_admin_slot"] = 1
+		} else {
+			updates["super_admin_slot"] = nil
+		}
+		res := tx.Model(&target).Updates(updates)
+		if res.Error != nil {
+			if isSuperAdminSlotViolation(res.Error) {
+				return ErrSuperAdminExists
+			}
+			return res.Error
+		}
+		return nil
 	})
 }
 
@@ -707,10 +760,18 @@ func TransferSuperAdmin(db *gorm.DB, fromID, toID uint) error {
 		if to.Status != 1 {
 			return fmt.Errorf("目标账号已被禁用，不能接管超级管理员")
 		}
-		if err := tx.Model(&database.User{}).Where("id = ?", from.ID).Update("role", "user").Error; err != nil {
+		if err := tx.Model(&database.User{}).Where("id = ?", from.ID).
+			Updates(map[string]interface{}{"role": "user", "super_admin_slot": nil}).Error; err != nil {
 			return err
 		}
-		return tx.Model(&database.User{}).Where("id = ?", to.ID).Update("role", "admin").Error
+		if err := tx.Model(&database.User{}).Where("id = ?", to.ID).
+			Updates(map[string]interface{}{"role": "admin", "super_admin_slot": 1}).Error; err != nil {
+			if isSuperAdminSlotViolation(err) {
+				return ErrSuperAdminExists
+			}
+			return err
+		}
+		return nil
 	})
 }
 
@@ -718,37 +779,52 @@ func TransferSuperAdmin(db *gorm.DB, fromID, toID uint) error {
 // （ID 最小者），其余降为普通用户；一个都没有时把最早的在册用户提升为管理员，
 // 避免升级后没有人能进管理面。返回错误只记日志，不阻断启动。
 func NormalizeSuperAdmin(db *gorm.DB) error {
-	var admins []database.User
-	if err := db.Where("role = ? AND status = ?", "admin", 1).Order("id ASC").Find(&admins).Error; err != nil {
-		return err
-	}
-	if len(admins) > 1 {
-		ids := make([]uint, 0, len(admins)-1)
-		for _, admin := range admins[1:] {
-			ids = append(ids, admin.ID)
-		}
-		if err := db.Model(&database.User{}).Where("id IN ?", ids).Update("role", "user").Error; err != nil {
+	return db.Transaction(func(tx *gorm.DB) error {
+		// 旧数据可能有多个 role=admin、也可能有多个槽位为 1：先全部清空，
+		// 再按规则只给一个人写回 1，避免升级时撞唯一索引。
+		if err := tx.Model(&database.User{}).
+			Where("super_admin_slot IS NOT NULL").
+			Update("super_admin_slot", nil).Error; err != nil {
 			return err
 		}
-		logger.Warn("user: 发现 %d 个管理员，已保留 #%d 为超级管理员，其余降为普通用户", len(admins), admins[0].ID)
-		return nil
-	}
-	if len(admins) == 1 {
-		return nil
-	}
-	var first database.User
-	err := db.Where("status = ?", 1).Order("id ASC").First(&first).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := db.Model(&database.User{}).Where("id = ?", first.ID).Update("role", "admin").Error; err != nil {
-		return err
-	}
-	logger.Warn("user: 没有管理员，已把最早的用户 #%d 提升为超级管理员", first.ID)
-	return nil
+		var admins []database.User
+		if err := tx.Where("role = ? AND status = ?", "admin", 1).Order("id ASC").Find(&admins).Error; err != nil {
+			return err
+		}
+		var keeper *database.User
+		switch {
+		case len(admins) > 0:
+			keeper = &admins[0]
+			if len(admins) > 1 {
+				ids := make([]uint, 0, len(admins)-1)
+				for _, admin := range admins[1:] {
+					ids = append(ids, admin.ID)
+				}
+				if err := tx.Model(&database.User{}).Where("id IN ?", ids).Update("role", "user").Error; err != nil {
+					return err
+				}
+				logger.Warn("user: 发现 %d 个管理员，已保留 #%d 为超级管理员，其余降为普通用户", len(admins), keeper.ID)
+			}
+		default:
+			var first database.User
+			err := tx.Where("status = ?", 1).Order("id ASC").First(&first).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&database.User{}).Where("id = ?", first.ID).Update("role", "admin").Error; err != nil {
+				return err
+			}
+			keeper = &first
+			logger.Warn("user: 没有管理员，已把最早的用户 #%d 提升为超级管理员", first.ID)
+		}
+		if keeper == nil {
+			return nil
+		}
+		return tx.Model(&database.User{}).Where("id = ?", keeper.ID).Update("super_admin_slot", 1).Error
+	})
 }
 
 // ensureNoOtherSuperAdmin 确认除 targetID 外没有在册管理员；有则拒绝再造一个。
@@ -786,7 +862,21 @@ func ToggleUserStatus(db *gorm.DB, userID uint) error {
 				return err
 			}
 		}
-		return tx.Model(&target).Update("status", newStatus).Error
+		updates := map[string]interface{}{"status": newStatus}
+		if target.Role == "admin" && newStatus == 1 {
+			updates["super_admin_slot"] = 1
+		} else {
+			// 非管理员、或把管理员停用：都必须释放唯一槽位。
+			updates["super_admin_slot"] = nil
+		}
+		res := tx.Model(&target).Updates(updates)
+		if res.Error != nil {
+			if isSuperAdminSlotViolation(res.Error) {
+				return ErrSuperAdminExists
+			}
+			return res.Error
+		}
+		return nil
 	})
 }
 

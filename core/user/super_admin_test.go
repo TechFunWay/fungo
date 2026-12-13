@@ -69,4 +69,24 @@ func TestSingleSuperAdmin(t *testing.T) {
 	if gotAdmin.Role != "admin" {
 		t.Fatalf("应保留 ID 最小的管理员，实际 %s", gotAdmin.Role)
 	}
+	var slotCount int64
+	if err := db.Model(&database.User{}).Where("super_admin_slot = ?", 1).Count(&slotCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if slotCount != 1 {
+		t.Fatalf("归一后应恰好一个超级管理员槽位，实际 %d", slotCount)
+	}
+}
+
+// 数据库唯一槽位必须真正拦住第二个超级管理员。
+func TestSuperAdminSlotUnique(t *testing.T) {
+	db := setupUserSecurityTestDB(t)
+	first := database.User{Username: "a", Password: "x", Role: "admin", Status: 1, AuthVersion: 1, SuperAdminSlot: superAdminSlot()}
+	second := database.User{Username: "b", Password: "x", Role: "admin", Status: 1, AuthVersion: 1, SuperAdminSlot: superAdminSlot()}
+	if err := db.Create(&first).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&second).Error; err == nil {
+		t.Fatal("第二个超级管理员槽位应撞唯一索引")
+	}
 }

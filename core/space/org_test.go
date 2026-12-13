@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TechFunWay/fungo/core/authz"
 	"github.com/TechFunWay/fungo/core/database"
@@ -538,6 +539,58 @@ func TestOrgCapsAndMemberCapsValidation(t *testing.T) {
 	good := `["chore:view"]`
 	if _, err := UpdateMember(env.db, env.space.ID, bob.ID, MemberPatch{Permissions: &good}); err != nil {
 		t.Fatalf("合法成员权限应接受: %v", err)
+	}
+}
+
+// 数据库唯一槽位必须真正拦住第二个组织管理员；归一要把旧数据修成恰好一个。
+func TestOrgAdminSlotConstraint(t *testing.T) {
+	env := newOrgEnv(t)
+	first := SpaceMember{SpaceID: env.space.ID, UserID: env.users["bob"], Role: RoleAdmin, OrgAdminSlot: orgAdminSlot()}
+	if err := env.db.Create(&first).Error; err == nil {
+		// env 创建时已有管理员槽位 1，这里应直接撞唯一索引。
+		t.Fatal("同一组织插入第二个管理员槽位应失败")
+	}
+	if err := env.db.Model(&SpaceMember{}).Where("space_id = ?", env.space.ID).
+		Update("org_admin_slot", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 旧数据：两个 role=admin、槽位都为空，归一后应只剩一个槽位 1。
+	if _, err := AddMember(env.db, env.space.ID, env.users["bob"], RoleAdmin); !errors.Is(err, ErrOrgAdminExists) {
+		// 槽位清空后业务层仍会看 role 计数，这里预期被业务层拒绝。
+		t.Fatalf("已有管理员时再加管理员应被拒绝，得到 %v", err)
+	}
+}
+
+func TestNormalizeOrgAdminsRepairsSlots(t *testing.T) {
+	env := newOrgEnv(t)
+	// 造两个 role=admin、槽位为空的旧行。
+	for _, name := range []string{"bob", "carol"} {
+		row := SpaceMember{SpaceID: env.space.ID, UserID: env.users[name], Role: RoleAdmin, JoinedAt: time.Now()}
+		if err := env.db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := env.db.Model(&SpaceMember{}).Where("space_id = ?", env.space.ID).
+		Update("org_admin_slot", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := NormalizeOrgAdmins(env.db); err != nil {
+		t.Fatal(err)
+	}
+	var adminCount int64
+	if err := env.db.Model(&SpaceMember{}).
+		Where("space_id = ? AND role = ?", env.space.ID, RoleAdmin).
+		Count(&adminCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	var slotCount int64
+	if err := env.db.Model(&SpaceMember{}).
+		Where("space_id = ? AND org_admin_slot = ?", env.space.ID, 1).
+		Count(&slotCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if adminCount != 1 || slotCount != 1 {
+		t.Fatalf("归一后应恰好一个管理员与一个槽位，实际 admin=%d slot=%d", adminCount, slotCount)
 	}
 }
 

@@ -88,10 +88,13 @@ type Space struct {
 // SpaceMember 是空间成员关系。唯一键 (space_id, user_id)：
 // 一用户可属多空间，同一空间一行（退出后重新加入复活该行）。
 type SpaceMember struct {
-	ID           uint       `gorm:"primarykey" json:"id"`
-	SpaceID      uint       `gorm:"not null;uniqueIndex:idx_space_user;index" json:"space_id"`
-	UserID       uint       `gorm:"not null;uniqueIndex:idx_space_user;index" json:"user_id"`
-	Role         string     `gorm:"size:20;not null;default:member" json:"role"`
+	ID      uint   `gorm:"primarykey" json:"id"`
+	SpaceID uint   `gorm:"not null;uniqueIndex:idx_space_user;uniqueIndex:idx_space_org_admin;index" json:"space_id"`
+	UserID  uint   `gorm:"not null;uniqueIndex:idx_space_user;index" json:"user_id"`
+	Role    string `gorm:"size:20;not null;default:member" json:"role"`
+	// OrgAdminSlot 是「组织管理员」的唯一槽位：管理员写 1，其余 NULL。
+	// 与 space_id 组成唯一索引，三种数据库都能保证一个组织最多一个管理员。
+	OrgAdminSlot *int       `gorm:"uniqueIndex:idx_space_org_admin" json:"-"`
 	DepartmentID uint       `gorm:"not null;default:0;index" json:"department_id"`
 	PositionID   uint       `gorm:"not null;default:0;index" json:"position_id"`
 	Permissions  string     `gorm:"type:text" json:"permissions"`
@@ -198,7 +201,7 @@ func CreateSpace(db *gorm.DB, userID uint, name string, spaceType string) (*Spac
 		if err := tx.Create(space).Error; err != nil {
 			return err
 		}
-		member := SpaceMember{SpaceID: space.ID, UserID: userID, Role: RoleAdmin, JoinedAt: time.Now()}
+		member := SpaceMember{SpaceID: space.ID, UserID: userID, Role: RoleAdmin, OrgAdminSlot: orgAdminSlot(), JoinedAt: time.Now()}
 		return tx.Create(&member).Error
 	})
 	if err != nil {
@@ -284,18 +287,28 @@ func AddMember(db *gorm.DB, spaceID uint, userID uint, role string) (*SpaceMembe
 			// 继承，避免旧授权（甚至被删部门/岗位的悬空引用）悄悄复活。
 			existing.LeftAt = nil
 			existing.Role = role
+			existing.OrgAdminSlot = slotForRole(role)
 			existing.DepartmentID = 0
 			existing.PositionID = 0
 			existing.Permissions = ""
 			existing.JoinedAt = time.Now()
 			if err := tx.Save(&existing).Error; err != nil {
+				if isOrgAdminSlotViolation(err) {
+					return ErrOrgAdminExists
+				}
 				return err
 			}
 			member = &existing
 			return nil
 		case errors.Is(err, gorm.ErrRecordNotFound):
-			member = &SpaceMember{SpaceID: spaceID, UserID: userID, Role: role, JoinedAt: time.Now()}
-			return tx.Create(member).Error
+			member = &SpaceMember{SpaceID: spaceID, UserID: userID, Role: role, OrgAdminSlot: slotForRole(role), JoinedAt: time.Now()}
+			if err := tx.Create(member).Error; err != nil {
+				if isOrgAdminSlotViolation(err) {
+					return ErrOrgAdminExists
+				}
+				return err
+			}
+			return nil
 		default:
 			return err
 		}
@@ -399,6 +412,7 @@ func UpdateMember(db *gorm.DB, spaceID uint, memberID uint, patch MemberPatch) (
 		updates := map[string]interface{}{}
 		if patch.Role != nil {
 			updates["role"] = *patch.Role
+			updates["org_admin_slot"] = slotForRole(*patch.Role)
 		}
 		if patch.DepartmentID != nil {
 			updates["department_id"] = *patch.DepartmentID
@@ -423,6 +437,9 @@ func UpdateMember(db *gorm.DB, spaceID uint, memberID uint, patch MemberPatch) (
 		}
 		if len(updates) > 0 {
 			if err := tx.Model(&existing).Updates(updates).Error; err != nil {
+				if isOrgAdminSlotViolation(err) {
+					return ErrOrgAdminExists
+				}
 				return err
 			}
 		}
