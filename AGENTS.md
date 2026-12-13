@@ -52,16 +52,23 @@ make run                     # 起 examples/minimal，默认 8080
 ## 依赖分层（硬规矩，新增包先对号入座）
 
 ```
-T0  无内部依赖（codes · cryptfield · export · logger · model · recurrence · refuri · version
-     以及 auth · realtime 这两个只带框架的；feature 注册表也在这里）
-T1  驱动能力层      dbdriver（注册表 + Caps + 内省；只依赖 logger）
-T2  驱动实现        dbdriver/drvsqlite（默认内置）· drvmysql · drvpostgres（后两个按需空白导入）
-T3  底座基础件  config · daemon · database · eventbus · manifest · response · scheduler · utils
-T4  平台服务件  authz · ical · middleware · security · sysconfig · upload
-T5  领域能力件  apps · audit · notify · space · stats
-T6  业务与聚合件（可插拔件都在这里）  backup · businessconfig · migrate · qrcode · search · timeline · update · user
-T7  装配件      server（只认 core/feature 注册表，一律不许直接 import T6 的可插拔件）
+T0  无内部依赖（13 件）  auth · codes · cryptfield · export · feature · importer · logger · model ·
+     money · realtime · recurrence · refuri · version
+T1  驱动能力层（8 件）   config · daemon · dbdriver（注册表 + Caps + 内省）· eventbus · manifest ·
+     response · scheduler · utils
+T2  驱动实现（6 件）     dbdriver/drvsqlite（默认内置）· drvmysql · drvpostgres（后两个按需空白导入）·
+     imagex · upload · xlsx
+T3  底座基础件（1 件）   database
+T4  平台服务件（5 件）   authz · ical · middleware · security · sysconfig
+T5  领域能力件（11 件）  apps · audit · filegc · idempotency · maintenance · notify · review · share ·
+     space · stats · trash
+T6  业务与聚合件（9 件，可插拔件都在这里）  backup · businessconfig · migrate · qrcode · search ·
+     task · timeline · update · user
+T7  装配件（3 件）       server（只认 core/feature 注册表，一律不许直接 import T6 的可插拔件）·
+     preset/standard · preset/dbswitch
 ```
+
+（分层与实际件数以 `make boundary` 输出为准；本表 2026-12-13 与 `internal/corecheck` 对齐。）
 
 **表由 `internal/corecheck` 用真实 import 图校验**（`make boundary` 或 `go test ./internal/...`）：
 依赖必须严格向下、每个件允许引谁写死在白名单里（新增内部依赖默认拒绝，要显式登记）、
