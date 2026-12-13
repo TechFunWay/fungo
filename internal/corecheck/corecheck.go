@@ -41,6 +41,7 @@ var Packages = []Pkg{
 	{"export", 0, nil, true},
 	{"importer", 0, nil, true},
 	{"model", 0, nil, true},
+	{"money", 0, nil, true},
 	{"feature", 0, nil, false},
 	{"logger", 0, nil, true},
 	{"realtime", 0, nil, false},

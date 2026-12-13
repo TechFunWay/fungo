@@ -44,6 +44,18 @@
 - **边界要说清**：MySQL / PG 只做过离线单元验证，本机没有可连实例（无跑着的 MySQL/PG，
   Docker 守护未启动）。真连之后才能把 `FulltextCJK` 等改成按实际探测，并补跨库集成测试矩阵。
 
+### 金额与分位纯件（core/money）
+
+- 新增 `core/money`（纯件、零第三方）：金额统一用分（int64），不使用 float。
+- `MulDiv` / `ApplyBasisPoints`：乘法除法一步完成、远离零四舍五入，中间结果走
+  `math/big` 防 int64 溢出；`RoundToYuan` 支持不抹零、向下、四舍五入、向上四种口径。
+- `Allocate`：按权重分摊，最大余数法保证各份合计严格等于总额；负总额（退款/冲减）同样成立，
+  权重为空的错误输入直接拒绝。
+- `Parse` / `Format` / `FormatThousands`：解析 `¥1,234.56` 等常见输入，超过两位小数报错；
+  输出保留两位小数并可加千分位。
+- 测试：四舍五入（正负/半进位）、万分比、四种抹零、分摊合计与余数顺序、错误权重、
+  解析/格式化往返、千分位。
+
 ### 幂等键中间件（core/idempotency）
 
 - 新增 `core/idempotency`：写路由挂 `Middleware(db, Options{})` 即生效，客户端带
