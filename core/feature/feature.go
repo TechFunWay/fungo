@@ -8,6 +8,7 @@
 
 // 生命周期钩子（由 core/server 按顺序调用）：
 //
+//	BeforeDatabase() 打开数据库之前跑（只拿 DataDir），用于恢复被中断的换库现场
 //	Models()        建表登记，跑在 AutoMigrate 之前
 //	AfterMigrate()  播种 / 回灌 / 校验，跑在 AutoMigrate 与分域迁移之后
 //	Mount()         挂路由，跑在核心路由之后、静态与 SPA 兜底之前
@@ -52,6 +53,11 @@ type Feature struct {
 	// 缺失时 core/server 启动即失败——静默少挂路由比直接报错难查得多。
 	Needs []string
 
+	// BeforeDatabase 在**打开数据库之前**跑：此时只有 DataDir 可用，DB 为 nil。
+	// 备份件用它把上次被强杀留下的「换库换目录」现场归位——必须先于 database.Open，
+	// 否则空库会先在目标路径上被创建，连接随后指向被 rename 换掉的旧 inode。
+	// 返回错误会终止启动（宁可不起服务，也不要在半替换状态下继续写）。
+	BeforeDatabase func(*Context) error
 	// BeforeMigrate 在 AutoMigrate 与声明式迁移**之前**跑：备份守卫用它抢在结构变化前拍快照。
 	// 返回错误会终止启动（宁可不起服务，也不要无回滚地改表）。
 	BeforeMigrate func(*Context) error
@@ -266,6 +272,20 @@ func cycleOf(items []*Feature) string {
 		}
 	}
 	return ""
+}
+
+// RunBeforeDatabase 在打开数据库之前依次执行各件的 BeforeDatabase 钩子。
+// 顺序与其它钩子一致（按 Needs 拓扑序），第一个报错就返回。
+func RunBeforeDatabase(ctx *Context) error {
+	for _, f := range All() {
+		if f.BeforeDatabase == nil {
+			continue
+		}
+		if err := f.BeforeDatabase(ctx); err != nil {
+			return fmt.Errorf("件 %s 的开库前准备失败: %w", f.ID, err)
+		}
+	}
+	return nil
 }
 
 // RunBeforeMigrate 在结构变更前依次执行各件的 BeforeMigrate 钩子。

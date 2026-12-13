@@ -12,8 +12,10 @@
 //     参照 rental 在 core/middleware 链上挂一个自己的 gate（恢复前后由 exitHook 重启兜底）。
 //  2. 多进程互斥：bundleOpMu 只在进程内有效。同一数据目录被两个进程同时打开时，
 //     请由应用侧加一把数据目录下的 flock，或保证单实例部署（飞牛/Docker/桌面默认单实例）。
-//  3. 崩溃后续命：进程若在换库途中被 kill -9，请在启动流程（AutoMigrate 之前）调用
-//     RecoverInterruptedBundleRestore(cfg.DataDir)，它会把没提交完的现场回滚并清理。
+//  3. 崩溃后续命：进程若在换库途中被 kill -9，必须在**打开数据库之前**调用
+//     RecoverInterruptedBundleRestore(cfg.DataDir)（钩子是 feature.BeforeDatabase，
+//     不是 BeforeMigrate——先开库会新建空库并拿到指向旧 inode 的连接），
+//     它会把没提交完的现场回滚并清理。
 //  4. 前端：备份页要新增「含附件备份 / 上传数据包 / 恢复数据包」三颗按钮，
 //     上传 accept=".zip"，恢复前走 ConfirmDialog（禁用原生弹窗），文案要说明
 //     「会覆盖全部数据与附件目录、已自动留恢复前快照、约半分钟重启」。
@@ -664,14 +666,20 @@ func swapBundleTargets(dataDir, staging string, targets []bundleSwapTarget, mani
 		if !target.Existed {
 			continue
 		}
+		// 先写「即将停放」意图，再执行 rename：两步之间被强杀时，日志必须
+		// 已经说明旧数据可能离开了原路径，回滚才能据此决定要不要归还。
+		// 反过来（先 rename 后写日志）会让已停放的数据在日志里仍是未搬状态，
+		// 回滚时 rename 到非空目标路径直接失败，服务再也起不来。
+		target.OldMoved = true
+		if err := writeBundleRestoreJournal(journal); err != nil {
+			target.OldMoved = false
+			return bundleSwapFailure("更新恢复事务日志失败", err, journal)
+		}
 		if err := bundleRename(target.Target, target.Old); err != nil {
+			target.OldMoved = false
 			return bundleSwapFailure(fmt.Sprintf("停放当前数据失败 %s", target.Target), err, journal)
 		}
 		bundleSyncDir(filepath.Dir(target.Target))
-		target.OldMoved = true
-		if err := writeBundleRestoreJournal(journal); err != nil {
-			return bundleSwapFailure("更新恢复事务日志失败", err, journal)
-		}
 	}
 
 	for i := range journal.Targets {
@@ -679,14 +687,19 @@ func swapBundleTargets(dataDir, staging string, targets []bundleSwapTarget, mani
 		if target.Staged == "" {
 			continue
 		}
+		// 同样先落意图：日志记 Installed 而实际尚未 rename 时，回滚删一个
+		// 不存在的目标是无害的（removeBundleTarget 容忍 os.IsNotExist），
+		// 但反过来漏记会让已换入的新数据越过回滚留在活动路径上。
+		target.Installed = true
+		if err := writeBundleRestoreJournal(journal); err != nil {
+			target.Installed = false
+			return bundleSwapFailure("更新恢复事务日志失败", err, journal)
+		}
 		if err := bundleRename(target.Staged, target.Target); err != nil {
+			target.Installed = false
 			return bundleSwapFailure(fmt.Sprintf("安装恢复数据失败 %s", target.Target), err, journal)
 		}
 		bundleSyncDir(filepath.Dir(target.Target))
-		target.Installed = true
-		if err := writeBundleRestoreJournal(journal); err != nil {
-			return bundleSwapFailure("更新恢复事务日志失败", err, journal)
-		}
 	}
 
 	if err := validateInstalledBundleTargets(journal.Targets, manifest); err != nil {
@@ -810,6 +823,12 @@ func rollbackBundleTargets(targets []bundleSwapTarget) error {
 		}
 		if target.Existed && target.OldMoved {
 			if _, err := os.Lstat(target.Old); err != nil {
+				// 日志先写意图、rename 还没落地时被杀：原路径仍在，按「没搬过」处理。
+				// 这不是回滚失败，不能把服务卡在起不来的状态。
+				if _, targetErr := os.Lstat(target.Target); targetErr == nil {
+					target.OldMoved = false
+					continue
+				}
 				record(fmt.Sprintf("旧数据停放缺失，无法确认回滚 %s（原路径 %s）",
 					target.Old, target.Target), err)
 				continue

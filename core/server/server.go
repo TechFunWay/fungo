@@ -73,6 +73,15 @@ func Start() {
 	}
 	defer logger.Close()
 
+	// 打开数据库之前先把上次被强杀留下的换库现场归位：目标路径上此刻可能缺库，
+	// 一旦先 OpenWith，SQLite 会在原路径新建空库并拿到连接；随后回滚把旧库
+	// rename 回来，这条连接仍指向被替换掉的 inode，后续写入会落进已删除的文件。
+	if err := feature.RunBeforeDatabase(&feature.Context{DataDir: cfg.DataDir,
+		DisableStats: cfg.DisableStats, DeviceType: cfg.DeviceType}); err != nil {
+		fmt.Printf("Failed to recover before opening database: %v\n", err)
+		os.Exit(1)
+	}
+
 	db, err := database.OpenWith(cfg.DBDriver, cfg.DBPath, cfg.DBDSN)
 	if err != nil {
 		fmt.Printf("Failed to connect database: %v\n", err)

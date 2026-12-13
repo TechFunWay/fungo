@@ -7,6 +7,7 @@ package backup
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/TechFunWay/appforge/core/feature"
 	"github.com/TechFunWay/appforge/core/logger"
@@ -16,12 +17,14 @@ func init() {
 	feature.Register(feature.Feature{
 		ID:   "backup",
 		Name: "备份与数据包",
-		// BeforeMigrate：结构要变之前先抢一份快照（判断与失败语义见 migrate_guard.go）。
-		BeforeMigrate: func(ctx *feature.Context) error {
-			// 先归位：上一次进程若在"换库换目录"途中被强杀，此刻库是半替换状态。
-			// 必须回滚到已知好的状态之后再拍快照、再改表。本包文档一直要求这一步跑在
-			// AutoMigrate 之前，此前只挂在 AfterMigrate 上是错的：半替换状态下会先跑一遍
-			// 迁移，结构指纹也会被记成坏结构。收尾失败按致命处理（宁可不起服务）。
+		// BeforeDatabase：开库前先把上次被强杀留下的换库现场归位（回滚或收尾）。
+		// 必须早于 database.Open——否则空库会先建在目标路径上，连接随后指向
+		// 被 rename 换掉的 inode，迁移与业务写入会写进已删除的文件。
+		// 收尾失败按致命处理（宁可不起服务）。
+		BeforeDatabase: func(ctx *feature.Context) error {
+			if strings.TrimSpace(ctx.DataDir) == "" {
+				return nil
+			}
 			recovered, err := RecoverInterruptedBundleRestore(ctx.DataDir)
 			if err != nil {
 				return fmt.Errorf("上一次数据包恢复的现场收尾失败: %w", err)
@@ -29,6 +32,10 @@ func init() {
 			if recovered {
 				logger.Warn("检测到上次数据包恢复被中断，已自动回滚到恢复前的状态")
 			}
+			return nil
+		},
+		// BeforeMigrate：结构要变之前先抢一份快照（判断与失败语义见 migrate_guard.go）。
+		BeforeMigrate: func(ctx *feature.Context) error {
 			return snapshotBeforeMigrate(ctx.DB, ctx.DataDir)
 		},
 		AfterMigrate: func(ctx *feature.Context) error {
