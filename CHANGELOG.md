@@ -14,6 +14,26 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 回收站（core/trash）与文件清理 outbox（core/filegc）
+
+- 新增 `core/trash`：登记制回收站。业务表只要有 `ID` 与 `gorm.DeletedAt`，在 init 里
+  登记一个 `Kind`（名称、中文名、模型、标题、归属字段）就获得：回收站列表与分页、
+  按归属过滤、恢复、彻底删除、清空、按保留期自动清理。`OwnerField` 同时用于
+  越权删除拦截（`Delete` 会核对归属）；`BeforeRestore` 与 `AfterPurge` 钩子留给业务
+  做级联恢复与附件清理。管理面挂 `GET /api/trash/kinds`、`GET /api/trash`、
+  `POST /api/trash/:kind/:id/restore`、`DELETE /api/trash/:kind/:id`、`DELETE /api/trash/:kind`；
+  保留期读 sysconfig `trash_retention_days`（默认 30 天，0 表示不自动清），每日 04:40 清理。
+  登记时校验模型必须有 `gorm.DeletedAt` 与 uint 主键、类型名合法、不得重复，配置错了启动即 panic。
+- 新增 `core/filegc`：文件清理 outbox。业务删除记录时 `filegc.Enqueue(db, 相对路径...)`
+  登记，后台任务按宽限期（默认 1 小时）与 1/2/4/8… 分钟退避重试再删；同路径重复登记只留一条，
+  文件不存在视为成功，绝对路径与 `../` 越界路径直接丢弃并记日志，失败超过上限丢弃记录。
+  应用启动时 `filegc.RegisterJob(db, filegc.Options{Root: 上传目录})` 一处接入。
+  与 `core/trash` 的 `AfterPurge` 组合，彻底删除记录时顺手清附件，不留孤儿文件。
+- `corecheck` 登记 `trash`（T5 可选件）与 `filegc`（T5）；两者都不进 `preset/standard`。
+- 测试：软删除/列表/恢复、归属过滤与越权删除拒绝、彻底删除与清空、保留期清理（含 0 天关闭）、
+  非法登记 panic、HTTP 路由；文件清理的宽限期、越界路径、文件缺失、失败退避与上限丢弃、
+  重复登记去重、路径拼接安全。
+
 ### 维护模式（core/maintenance）与图片缩放（core/imagex）
 
 - 新增 `core/maintenance`：备份恢复、升级与批量迁移期间把业务请求挡在门外的开关。

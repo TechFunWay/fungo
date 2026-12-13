@@ -107,6 +107,8 @@ curl -s localhost:8080/api/version
 | `core/ical` | **iCalendar 订阅出站**：RFC 5545 构建器（转义、75 字节折行）、只读订阅令牌（可吊销） |
 | `core/share` | **公开分享令牌**：32 字节随机令牌只存 SHA256、有效期/限次/撤销、原子使用计数、过期清理；管理面 `POST/GET/DELETE /api/shares`，公开页自行调 `Resolve` 换 `Grant` |
 | `core/review` | **通用审核状态机**：提交 → 待审 → 通过/驳回/撤回；驳回必须填原因，重复待审与非法流转直接拒绝；只提供 Service 函数，谁有审核权由业务决定 |
+| `core/trash` | **通用回收站**：业务表只需有 `gorm.DeletedAt` + `ID`，在 init 里登记一个 `Kind` 就获得列取/恢复/彻底删除/按保留期自动清理；`OwnerField` 做归属过滤与越权删除拦截，`BeforeRestore`/`AfterPurge` 钩子处理级联；管理面 `GET /api/trash/kinds`、`GET /api/trash`、`POST/DELETE /api/trash/:kind/:id`、`DELETE /api/trash/:kind` |
+| `core/filegc` | **文件清理 outbox**：删除记录时把附件相对路径登记进 `file_gc_items`，后台按宽限期（默认 1 小时）与退避重试再删；绝对路径与越界路径直接拒绝，文件不存在视为已达成；`RegisterJob(db, Options{Root: 上传目录})` 一处接入，与 `core/trash` 的 `AfterPurge` 组合可避免孤儿文件 |
 | `core/cryptfield` | **字段加密**：AES-256-GCM，敏感列落库前 Seal、读出后 Open，域分隔防挪用 |
 | `core/dbdriver` | **数据库驱动能力层**：驱动注册表、能力位（`Caps`）、元数据内省接口。默认只内置 SQLite，MySQL / PostgreSQL 靠空白导入选装；未知驱动**绝不兜底回 SQLite** |
 | `core/dbdriver/drvsqlite` | SQLite 实现（默认链接）：PRAGMA 连接串、`VACUUM INTO` 快照、`wal_checkpoint`、`sqlite_master` 结构指纹与表/列/完整性内省 |

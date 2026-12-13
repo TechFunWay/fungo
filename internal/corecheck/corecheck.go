@@ -82,12 +82,14 @@ var Packages = []Pkg{
 	{"apps", 5, []string{"response", "sysconfig"}, false},
 	{"audit", 5, []string{"database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
 	{"idempotency", 5, []string{"database", "feature", "logger", "model", "response", "scheduler"}, false},
+	{"filegc", 5, []string{"database", "logger", "model", "scheduler"}, false},
 	{"maintenance", 5, []string{"codes", "feature", "response", "sysconfig"}, false},
 	{"notify", 5, []string{"cryptfield", "database", "feature", "logger", "model", "realtime", "response", "scheduler", "sysconfig"}, false},
 	{"review", 5, []string{"database", "model"}, false},
 	{"share", 5, []string{"database", "feature", "logger", "model", "response", "scheduler"}, false},
 	{"space", 5, []string{"authz", "database", "feature", "model", "response", "sysconfig"}, false},
 	{"stats", 5, []string{"feature", "response", "sysconfig", "version"}, false},
+	{"trash", 5, []string{"feature", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
 
 	// T6
 	{"backup", 6, []string{"audit", "config", "database", "dbdriver", "dbdriver/drvsqlite", "feature", "model", "logger", "response", "scheduler", "sysconfig", "version"}, false},
@@ -109,7 +111,7 @@ var Packages = []Pkg{
 }
 
 // OptionalFeatures 是可插拔件名单：core/server 直接 import 其中任何一个都算违规。
-var OptionalFeatures = []string{"authz", "backup", "businessconfig", "eventbus", "idempotency", "maintenance", "migrate", "notify", "search", "share", "space", "stats", "task", "timeline", "update"}
+var OptionalFeatures = []string{"authz", "backup", "businessconfig", "eventbus", "idempotency", "maintenance", "migrate", "notify", "search", "share", "space", "stats", "task", "timeline", "trash", "update"}
 
 // Budget 是装配预算。数字来自实测，调上限必须同时写理由。
 type budget struct {
