@@ -5,6 +5,14 @@
 > 匿名使用统计、CSV/JSON 导出、二维码、上传、统一响应体与日志。
 > 技术栈 Gin + GORM + SQLite + JWT，面向飞牛 fnOS 统一网关与 Docker 两种部署形态。
 
+## 文档
+
+- [docs/README.md](docs/README.md)：文档中心索引与维护规则
+- [docs/features.md](docs/features.md)：当前能力清单（59 个 `core` 包 + 前端件）
+- [docs/requirements.md](docs/requirements.md)：需求登记、状态与验收证据
+- [docs/changes.md](docs/changes.md)：变更索引（正文见本仓库 CHANGELOG.md）
+- [docs/decisions.md](docs/decisions.md)：架构决策记录（ADR 简版）
+
 ## 为什么要有它
 
 TechFunWay 家族现有 19 个应用目录（含门户 techfunway-web 与内容库 self-media），其中 9 个是 smallgo 框架实例。它们的 `server/go.mod` 模块名至今仍是
