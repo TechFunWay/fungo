@@ -1,7 +1,10 @@
 package upload
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +19,20 @@ import (
 
 // MaxUploadSize is the default largest accepted upload (bytes).
 const MaxUploadSize = 20 << 20 // 20 MiB
+
+// ErrInvalidFile 表示用户上传的文件不合格（类型/大小/空文件），HTTP 层应回 400。
+var ErrInvalidFile = errors.New("上传文件不合格")
+
+// invalidFileError 把友好文案与「用户输入错误」分类分开：
+// errors.Is 能判成 ErrInvalidFile，Error() 又只返回给用户看的那句话。
+type invalidFileError struct{ message string }
+
+func (e invalidFileError) Error() string { return e.message }
+func (e invalidFileError) Unwrap() error { return ErrInvalidFile }
+
+func invalidFile(format string, args ...interface{}) error {
+	return invalidFileError{message: fmt.Sprintf(format, args...)}
+}
 
 // Profile 决定允许上传的文件类型：
 //   - image：只收 JPEG/PNG/GIF/WebP（默认，与历史行为一致）；
@@ -94,6 +111,84 @@ func HandleUpload(uploadDir string) gin.HandlerFunc {
 	return HandleFileUpload(uploadDir, OptionsFor(string(ProfileImage), 20))
 }
 
+// SavedFile 是一次落盘结果。Path 是给前端与业务表存的相对地址（/uploads/...）。
+type SavedFile struct {
+	Path string
+	Name string
+	Mime string
+	Size int64
+}
+
+// SaveFile 按档位校验并保存一个 multipart 文件，供上传入口与附件模块共用。
+// 返回的错误里，errors.Is(err, ErrInvalidFile) 为真表示用户输入问题（回 400），
+// 其余是落盘问题（回 500）。
+func SaveFile(uploadDir string, file *multipart.FileHeader, opts Options) (SavedFile, error) {
+	if opts.MaxSize <= 0 {
+		opts.MaxSize = MaxUploadSize
+	}
+	if opts.Profile == "" {
+		opts.Profile = ProfileImage
+	}
+	if file.Size > opts.MaxSize {
+		return SavedFile{}, invalidFile("文件过大（最大 %d MB）", opts.MaxSize>>20)
+	}
+	if file.Size <= 0 {
+		return SavedFile{}, invalidFile("文件不能为空")
+	}
+
+	src, err := file.Open()
+	if err != nil {
+		return SavedFile{}, invalidFile("读取文件失败")
+	}
+	header := make([]byte, 512)
+	n, readErr := src.Read(header)
+	src.Close()
+	if readErr != nil && n == 0 {
+		return SavedFile{}, invalidFile("读取文件失败")
+	}
+	contentType := http.DetectContentType(header[:n])
+
+	ext, err := acceptFile(opts.Profile, file.Filename, contentType)
+	if err != nil {
+		return SavedFile{}, invalidFile("%s", err.Error())
+	}
+
+	now := time.Now()
+	datePath := filepath.Join(
+		fmt.Sprintf("%04d", now.Year()),
+		fmt.Sprintf("%02d", now.Month()),
+		fmt.Sprintf("%02d", now.Day()),
+	)
+	dir := filepath.Join(uploadDir, datePath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return SavedFile{}, fmt.Errorf("创建上传目录失败: %w", err)
+	}
+
+	filename := uuid.New().String() + ext
+	savePath := filepath.Join(dir, filename)
+	source, err := file.Open()
+	if err != nil {
+		return SavedFile{}, invalidFile("读取文件失败")
+	}
+	defer source.Close()
+	target, err := os.Create(savePath)
+	if err != nil {
+		return SavedFile{}, fmt.Errorf("保存上传文件失败: %w", err)
+	}
+	written, copyErr := io.Copy(target, source)
+	closeErr := target.Close()
+	if copyErr != nil || closeErr != nil {
+		os.Remove(savePath)
+		if copyErr != nil {
+			return SavedFile{}, fmt.Errorf("保存上传文件失败: %w", copyErr)
+		}
+		return SavedFile{}, fmt.Errorf("保存上传文件失败: %w", closeErr)
+	}
+
+	relativePath := "/uploads/" + strings.ReplaceAll(filepath.Join(datePath, filename), "\\", "/")
+	return SavedFile{Path: relativePath, Name: file.Filename, Mime: contentType, Size: written}, nil
+}
+
 // HandleFileUpload 按档位收文件。图片档用内容嗅探决定扩展名；
 // 文档档以扩展名白名单为准，并额外拦掉 content-type 明确是网页/svg 的载荷。
 func HandleFileUpload(uploadDir string, opts Options) gin.HandlerFunc {
@@ -112,56 +207,16 @@ func HandleFileUpload(uploadDir string, opts Options) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "请上传文件")
 			return
 		}
-		if file.Size > opts.MaxSize {
-			response.ErrorBadRequest(c, fmt.Sprintf("文件过大（最大 %d MB）", opts.MaxSize>>20))
-			return
-		}
-		if file.Size <= 0 {
-			response.ErrorBadRequest(c, "文件不能为空")
-			return
-		}
-
-		src, err := file.Open()
+		saved, err := SaveFile(uploadDir, file, opts)
 		if err != nil {
-			response.ErrorBadRequest(c, "读取文件失败")
-			return
-		}
-		header := make([]byte, 512)
-		n, readErr := src.Read(header)
-		src.Close()
-		if readErr != nil && n == 0 {
-			response.ErrorBadRequest(c, "读取文件失败")
-			return
-		}
-		contentType := http.DetectContentType(header[:n])
-
-		ext, err := acceptFile(opts.Profile, file.Filename, contentType)
-		if err != nil {
-			response.ErrorBadRequest(c, err.Error())
-			return
-		}
-
-		now := time.Now()
-		datePath := filepath.Join(
-			fmt.Sprintf("%04d", now.Year()),
-			fmt.Sprintf("%02d", now.Month()),
-			fmt.Sprintf("%02d", now.Day()),
-		)
-		dir := filepath.Join(uploadDir, datePath)
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			response.ErrorInternal(c, "创建目录失败")
-			return
-		}
-
-		filename := uuid.New().String() + ext
-		savePath := filepath.Join(dir, filename)
-		if err := c.SaveUploadedFile(file, savePath); err != nil {
+			if errors.Is(err, ErrInvalidFile) {
+				response.ErrorBadRequest(c, err.Error())
+				return
+			}
 			response.ErrorInternal(c, "保存文件失败")
 			return
 		}
-
-		relativePath := "/uploads/" + strings.ReplaceAll(filepath.Join(datePath, filename), "\\", "/")
-		response.Success(c, gin.H{"path": relativePath})
+		response.Success(c, gin.H{"path": saved.Path})
 	}
 }
 

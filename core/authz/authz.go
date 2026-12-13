@@ -160,6 +160,10 @@ func (m *Matrix) Label(key string) string {
 // IsKnown 判断能力键是否在权威清单里。
 func (m *Matrix) IsKnown(key string) bool { _, ok := m.order[key]; return ok }
 
+// IsSuperRole 报告角色是否为超管角色（恒为全权限、不受覆盖削减）。
+// 供 iam 这类上层模块判断全局管理员，不必自己去猜角色名。
+func (m *Matrix) IsSuperRole(role string) bool { return m.superRoles[role] }
+
 // Allowed 判定：超管角色恒真；有显式勾选按勾选；否则按角色默认。
 // override 传 ParseOverride 的结果，explicit=false 时忽略 keys。
 func (m *Matrix) Allowed(role string, keys []string, explicit bool, key string) bool {

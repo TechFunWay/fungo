@@ -14,6 +14,41 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 用户与权限模块（core/iam）
+
+- 新增 `core/iam`：把「岗位（角色）管理 + 用户挂岗位 + 用户级权限覆盖 + 有效权限解析」
+  收成一个可插拔域模块。注册、登录、用户增删改密仍由 `core/user` 提供，本件不重复实现。
+- 三张表（均 `BundleAdvisory` 提示档）：`iam_roles`（编码/名称/说明/能力 JSON）、
+  `iam_user_roles`（用户-岗位多对多，唯一键去重）、`iam_user_caps`（用户级覆盖，
+  无行=跟随岗位、`[]`=显式零权限）。用户删除时由底座清理钩子一并清掉关联行。
+- 判定顺序：全局管理员/超管角色 → 用户级覆盖 → 岗位能力并集 → authz 角色默认。
+  没挂岗位的用户与旧行为完全一致，引入本件不会突然把人锁在门外。
+- 管理面：`GET/POST/PUT/DELETE /api/iam/roles`、`PUT /api/iam/roles/:id/caps`、
+  `GET /api/iam/users`（用户+岗位合并视图，不返回密码/API Key）、`GET /api/iam/users/:id`、
+  `PUT /api/iam/users/:id/roles`、`PUT /api/iam/users/:id/caps`（`null` 清除覆盖）、
+  `GET /api/iam/me`（任何登录用户看自己的岗位与有效能力）、`GET /api/iam/permissions`。
+- `iam.Middleware(db)` 解析当前用户权限并写入 `authz` 上下文，业务守卫继续用
+  `matrix.Require("bill:create")`；未配置矩阵时原样放行，解析失败按无权限处理（失败关闭）。
+- `core/authz` 新增 `IsSuperRole`，上层模块不必猜管理员角色名。
+- 测试：岗位 CRUD/编码与能力校验、重复编码、用户挂多岗位的并集与矩阵顺序、
+  覆盖优先与清除、管理员全权限、越权分配拒绝、删除在用岗位拒绝、中间件放行/拒绝、
+  HTTP 全链路、用户删除清理、未配置矩阵行为。
+
+### 附件、CSV 与 ZIP（core/attachment / core/csvx / core/zipx）
+
+- 新增 `core/attachment`：上传落盘沿用 `core/upload`，本件登记归属（`owner_type/owner_id`）、
+  原名、大小、MIME，并提供鉴权下载/删除、按归属替换与清理。删除只删记录并返回路径，
+  由 `core/filegc` 延迟删文件；默认「个人附件」语义（只看得到自己传的），团队共享传
+  `Options.Authorize`。非图片下载强制二进制与 attachment，不把上传文档当页面执行。
+- 新增 `core/csvx`：CSV 读取件，自动识别 UTF-8 BOM、UTF-16、GB18030/GBK，
+  输出 `[][]string` 直接接 `core/importer`；NUL 字节按二进制拒绝，默认 5 万行上限。
+- 新增 `core/zipx`：业务侧 ZIP 导出薄封装，流式打包、压缩包内条目名防越界、
+  同名自动改名、文件数/默认 1 GiB 体积上限、`ServeDownload` 直接写 HTTP 响应。
+- `core/upload` 抽出 `SaveFile`（校验 + 落盘 + 返回公开路径/MIME/大小），上传入口与
+  附件模块共用一份规则；新增 `ErrInvalidFile` 区分用户输入错误与落盘错误。
+- 测试：附件上传/列表/替换/删除/越权下载与删除、路径穿越拒绝、数量上限、
+  CSV 四种编码与上限/二进制拒绝、ZIP 打包/同名/越界/上限/下载响应。
+
 ### 回收站（core/trash）与文件清理 outbox（core/filegc）
 
 - 新增 `core/trash`：登记制回收站。业务表只要有 `ID` 与 `gorm.DeletedAt`，在 init 里

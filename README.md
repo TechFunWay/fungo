@@ -85,6 +85,7 @@ curl -s localhost:8080/api/version
 | `core/idempotency` | **写接口幂等键中间件**：`group.Use(idempotency.Middleware(db, ...))`；同 key 同请求回放首次响应、同 key 异请求 409、只缓存 2xx、处理中僵死自动回收、过期清理；默认只认 `Idempotency-Key` 头，未带键的请求原样放行 |
 | `core/sysconfig` | 运行期配置注册表（system/user 两级作用域、四种类型、internal 键不外泄） |
 | `core/authz` | 能力矩阵与逐格授权（`模块:动作`），角色默认 + 成员显式覆盖两层判定、`Require` / `Guard` 中间件、**权限模板**（内置跟随角色 / 零权限 / 全部，自定义可落库与跨空间克隆，`GET /api/authz/templates`） |
+| `core/iam` | **用户与权限模块**：岗位（角色）CRUD、用户-岗位分配、用户级权限覆盖、有效权限解析（管理员 → 覆盖 → 岗位并集 → 角色默认）与可挂载中间件；管理面 `/api/iam/roles`、`/api/iam/users`（用户+岗位合并视图）、`/api/iam/me`。注册/登录/用户增删改密仍走 `core/user`，不重复实现 |
 | `core/audit` | 操作审计与导出 |
 | `core/backup` | `VACUUM INTO` 快照、可配置自动备份频率、下载删除与**本地上传恢复**；上传和恢复共用 SQLite 头、完整性与 `users` 表校验，替换失败保留原库及 WAL/SHM；**整目录数据包**（库 + uploads 等文件目录一起归档，逐文件 SHA256、必备表与引用核对、恢复前自动快照、失败逆序回滚、中断现场启动归位；默认关闭）；**结构变更前自动快照**（启动时若有待执行迁移、或库结构指纹与上次记录不一致，先拍快照再改表，拍不成拒绝启动；开关 `backup_before_migrate` 默认开） |
 | `core/maintenance` | **维护模式开关**：开关落 `system_configs` 不新增表；`Middleware` 在维护期间对业务请求统一返回 503 + `Retry-After: 60`，健康检查/版本/认证/bootstrap/公开配置/维护接口与管理员默认放行；管理面 `GET/PUT /api/maintenance` |
@@ -95,6 +96,9 @@ curl -s localhost:8080/api/version
 | `core/stats` | 匿名使用统计与赞赏计数（启动/运行时双开关、业务结果校验、有限退避重试） |
 | `core/upload` | 上传目录与静态服务；`-upload-profile` 三档：`image`（默认，只收图片）/ `document`（文档、表格、压缩包、音视频白名单）/ `all`（除脚本可执行外都收），`-upload-max-mb` 控单文件上限；非图片静态访问强制 `Content-Disposition: attachment` |
 | `core/imagex` | **图片缩放纯工具**：`Resize` / `Thumbnail`，先 `DecodeConfig` 按像素数拦解压炸弹再解码，支持 JPEG/PNG/GIF/WebP 输入、JPEG/PNG 输出，只缩不放；缩略图上传、头像裁剪、导出图统一走它 |
+| `core/attachment` | **通用附件**：`core/upload` 落盘 + 附件登记（归属/原名/大小/MIME）+ 鉴权下载与删除 + 按归属替换/清理；删除只删记录并返回路径，配合 `core/filegc` 延迟删文件。默认「个人附件」语义，团队共享用 `Options.Authorize` |
+| `core/csvx` | **CSV 读取件**：自动识别 UTF-8 BOM、UTF-16、GB18030/GBK，输出 `[][]string` 直接接 `core/importer`；NUL 字节按二进制拒绝，默认 5 万行上限 |
+| `core/zipx` | **ZIP 导出件**：流式打包（文件不整读进内存）、压缩包内条目名防越界、同名自动改名、文件数/体积上限、`ServeDownload` 一行写响应 |
 | `core/utils` | 分页、CSV/JSON 导出（Excel 安全 BOM、公式注入防护、可信数值单元格与时间戳文件名） |
 | `core/xlsx` | **XLSX 读写薄封装**：读成 `[][]string`、写成字节或文件；单元格统一按文本写入（`SetCellStr`）防公式注入，默认 5 万行上限。按需导入——不 import 就只多一个 `core/` 包，不进装配 |
 | `core/importer` | **通用导入纯逻辑**：表头别名映射、必填/整数/小数/布尔/日期校验、自定义校验、逐行错误定位（真实表格行号 + 列名）；日期兼容常见写法与 Excel 序列号。与 `core/xlsx` 组合：`xlsx.ReadRows` → `importer.Parse` → 业务落库 |

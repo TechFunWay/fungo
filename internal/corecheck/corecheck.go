@@ -58,6 +58,7 @@ var Packages = []Pkg{
 	{"response", 1, []string{"codes"}, false},
 	{"scheduler", 1, []string{"logger"}, true},
 	{"utils", 1, []string{"export"}, false},
+	{"zipx", 1, []string{"export"}, true},
 
 	// T2
 	{"dbdriver/drvsqlite", 2, []string{"dbdriver"}, false},
@@ -67,6 +68,7 @@ var Packages = []Pkg{
 	{"upload", 2, []string{"response"}, false},
 	{"imagex", 2, nil, false},
 	{"xlsx", 2, nil, false},
+	{"csvx", 2, nil, false},
 
 	// T3
 	{"database", 3, []string{"model", "dbdriver", "dbdriver/drvsqlite", "logger", "version"}, false},
@@ -80,6 +82,7 @@ var Packages = []Pkg{
 
 	// T5
 	{"apps", 5, []string{"response", "sysconfig"}, false},
+	{"attachment", 5, []string{"database", "export", "model", "response", "upload"}, false},
 	{"audit", 5, []string{"database", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
 	{"idempotency", 5, []string{"database", "feature", "logger", "model", "response", "scheduler"}, false},
 	{"filegc", 5, []string{"database", "logger", "model", "scheduler"}, false},
@@ -94,6 +97,7 @@ var Packages = []Pkg{
 	// T6
 	{"backup", 6, []string{"audit", "config", "database", "dbdriver", "dbdriver/drvsqlite", "feature", "model", "logger", "response", "scheduler", "sysconfig", "version"}, false},
 	{"businessconfig", 6, []string{"audit", "database", "feature", "model", "logger", "response", "version"}, false},
+	{"iam", 6, []string{"audit", "authz", "database", "feature", "logger", "model", "response", "utils"}, false},
 	{"qrcode", 6, []string{"apps", "database", "logger", "model", "response", "scheduler", "sysconfig", "utils"}, false},
 	{"search", 6, []string{"apps", "feature", "logger", "refuri", "response", "utils"}, false},
 	{"timeline", 6, []string{"database", "eventbus", "feature", "model", "logger", "response", "scheduler", "space", "sysconfig"}, false},
@@ -111,7 +115,7 @@ var Packages = []Pkg{
 }
 
 // OptionalFeatures 是可插拔件名单：core/server 直接 import 其中任何一个都算违规。
-var OptionalFeatures = []string{"authz", "backup", "businessconfig", "eventbus", "idempotency", "maintenance", "migrate", "notify", "search", "share", "space", "stats", "task", "timeline", "trash", "update"}
+var OptionalFeatures = []string{"authz", "backup", "businessconfig", "eventbus", "iam", "idempotency", "maintenance", "migrate", "notify", "search", "share", "space", "stats", "task", "timeline", "trash", "update"}
 
 // Budget 是装配预算。数字来自实测，调上限必须同时写理由。
 type budget struct {
