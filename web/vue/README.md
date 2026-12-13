@@ -18,6 +18,14 @@
 | `SupportModal.vue` | rental 定稿版 | 按 2026-12-09 文案与一屏要求；消费底座 `support-policy.js` 的频次策略；金额步骤收进同一面板（medcare 原来是两层弹窗，装不进一屏） |
 | `LoginView.vue` | 各家拼 | 原生 `<form @submit.prevent>` + 按钮 `type="submit"`（回车可提交），同表单其它按钮 `type="button"`；手机端整卡紧凑、首屏居中；输入框 16px |
 | `RegisterView.vue` | rental 首次提示 | 「首次使用说明」默认折叠（`aria-expanded` + `v-show`），并记住展开选择；同样是 form + type=submit |
+| `PageHeader.vue` | 本轮新增 | 页面标题 + 说明 + 元信息 + 右侧操作；手机端改为纵向，标题 18px |
+| `StatCard.vue` | 本轮新增 | 指标卡：标签/数值/单位/趋势；数值 tabular-nums 且不换行，手机端两列 |
+| `EmptyState.vue` | 本轮新增 | 空态：同一套线性 SVG + 标题/说明/操作；不在各应用画不同的空图 |
+| `FormField.vue` | 本轮新增 | 表单行：标签、必填星号、提示、错误文案统一间距与颜色 |
+| `TextField.vue` | 本轮新增 | 文本输入：16px 字号、错误态、前后缀与清空按钮 |
+| `SelectField.vue` | 本轮新增 | 单选下拉：原生 select + 自定义箭头，手机自带选择器 |
+| `Pagination.vue` | 本轮新增 | 分页：页码省略号、每页条数、总数；手机只保留上一页/下一页与第 x/y 页 |
+| `DataTable.vue` | 本轮新增 | 表格：粘顶表头、列对齐、数字 tabular-nums、加载骨架、空态；**手机自动切卡片列表**，`#cell-<key>` 与 `#actions` 插槽 |
 
 ## CSS 变量约定
 

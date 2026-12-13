@@ -44,6 +44,19 @@
 - **边界要说清**：MySQL / PG 只做过离线单元验证，本机没有可连实例（无跑着的 MySQL/PG，
   Docker 守护未启动）。真连之后才能把 `FulltextCJK` 等改成按实际探测，并补跨库集成测试矩阵。
 
+### 前端组件模板补齐（表格 / 分页 / 表单 / 指标卡）
+
+- `web/vue/` 从 6 个模板扩到 14 个，新增：
+  `PageHeader`（页头）、`StatCard`（指标卡）、`EmptyState`（空态）、`FormField`（表单行）、
+  `TextField`（文本输入）、`SelectField`（下拉）、`Pagination`（分页）、`DataTable`（表格）。
+- `DataTable`：桌面粘顶表头、列对齐、数字 tabular-nums、加载骨架、空态；**手机自动切卡片列表**，
+  `#cell-<key>` 与 `#actions` 插槽复用；`Pagination` 手机只保留上下页与「第 x/y 页」。
+- 全部只用 `--af-*` 令牌（墨青靛：`--af-primary #4f46e5` / `--af-page #f1f5f9` / `--af-side #0b1120`），
+  输入框 16px、纯图标按钮带 aria-label，不含原生弹窗、emoji 图标或紫白渐变。
+- 用 Vite + Vue 3 起了真实预览页（示例账单管理台），桌面 1440 与 375 宽 iframe 各截图自审：
+  指标卡数值不再换行、手机表格切卡片、工具条搜索独占一行、状态与重置并排、无横向滚动。
+- `check-web-conventions.mjs` 扫 `web` 26 个文件 0 命中。
+
 ### 公开分享令牌（core/share）与审核状态机（core/review）
 
 - 新增 `core/share`：面向免登录只读页、公开表单、租客门户。令牌 32 字节随机、

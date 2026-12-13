@@ -128,7 +128,7 @@ curl -s localhost:8080/api/version
 | `web/api-response.js` | 统一响应解包与错误映射：非 2xx、**HTTP 200 但回 HTML（SPA 回落）**、非法 JSON、业务码 1001–1007 全部翻成中文文案 + 动作建议（跳登录 / 提示 / 静默）；后端原始错误只进 `detail`，不直抛 UI |
 | `web/app-url.js` | 网关前缀下的地址拼接 `appHref()`：`window.open("/x")` 在 `@GW@/` base 下会丢前缀（contract 2026-10-11 打印页实测坑）；支持 query/hash、外链不误加、`__FNOS_GATEWAY__` 与显式 base 两种来源 |
 | `web/control-sizes.js` | 手机端紧凑口径的**常量表**（按钮/输入框/卡片/列表行/页头/底栏/徽标 + 输入框 ≥16px、热区 ≥40px、底栏 ≥44px），组件模板与门禁共用同一份数 |
-| `web/vue/` | 6 个 Vue3 SFC **模板**（ConfirmDialog / Toast / Modal / SupportModal / LoginView / RegisterView）：起仓时复制进应用 `web/src`，不是运行时依赖；合并 rental 与 medcare 两家能力并按家族规范补齐 |
+| `web/vue/` | 14 个 Vue3 SFC **模板**（弹窗/Toast/登录注册/支持作者 + PageHeader / StatCard / EmptyState / FormField / TextField / SelectField / Pagination / DataTable）：起仓时复制进应用 `web/src`，不是运行时依赖；统一用 `--af-*` 令牌，表格在手机端自动切卡片 |
 | `scripts/check-web-conventions.mjs` | 前端硬约束可执行门禁：原生弹窗、认证表单缺 `type="submit"`、同表单多 submit、输入元素小字号、纯图标按钮热区不足；纯 Node 零依赖，`make web-check WEB_TARGET=../<应用>/web/src` 可对任意应用跑 |
 
 ## 数据库驱动（SQLite / MySQL / PostgreSQL）
