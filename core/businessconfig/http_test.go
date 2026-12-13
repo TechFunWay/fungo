@@ -105,7 +105,11 @@ func TestHandleListReturnsSchemaValuesAndDefaults(t *testing.T) {
 	var payload struct {
 		Code int `json:"code"`
 		Data struct {
-			Items []map[string]interface{} `json:"items"`
+			Items  []map[string]interface{} `json:"items"`
+			Groups []struct {
+				Name  string `json:"name"`
+				Count int    `json:"count"`
+			} `json:"groups"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
@@ -116,6 +120,12 @@ func TestHandleListReturnsSchemaValuesAndDefaults(t *testing.T) {
 	}
 	if len(payload.Data.Items) != 6 {
 		t.Fatalf("items = %d, want 6", len(payload.Data.Items))
+	}
+	// 分组清单按条目顺序汇总：g 两项在前，n 四项在后，前端不再硬编码分组数组。
+	if len(payload.Data.Groups) != 2 ||
+		payload.Data.Groups[0].Name != "g" || payload.Data.Groups[0].Count != 2 ||
+		payload.Data.Groups[1].Name != "n" || payload.Data.Groups[1].Count != 4 {
+		t.Fatalf("groups = %+v, want g/2 + n/4", payload.Data.Groups)
 	}
 	byKey := map[string]map[string]interface{}{}
 	for _, it := range payload.Data.Items {

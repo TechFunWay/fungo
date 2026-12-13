@@ -91,6 +91,8 @@ type Options struct {
 // 关键约定：
 //   - 键 / 类型 / 标签 / 说明 / 分组 / 排序 / 是否系统预设 / 是否启用 都由代码决定，
 //     管理员在页面上只能改「值」，改不了其他任何字段（对齐首个应用参考实现已验证的口径）；
+//   - Group 是分组的中文显示名（如「场景」「身份」），前端按它分区渲染；空串登记时归一成
+//     DefaultGroup。分组顺序取组内最小 Sort，所以同一分组的项要连号（10、20、30）；
 //   - Default 与 DefaultFunc 二选一：默认值不依赖运行时身份写 Default（字符串字面量），
 //     依赖 version.Ident 等运行时信息就写 DefaultFunc，Migrate 才求值——这是底座规矩，
 //     包 init() 早于应用 main() 里的 version.Configure，绝不能在 init 里直接读身份。
@@ -190,6 +192,9 @@ type Entity struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// DefaultGroup 是未显式指定分组时的兜底名称。
+const DefaultGroup = "未分组"
+
 // registryMu 保护 defs 映射：RegisterDefaults 约定在 init() 单线程调用，
 // 但第三方库或测试可能在 Migrate 之后再注册，因此加锁并暴露快照接口。
 var (
@@ -203,6 +208,9 @@ func RegisterDefaults(items ...Def) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 	for _, d := range items {
+		if d.Group == "" {
+			d.Group = DefaultGroup
+		}
 		if err := validateDef(d); err != nil {
 			panic("businessconfig: " + err.Error())
 		}

@@ -1431,7 +1431,8 @@ func init() {
 		Scope:       sysconfig.ScopeSystem,
 		Type:        sysconfig.TypeBool,
 		Default:     "false",
-		Group:       "backup",
+		Group:       "备份",
+		Sort:        200,
 		Label:       "整目录数据包",
 		Description: "把主库与 uploads 等文件目录打成可校验的 bundle_*.zip，恢复时库与文件一起换、失败一起回滚（2026-12-09 整目录保护口径）",
 	})
@@ -1440,7 +1441,8 @@ func init() {
 		Scope:       sysconfig.ScopeSystem,
 		Type:        sysconfig.TypeString,
 		Default:     defaultBundleDirs,
-		Group:       "backup",
+		Group:       "备份",
+		Sort:        201,
 		Label:       "数据包包含目录",
 		Description: "逗号分隔的目录名，默认 uploads；业务追加的目录由代码 RegisterBundleDir 注册，如 attachments",
 	})
@@ -1449,7 +1451,8 @@ func init() {
 		Scope:       sysconfig.ScopeSystem,
 		Type:        sysconfig.TypeInt,
 		Default:     strconv.Itoa(defaultBundleMaxMB),
-		Group:       "backup",
+		Group:       "备份",
+		Sort:        202,
 		Label:       "数据包体积上限(MB)",
 		Description: "主库快照加文件目录的总字节上限，超过直接报错，不允许悄悄做出半个包",
 	})

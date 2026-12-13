@@ -55,17 +55,17 @@ func init() {
 		Scope:   sysconfig.ScopeSystem,
 		Type:    sysconfig.TypeBool,
 		Default: "false",
-		Group:   "system",
-		Label:   "二维码原文留存",
+		Group:   "二维码", Sort: 500,
+		Label: "二维码原文留存",
 		Description: "默认关闭：统计只记内容指纹（sha256 前 8 位）、原文字节数、尺寸与时间；" +
 			"开启后每次出图才把原文写入数据库，且单条原文最久保留 " + strconv.Itoa(maxContentRetentionDays) + " 天",
 	})
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
-		Key:         ConfigStatRetentionDays,
-		Scope:       sysconfig.ScopeSystem,
-		Type:        sysconfig.TypeInt,
-		Default:     strconv.Itoa(DefaultStatRetentionDays),
-		Group:       "system",
+		Key:     ConfigStatRetentionDays,
+		Scope:   sysconfig.ScopeSystem,
+		Type:    sysconfig.TypeInt,
+		Default: strconv.Itoa(DefaultStatRetentionDays),
+		Group:   "二维码", Sort: 510,
 		Label:       "二维码统计保留天数",
 		Description: "二维码统计行（指纹 / 字节数 / 尺寸 / 时间）的保留天数，0 表示永久保留",
 	})
@@ -74,8 +74,8 @@ func init() {
 		Scope:   sysconfig.ScopeSystem,
 		Type:    sysconfig.TypeInt,
 		Default: strconv.Itoa(DefaultContentRetentionDays),
-		Group:   "system",
-		Label:   "二维码原文保留天数",
+		Group:   "二维码", Sort: 520,
+		Label: "二维码原文保留天数",
 		Description: "开启原文留存后单条原文最多保留几天，超期只抹原文不删统计行；上限 " +
 			strconv.Itoa(maxContentRetentionDays) + " 天；关闭开关时清理任务会把库里残留的原文一次性抹干净",
 	})

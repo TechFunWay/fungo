@@ -14,6 +14,21 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 配置分组与分组清单（core/sysconfig / core/businessconfig / web/vue）
+
+- **分组即类型**：系统配置与业务配置的 `Group` 统一为**中文显示名**（基础 / 访问 / 外观 /
+  备份 / 更新 / 登录 / 组织…），空串在注册时归一成「未分组」。内建项全部补齐中文分组与
+  `Sort`，同一分组的项连号，分组顺序取组内最小 `Sort`。
+- **接口直接给分组清单**：`GET /api/configs/meta`、`GET /api/configs/user/meta` 返回体改为
+  `{items, groups}`；`GET /api/business-configs` 的返回体新增 `groups`。
+  `groups` 是 `[{name, count}]`，顺序与 `items` 一致，前端不再像积分管家那样硬编码
+  `['场景','身份',…]`。`items` 结构不变。
+- **旧库跟上代码**：业务配置 `Migrate` 除了补种缺失 key，还会把代码里的名称 / 分组 / 排序 /
+  说明同步到已存在的行（值一律不动）；只写真正变化的字段，避免每次启动刷新 `updated_at`。
+- **前端模板**：新增 `web/vue/ConfigSettings.vue`，按 `groups` 分区渲染，一份模板同时支持
+  业务配置与系统配置；支持 text/switch/number/select/multiselect/json，改动后才出现吸底保存条，
+  业务配置走批量保存、系统配置逐项保存并在失败时指出具体项。
+
 ### 组织管理前端模板与组织列表可见范围（core/space / web/vue）
 
 - **组织管理页模板**：新增 `web/vue/OrgPermission.vue`，一块页覆盖成员（邀请、角色、部门、

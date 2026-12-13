@@ -70,13 +70,13 @@ func init() {
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key: LoginLockThresholdKey, Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeInt,
 		Default: strconv.Itoa(defaultLoginLockThreshold),
-		Group:   "登录", Label: "登录失败锁定次数",
+		Group:   "登录", Sort: 120, Label: "登录失败锁定次数",
 		Description: "同一账号 + IP 连续失败达到该次数后锁定；默认 5，最大 100",
 	})
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key: LoginLockMinutesKey, Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeInt,
 		Default: strconv.Itoa(defaultLoginLockMinutes),
-		Group:   "登录", Label: "登录锁定时长（分钟）",
+		Group:   "登录", Sort: 130, Label: "登录锁定时长（分钟）",
 		Description: "锁定后多少分钟内不允许再次尝试；默认 15，最大 1440",
 	})
 }

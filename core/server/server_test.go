@@ -1172,7 +1172,8 @@ func TestSystemConfigMeta(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("admin GET /configs/meta = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
-	items := decode(t, w)["data"].([]interface{})
+	data := decode(t, w)["data"].(map[string]interface{})
+	items := data["items"].([]interface{})
 	var allowReg map[string]interface{}
 	for _, it := range items {
 		m := it.(map[string]interface{})
@@ -1192,8 +1193,17 @@ func TestSystemConfigMeta(t *testing.T) {
 	if allowReg["value"] != "true" || allowReg["default"] != "true" {
 		t.Fatalf("allow_register value/default wrong: %v", allowReg)
 	}
-	if allowReg["label"] == "" || allowReg["description"] == "" || allowReg["group"] != "access" {
+	if allowReg["label"] == "" || allowReg["description"] == "" || allowReg["group"] != "访问" {
 		t.Fatalf("allow_register missing label/description/group: %v", allowReg)
+	}
+	// 分组清单与条目一起返回，前端不再硬编码分区。
+	groups := data["groups"].([]interface{})
+	if len(groups) == 0 {
+		t.Fatalf("meta missing groups: %s", w.Body.String())
+	}
+	first := groups[0].(map[string]interface{})
+	if first["name"] != "基础" || first["count"].(float64) < 1 {
+		t.Fatalf("groups order wrong, first = %v", first)
 	}
 }
 
@@ -1213,7 +1223,8 @@ func TestUserConfigMeta(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /configs/user/meta = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
-	items := decode(t, w)["data"].([]interface{})
+	data := decode(t, w)["data"].(map[string]interface{})
+	items := data["items"].([]interface{})
 	var theme map[string]interface{}
 	for _, it := range items {
 		m := it.(map[string]interface{})
@@ -1348,7 +1359,8 @@ func TestUserConfigIsolation(t *testing.T) {
 
 	readTheme := func(token string) interface{} {
 		w := doJSON(r, "GET", "/api/configs/user/meta", token, nil)
-		for _, it := range decode(t, w)["data"].([]interface{}) {
+		items := decode(t, w)["data"].(map[string]interface{})["items"].([]interface{})
+		for _, it := range items {
 			m := it.(map[string]interface{})
 			if m["key"] == "theme_mode" {
 				return m["value"]

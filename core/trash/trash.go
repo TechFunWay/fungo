@@ -424,7 +424,7 @@ func init() {
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key: RetentionKey, Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeInt,
 		Default: strconv.Itoa(defaultRetentionDays),
-		Group:   "回收站", Label: "保留天数",
+		Group:   "回收站", Sort: 700, Label: "保留天数",
 		Description: "软删除记录保留多少天后彻底清理；0 表示永不自动清理",
 	})
 	feature.Register(feature.Feature{

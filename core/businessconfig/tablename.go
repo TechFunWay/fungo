@@ -5,6 +5,7 @@
 package businessconfig
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -98,6 +99,9 @@ func RegisterModels() {
 //
 // 语义与首个应用参考实现 seedBusinessConfigs 的语义一致：
 //   - 库里已有的 key 一律不覆盖 value（管理员改过就永久保留，不追溯改写历史数据）；
+//   - 库里已有的 key 会同步「展示元数据」：名称 / 分组 / 排序 / 说明——
+//     这几项按 model.go 的约定由代码决定，改了代码就要让老库跟上；只有真正变化才写库，
+//     避免每次启动都刷新 updated_at；
 //   - 库里没有的 key 用 DefaultValue 补种；
 //   - 只补种已注册（RegisterDefaults）过的 key，注册之外的历史遗留 key 不动；
 //   - 若身份未 Configure，走中性表名 fungo_business_configs，不污染真实应用的表。
@@ -110,13 +114,17 @@ func Migrate(db *gorm.DB) error {
 		return fmt.Errorf("businessconfig: AutoMigrate 失败: %w", err)
 	}
 	for _, d := range DefSnapshot() {
-		var count int64
+		var existing Entity
 		// map 条件跨方言安全（反引号只有 MySQL/SQLite 认，PG 会炸）
-		if err := db.Model(&Entity{}).Where(map[string]interface{}{"key": d.Key}).Count(&count).Error; err != nil {
-			return fmt.Errorf("businessconfig: 检查 key %q 是否存在失败: %w", d.Key, err)
-		}
-		if count > 0 {
+		err := db.Where(map[string]interface{}{"key": d.Key}).First(&existing).Error
+		if err == nil {
+			if err := syncDisplayMetadata(db, &existing, d); err != nil {
+				return err
+			}
 			continue
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("businessconfig: 检查 key %q 是否存在失败: %w", d.Key, err)
 		}
 		optsRaw, err := marshalOptions(d.ResolvedOptions())
 		if err != nil {
@@ -141,6 +149,31 @@ func Migrate(db *gorm.DB) error {
 		if err := db.Create(row).Error; err != nil {
 			return fmt.Errorf("businessconfig: 补种 key %q 失败: %w", d.Key, err)
 		}
+	}
+	return nil
+}
+
+// syncDisplayMetadata 把代码里的展示元数据同步到已存在的行，值一律不动。
+// 只写真正变化的字段：Migrate 每次启动都跑，无差别 Updates 会让 updated_at 天天变。
+func syncDisplayMetadata(db *gorm.DB, existing *Entity, d Def) error {
+	updates := make(map[string]interface{}, 4)
+	if existing.Name != d.Name {
+		updates["name"] = d.Name
+	}
+	if existing.Group != d.Group {
+		updates["group"] = d.Group
+	}
+	if existing.Sort != d.Sort {
+		updates["sort"] = d.Sort
+	}
+	if existing.Description != d.Description {
+		updates["description"] = d.Description
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	if err := db.Model(&Entity{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+		return fmt.Errorf("businessconfig: 同步 key %q 的展示元数据失败: %w", d.Key, err)
 	}
 	return nil
 }

@@ -688,7 +688,8 @@ func init() {
 		Scope:       sysconfig.ScopeSystem,
 		Type:        sysconfig.TypeBool,
 		Default:     "true",
-		Group:       "update",
+		Group:       "更新",
+		Sort:        300,
 		Label:       "自动更新",
 		Description: "定时检查 GitHub / Gitee 发行版，发现新版本后自动下载安装包并原地升级（仅飞牛安装形态生效；docker 部署请用镜像更新）",
 	})
@@ -697,7 +698,8 @@ func init() {
 		Scope:       sysconfig.ScopeSystem,
 		Type:        sysconfig.TypeString,
 		Default:     "auto",
-		Group:       "update",
+		Group:       "更新",
+		Sort:        310,
 		Label:       "更新渠道",
 		Description: "auto=先 Gitee 后 GitHub；也可填 gitee 或 github 固定单一渠道",
 	})

@@ -335,7 +335,8 @@ func init() {
 		Type:        sysconfig.TypeBool,
 		Default:     "true",
 		Public:      false,
-		Group:       "stats",
+		Group:       "统计",
+		Sort:        400,
 		Label:       "匿名使用统计",
 		Description: "仅上报设备级信息（哈希标识/系统/架构/版本），不含任何用户数据；关闭后心跳与赞赏计数均停止",
 	})

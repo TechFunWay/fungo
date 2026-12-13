@@ -163,7 +163,7 @@ func Matrix() *authz.Matrix {
 func init() {
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key: MultiOrgKey, Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeBool,
-		Group: "组织", Label: "支持多组织",
+		Group: "组织", Sort: 140, Label: "支持多组织",
 		Description: "关闭后整个部署只能有一个组织，且只有超级管理员能创建",
 	})
 }

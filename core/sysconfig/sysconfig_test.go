@@ -52,7 +52,7 @@ func TestRegistryContainsBuiltins(t *testing.T) {
 
 	// Then: spot-check metadata of the most safety-relevant defs
 	allowReg, _ := findDef(system, "allow_register")
-	if allowReg.Type != TypeBool || !allowReg.Public || allowReg.Default != "true" || allowReg.Group != "access" {
+	if allowReg.Type != TypeBool || !allowReg.Public || allowReg.Default != "true" || allowReg.Group != "访问" {
 		t.Fatalf("allow_register def wrong: %+v", allowReg)
 	}
 	secret, _ := findDef(system, "jwt_secret")
@@ -60,7 +60,7 @@ func TestRegistryContainsBuiltins(t *testing.T) {
 		t.Fatalf("jwt_secret must be internal: %+v", secret)
 	}
 	theme, _ := findDef(user, "theme_mode")
-	if theme.Type != TypeSelect || theme.Default != "system" || theme.Group != "appearance" {
+	if theme.Type != TypeSelect || theme.Default != "system" || theme.Group != "外观" {
 		t.Fatalf("theme_mode def wrong: %+v", theme)
 	}
 	if len(theme.Options) != 3 {
@@ -229,5 +229,44 @@ func TestValidateAcceptsValidValues(t *testing.T) {
 		if err := Validate(tc.def, tc.value); err != nil {
 			t.Fatalf("%s: Validate(%q) = %v", tc.name, tc.value, err)
 		}
+	}
+}
+
+// TestListConfigsSortsBySort 锁定渲染顺序：Sort 小的在前，同 Sort 按 Key。
+// 分组顺序取组内最小 Sort，所以内建项必须「基础 → 访问 → 系统」。
+func TestListConfigsSortsBySort(t *testing.T) {
+	system := ListConfigs(ScopeSystem)
+	index := make(map[string]int, len(system))
+	for i, def := range system {
+		index[def.Key] = i
+	}
+	if !(index["site_title"] < index["allow_register"] &&
+		index["allow_register"] < index["require_login"] &&
+		index["require_login"] < index["login_expiry_days"] &&
+		index["login_expiry_days"] < index["log_retention_days"]) {
+		t.Fatalf("system configs order wrong: %v", index)
+	}
+}
+
+// TestBuildConfigGroupsPreservesOrder 锁定分组清单：按条目出现顺序汇总，重复分组不拆开。
+func TestBuildConfigGroupsPreservesOrder(t *testing.T) {
+	metas := []ConfigMeta{
+		{Key: "a", Group: "基础"},
+		{Key: "b", Group: "基础"},
+		{Key: "c", Group: "访问"},
+		{Key: "d", Group: "基础"},
+	}
+	groups := BuildConfigGroups(metas)
+	if len(groups) != 2 {
+		t.Fatalf("groups = %+v, want 2 项", groups)
+	}
+	if groups[0].Name != "基础" || groups[0].Count != 3 {
+		t.Fatalf("第一组 = %+v，want 基础/3", groups[0])
+	}
+	if groups[1].Name != "访问" || groups[1].Count != 1 {
+		t.Fatalf("第二组 = %+v，want 访问/1", groups[1])
+	}
+	if empty := BuildConfigGroups(nil); empty == nil || len(empty) != 0 {
+		t.Fatalf("空输入应返回非 nil 空切片，得到 %#v", empty)
 	}
 }

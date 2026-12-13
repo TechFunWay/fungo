@@ -32,7 +32,8 @@ func sysconfigRegisterSecret() {
 		Scope:    sysconfig.ScopeSystem,
 		Type:     sysconfig.TypeString,
 		Internal: true,
-		Group:    "internal",
+		Group:    "内部",
+		Sort:     90,
 		Label:    "通知渠道配置加密密钥",
 		DefaultFunc: func() string {
 			b := make([]byte, 24)

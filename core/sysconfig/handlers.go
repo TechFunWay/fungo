@@ -33,6 +33,7 @@ func handleGetSystemConfigs(db *gorm.DB) gin.HandlerFunc {
 
 // handleGetSystemConfigMeta returns metadata for every non-internal system
 // config, with current values read from the database. Admin only.
+// 返回体带 groups（有序分组清单），前端按它分区渲染。
 func handleGetSystemConfigMeta(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		metas := make([]ConfigMeta, 0)
@@ -51,7 +52,7 @@ func handleGetSystemConfigMeta(db *gorm.DB) gin.HandlerFunc {
 			}
 			metas = append(metas, buildConfigMeta(def, value))
 		}
-		response.Success(c, metas)
+		response.Success(c, ConfigMetaResponse{Items: metas, Groups: BuildConfigGroups(metas)})
 	}
 }
 
@@ -73,7 +74,7 @@ func handleGetUserConfigMeta(db *gorm.DB) gin.HandlerFunc {
 			}
 			metas = append(metas, buildConfigMeta(def, value))
 		}
-		response.Success(c, metas)
+		response.Success(c, ConfigMetaResponse{Items: metas, Groups: BuildConfigGroups(metas)})
 	}
 }
 

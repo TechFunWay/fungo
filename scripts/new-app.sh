@@ -282,7 +282,8 @@ func init() {
 @TAB@@TAB@Scope:       sysconfig.ScopeUser,
 @TAB@@TAB@Type:        sysconfig.TypeInt,
 @TAB@@TAB@Default:     "20",
-@TAB@@TAB@Group:       "@PKG@",
+@TAB@@TAB@Group:       "通用",
+@TAB@@TAB@Sort:        10,
 @TAB@@TAB@Label:       "@DISPLAY_JSON@ 每页条数",
 @TAB@@TAB@Description: "列表分页大小，1 到 100",
 @TAB@})
@@ -294,7 +295,7 @@ func init() {
 @TAB@@TAB@Key:         "@PKG@_list_order",
 @TAB@@TAB@Name:        "列表排序",
 @TAB@@TAB@Type:        businessconfig.TypeRadio,
-@TAB@@TAB@Group:       "@PKG@",
+@TAB@@TAB@Group:       "基础",
 @TAB@@TAB@Description: "列表按什么顺序排；默认保持现状（新条目在前）",
 @TAB@@TAB@Enabled:     true,
 @TAB@@TAB@Sort:        10,

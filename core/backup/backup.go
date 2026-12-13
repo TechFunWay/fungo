@@ -467,7 +467,8 @@ func init() {
 		Scope:       sysconfig.ScopeSystem,
 		Type:        sysconfig.TypeBool,
 		Default:     "true",
-		Group:       "backup",
+		Group:       "备份",
+		Sort:        210,
 		Label:       "自动备份",
 		Description: "按自动备份频率创建数据库快照，存放于数据目录 backups/ 下",
 	})
@@ -477,7 +478,8 @@ func init() {
 		Type:        sysconfig.TypeSelect,
 		Default:     "0",
 		Options:     []string{"0", "1", "3", "6", "12", "24", "72", "168"},
-		Group:       "backup",
+		Group:       "备份",
+		Sort:        220,
 		Label:       "自动备份频率",
 		Description: "多久自动备份一次：0 为每天 03:00（原默认），其余为每 N 小时，到点未备会在 5 分钟内自动补上",
 	})
@@ -486,7 +488,8 @@ func init() {
 		Scope:       sysconfig.ScopeSystem,
 		Type:        sysconfig.TypeBool,
 		Default:     "true",
-		Group:       "backup",
+		Group:       "备份",
+		Sort:        230,
 		Label:       "结构变更前备份",
 		Description: "启动时若检测到有待执行迁移或库结构将要变化，先自动拍一份数据库快照再改表；关闭后升级改表没有自动回滚点，不建议关",
 	})
@@ -497,7 +500,8 @@ func init() {
 		Scope:    sysconfig.ScopeSystem,
 		Type:     sysconfig.TypeString,
 		Internal: true,
-		Group:    "backup",
+		Group:    "备份",
+		Sort:     240,
 		Label:    "库结构指纹",
 	})
 
@@ -506,7 +510,8 @@ func init() {
 		Scope:       sysconfig.ScopeSystem,
 		Type:        sysconfig.TypeInt,
 		Default:     "7",
-		Group:       "backup",
+		Group:       "备份",
+		Sort:        250,
 		Label:       "备份保留数量",
 		Description: "自动/手动备份超出该数量时自动清理最旧的备份",
 	})

@@ -101,9 +101,32 @@ type view struct {
 	UpdatedAt   time.Time   `json:"updated_at"`
 }
 
-// listResponse 是 GET 的返回体；包一层方便前端统一读 items 字段。
+// groupView 是一个分组的展示信息：分组名 + 组内条目数。
+// 前端按返回顺序渲染分区标题，不再自己硬编码分组清单。
+type groupView struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// listResponse 是 GET 的返回体；items 按 Sort、Key 排好，groups 与 items 顺序一致。
 type listResponse struct {
-	Items []view `json:"items"`
+	Items  []view      `json:"items"`
+	Groups []groupView `json:"groups"`
+}
+
+// buildGroups 按 items 的出现顺序汇总分组（items 必须已经排好序）。
+func buildGroups(items []view) []groupView {
+	groups := make([]groupView, 0, 4)
+	index := make(map[string]int, 4)
+	for _, item := range items {
+		if at, ok := index[item.Group]; ok {
+			groups[at].Count++
+			continue
+		}
+		index[item.Group] = len(groups)
+		groups = append(groups, groupView{Name: item.Group, Count: 1})
+	}
+	return groups
 }
 
 // handleList 返回全部已注册的业务配置（DB 里存什么就返回什么，包含 enabled=false 的行）。
@@ -171,7 +194,7 @@ func handleList(db *gorm.DB) gin.HandlerFunc {
 			}
 			items = append(items, v)
 		}
-		response.Success(c, listResponse{Items: items})
+		response.Success(c, listResponse{Items: items, Groups: buildGroups(items)})
 	}
 }
 
@@ -293,7 +316,7 @@ func handleBatchUpdate(db *gorm.DB) gin.HandlerFunc {
 			}
 			items = append(items, v)
 		}
-		response.Success(c, listResponse{Items: items})
+		response.Success(c, listResponse{Items: items, Groups: buildGroups(items)})
 	}
 }
 

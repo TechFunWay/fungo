@@ -113,9 +113,39 @@ type ConfigMeta struct {
 	Default     string    `json:"default"`
 	Public      bool      `json:"public"`
 	Group       string    `json:"group"`
+	Sort        int       `json:"sort"`
 	Label       string    `json:"label"`
 	Description string    `json:"description"`
 	Options     []string  `json:"options,omitempty"`
+}
+
+// ConfigGroup 是配置分组的展示信息：分组名 + 组内条目数。
+// 前端按返回顺序渲染分区标题，不再自己硬编码分组清单。
+type ConfigGroup struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// ConfigMetaResponse 是 meta 接口的返回体：items 按 Sort、Key 排好，
+// groups 按首次出现顺序汇总，两边顺序一致。
+type ConfigMetaResponse struct {
+	Items  []ConfigMeta  `json:"items"`
+	Groups []ConfigGroup `json:"groups"`
+}
+
+// BuildConfigGroups 按 metas 的出现顺序汇总分组；metas 必须已经排好序。
+func BuildConfigGroups(metas []ConfigMeta) []ConfigGroup {
+	groups := make([]ConfigGroup, 0, 4)
+	index := make(map[string]int, 4)
+	for _, meta := range metas {
+		if at, ok := index[meta.Group]; ok {
+			groups[at].Count++
+			continue
+		}
+		index[meta.Group] = len(groups)
+		groups = append(groups, ConfigGroup{Name: meta.Group, Count: 1})
+	}
+	return groups
 }
 
 func buildConfigMeta(def ConfigDef, value string) ConfigMeta {
@@ -127,6 +157,7 @@ func buildConfigMeta(def ConfigDef, value string) ConfigMeta {
 		Default:     def.DefaultValue(),
 		Public:      def.Public,
 		Group:       def.Group,
+		Sort:        def.Sort,
 		Label:       def.Label,
 		Description: def.Description,
 		Options:     def.Options,

@@ -138,20 +138,20 @@ func init() {
 	// 两个默认值都是静态字符串字面量、不涉及应用身份（version.Ident），
 	// 所以不需要 core/sysconfig 的 DefaultFunc 延迟解析。
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
-		Key:         ConfigEnabled,
-		Scope:       sysconfig.ScopeSystem,
-		Type:        sysconfig.TypeBool,
-		Default:     "false",
-		Group:       "system",
+		Key:     ConfigEnabled,
+		Scope:   sysconfig.ScopeSystem,
+		Type:    sysconfig.TypeBool,
+		Default: "false",
+		Group:   "时间线", Sort: 600,
 		Label:       "家庭时间线",
 		Description: "默认关闭：开启后订阅事件总线，把领域事件镜像为时间线行，并放开 GET /api/timeline 读取",
 	})
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
-		Key:         ConfigRetentionDays,
-		Scope:       sysconfig.ScopeSystem,
-		Type:        sysconfig.TypeInt,
-		Default:     strconv.Itoa(DefaultRetentionDays),
-		Group:       "system",
+		Key:     ConfigRetentionDays,
+		Scope:   sysconfig.ScopeSystem,
+		Type:    sysconfig.TypeInt,
+		Default: strconv.Itoa(DefaultRetentionDays),
+		Group:   "时间线", Sort: 610,
 		Label:       "时间线保留天数",
 		Description: "时间线行按发生时间保留的天数，0 表示永久保留；到期由后台清理任务删除",
 	})

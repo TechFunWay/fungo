@@ -108,6 +108,56 @@ func TestMigrateIsIdempotentAndPreservesAdminValue(t *testing.T) {
 	}
 }
 
+// Migrate 同步展示元数据：代码改了名称/分组/排序/说明，旧库要跟上；值一律不动，
+// 没有变化时也不能刷新 updated_at（Migrate 每次启动都跑）。
+func TestMigrateSyncsDisplayMetadata(t *testing.T) {
+	resetRegistryForTest(t)
+	RegisterDefaults(Def{
+		Key: "demo_text", Name: "旧名称", Type: TypeText, Group: "旧分组",
+		Default: "v", Enabled: true, Sort: 1, Description: "旧说明",
+	})
+	db := newTestDB(t)
+	if err := Migrate(db); err != nil {
+		t.Fatalf("migrate 1: %v", err)
+	}
+	if err := db.Model(&Entity{}).Where("`key` = ?", "demo_text").Update("value", "custom").Error; err != nil {
+		t.Fatalf("模拟管理员改值: %v", err)
+	}
+
+	// 模拟应用在代码里重新归类。
+	registryMu.Lock()
+	defs["demo_text"] = Def{
+		Key: "demo_text", Name: "新名称", Type: TypeText, Group: "新分组",
+		Default: "v", Enabled: true, Sort: 9, Description: "新说明",
+	}
+	registryMu.Unlock()
+	if err := Migrate(db); err != nil {
+		t.Fatalf("migrate 2: %v", err)
+	}
+	var row Entity
+	if err := db.Where("`key` = ?", "demo_text").First(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.Name != "新名称" || row.Group != "新分组" || row.Sort != 9 || row.Description != "新说明" {
+		t.Fatalf("展示元数据未同步: %+v", row)
+	}
+	if row.Value != "custom" {
+		t.Fatalf("值被 Migrate 覆盖: %q", row.Value)
+	}
+
+	// 再跑一次 Migrate：元数据已一致，不应再写库（updated_at 不变）。
+	before := row.UpdatedAt
+	if err := Migrate(db); err != nil {
+		t.Fatalf("migrate 3: %v", err)
+	}
+	if err := db.Where("`key` = ?", "demo_text").First(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !row.UpdatedAt.Equal(before) {
+		t.Fatalf("无变化时不应刷新 updated_at: %v -> %v", before, row.UpdatedAt)
+	}
+}
+
 // Migrate 对每种类型都能补种（走一遍 NormalizeInput，注册期写错 default 立即暴露）。
 func TestMigrateSeedsAllTypes(t *testing.T) {
 	resetRegistryForTest(t)

@@ -560,7 +560,7 @@ func TestBundleDisabledByDefault(t *testing.T) {
 		t.Fatal("整目录数据包必须默认关闭")
 	}
 	def, ok := sysconfig.GetConfigDef(bundleEnabledKey)
-	if !ok || def.Default != "false" || def.Group != "backup" {
+	if !ok || def.Default != "false" || def.Group != "备份" {
 		t.Fatalf("开关配置不符: %+v %v", def, ok)
 	}
 	resp := doBundleRequest(t, r, http.MethodGet, "/api/backups/bundle", "")
