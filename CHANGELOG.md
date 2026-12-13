@@ -40,6 +40,22 @@
 - **边界要说清**：MySQL / PG 只做过离线单元验证，本机没有可连实例（无跑着的 MySQL/PG，
   Docker 守护未启动）。真连之后才能把 `FulltextCJK` 等改成按实际探测，并补跨库集成测试矩阵。
 
+### XLSX 读写与通用导入框架
+
+- 新增 `core/xlsx`：基于 `excelize v2.11.0` 的薄封装，`ReadRows/ReadFile` 读成
+  `[][]string`，`WriteRows/WriteFile` 写回；单元格统一 `SetCellStr` 按文本落盘，
+  `=CMD(...)` 之类不会被当公式执行；默认 5 万行上限，读写都校验。
+- 新增 `core/importer`（纯件、零第三方）：表头按 `Label`/`Aliases` 映射，
+  必填、整数、小数、布尔、日期与自定义校验；错误带真实表格行号与列名；
+  全空行跳过、错误条数上限可配；日期兼容 `2026-12-13`、`2026/12/13`、
+  `2026年1月2日` 与 Excel 序列号。
+- 组合方式：`rows := xlsx.ReadRows(...)` → `res := importer.Parse(rows, schema, ...)`
+  → 应用按 `res.Rows` 落库、按 `res.Errors` 展示逐行错误。
+- 依赖治理：`core/xlsx` 登记为 T2（第三方实现层），`core/importer` 登记为 T0 纯件；
+  `make boundary` 通过。不 import `core/xlsx` 的应用不会把 excelize 带进二进制。
+- 测试：XLSX 往返（中文/emoji/公式样文本/工作表名/行数上限/文件读写）、
+  导入映射与别名、缺必填列、必填/类型/自定义校验、空行跳过、错误上限、日期序列号。
+
 ### 基础安全头与上传档位
 
 - `core/middleware` 新增 `SecurityHeaders()` 并默认挂进 `core/server`：`nosniff`、

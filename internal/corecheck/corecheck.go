@@ -39,6 +39,7 @@ var Packages = []Pkg{
 	{"codes", 0, nil, true},
 	{"cryptfield", 0, nil, true},
 	{"export", 0, nil, true},
+	{"importer", 0, nil, true},
 	{"model", 0, nil, true},
 	{"feature", 0, nil, false},
 	{"logger", 0, nil, true},
@@ -63,6 +64,7 @@ var Packages = []Pkg{
 	{"dbdriver/drvmysql", 2, []string{"dbdriver"}, false},
 	{"dbdriver/drvpostgres", 2, []string{"dbdriver"}, false},
 	{"upload", 2, []string{"response"}, false},
+	{"xlsx", 2, nil, false},
 
 	// T3
 	{"database", 3, []string{"model", "dbdriver", "dbdriver/drvsqlite", "logger", "version"}, false},

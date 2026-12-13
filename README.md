@@ -92,6 +92,8 @@ curl -s localhost:8080/api/version
 | `core/stats` | 匿名使用统计与赞赏计数（启动/运行时双开关、业务结果校验、有限退避重试） |
 | `core/upload` | 上传目录与静态服务；`-upload-profile` 三档：`image`（默认，只收图片）/ `document`（文档、表格、压缩包、音视频白名单）/ `all`（除脚本可执行外都收），`-upload-max-mb` 控单文件上限；非图片静态访问强制 `Content-Disposition: attachment` |
 | `core/utils` | 分页、CSV/JSON 导出（Excel 安全 BOM、公式注入防护、可信数值单元格与时间戳文件名） |
+| `core/xlsx` | **XLSX 读写薄封装**：读成 `[][]string`、写成字节或文件；单元格统一按文本写入（`SetCellStr`）防公式注入，默认 5 万行上限。按需导入——不 import 就只多一个 `core/` 包，不进装配 |
+| `core/importer` | **通用导入纯逻辑**：表头别名映射、必填/整数/小数/布尔/日期校验、自定义校验、逐行错误定位（真实表格行号 + 列名）；日期兼容常见写法与 Excel 序列号。与 `core/xlsx` 组合：`xlsx.ReadRows` → `importer.Parse` → 业务落库 |
 | `core/qrcode` | 二维码模块，同时是「怎么写一个业务模块」的范本 |
 | `core/apps` | 模块注册表与装配运行面：`Setup/SetupAuth/SetupAdmin/Migrate/Shutdown` 生命周期、**依赖声明 `Requires` + 事件/任务声明 + `Check()` 装配期校验**（ID 重复、依赖缺失、成环、前缀冲突一次报全部）、按依赖拓扑排序装配与倒序关停、`GET /api/modules` 导航元数据、管理员启停端点、`DisableGuard` 404+1004（停用沿依赖链传递）、`IsDisabled` / `Unavailable` 空转检查、可选 `RootFallback` 直连根路径扩展 |
 | `core/space` | **空间域**：用户↔空间↔成员↔角色（软删除复活、最后一名管理员守卫）；`SpaceScope` 两层守卫第一层（非成员 404 不暴露存在性） |
