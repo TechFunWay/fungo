@@ -221,11 +221,13 @@ func safeJoin(root, raw string) (string, error) {
 	return full, nil
 }
 
+// truncate 按字符截断，避免把中文错误信息切成半个字（库里会留下非法 UTF-8）。
 func truncate(text string, limit int) string {
-	if len(text) <= limit {
+	runes := []rune(text)
+	if len(runes) <= limit {
 		return text
 	}
-	return text[:limit]
+	return string(runes[:limit])
 }
 
 func init() {
