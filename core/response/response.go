@@ -25,6 +25,7 @@ const (
 	CodeConflict           = codes.CodeConflict
 	CodeNotFound           = codes.CodeNotFound
 	CodeInternalError      = codes.CodeInternalError
+	CodeServiceUnavailable = codes.CodeServiceUnavailable
 	CodeUserExists         = codes.CodeUserExists
 	CodeInvalidCredentials = codes.CodeInvalidCredentials
 	CodeRegisterDisabled   = codes.CodeRegisterDisabled

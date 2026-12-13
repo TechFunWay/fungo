@@ -24,6 +24,8 @@ const (
 	CodeForbidden     = 403
 	CodeNotFound      = 404
 	CodeInternalError = 500
+	// CodeServiceUnavailable 是维护模式等临时不可用（HTTP 503）。
+	CodeServiceUnavailable = 503
 )
 
 // 底座业务码：1001–1099 归 Fungo。新增必须在本文件登记并写清 HTTP 状态与语义，

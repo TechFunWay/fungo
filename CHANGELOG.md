@@ -14,6 +14,21 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 维护模式（core/maintenance）与图片缩放（core/imagex）
+
+- 新增 `core/maintenance`：备份恢复、升级与批量迁移期间把业务请求挡在门外的开关。
+  开关落 `system_configs`（`maintenance_mode` / `maintenance_message`），不新增表；
+  `Middleware` 在维护期间返回 503 + `Retry-After: 60`，健康检查、版本、认证、
+  bootstrap、公开配置与维护接口默认放行，管理员（`role=admin`）默认放行；
+  管理面挂 `GET/PUT /api/maintenance`。配套新增业务码 `CodeServiceUnavailable=503`。
+- 新增 `core/imagex`：`Resize` / `Thumbnail` 两个纯工具函数，头像裁剪、缩略图上传、
+  导出图统一走它。解码前先 `image.DecodeConfig` 按像素数拦解压炸弹，支持
+  JPEG/PNG/GIF/WebP 输入、JPEG/PNG 输出，只缩不放，质量可配。
+- `corecheck` 登记 `maintenance`（T5 可选件）与 `imagex`（T2），两者都不进
+  `preset/standard`——不用就不链接。
+- 测试：维护模式放行/拦截/管理员/说明文案/管理接口读写；图片缩放保持格式、
+  不放大、缩略图等比、非法与超限输入拒绝。
+
 ### 数据库驱动层（换库不改代码的第一块地基）
 
 - 新增 `core/dbdriver`：**驱动注册表 + 能力位（Caps）+ 元数据内省接口**。

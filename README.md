@@ -87,12 +87,14 @@ curl -s localhost:8080/api/version
 | `core/authz` | 能力矩阵与逐格授权（`模块:动作`），角色默认 + 成员显式覆盖两层判定、`Require` / `Guard` 中间件、**权限模板**（内置跟随角色 / 零权限 / 全部，自定义可落库与跨空间克隆，`GET /api/authz/templates`） |
 | `core/audit` | 操作审计与导出 |
 | `core/backup` | `VACUUM INTO` 快照、可配置自动备份频率、下载删除与**本地上传恢复**；上传和恢复共用 SQLite 头、完整性与 `users` 表校验，替换失败保留原库及 WAL/SHM；**整目录数据包**（库 + uploads 等文件目录一起归档，逐文件 SHA256、必备表与引用核对、恢复前自动快照、失败逆序回滚、中断现场启动归位；默认关闭）；**结构变更前自动快照**（启动时若有待执行迁移、或库结构指纹与上次记录不一致，先拍快照再改表，拍不成拒绝启动；开关 `backup_before_migrate` 默认开） |
+| `core/maintenance` | **维护模式开关**：开关落 `system_configs` 不新增表；`Middleware` 在维护期间对业务请求统一返回 503 + `Retry-After: 60`，健康检查/版本/认证/bootstrap/公开配置/维护接口与管理员默认放行；管理面 `GET/PUT /api/maintenance` |
 | `core/update` | 版本检查（Gitee → GitHub 多渠道）与 fpk **自更新**（原子换装、回滚、re-exec） |
 | `core/scheduler` | 定时任务（panic 恢复、启停顺序） |
 | `core/realtime` | 每用户 SSE 推送（慢客户端丢弃旧帧，事件/心跳自动续期写超时） |
 | `core/task` | **异步任务/导出产物框架**：任务表 + 队列 + worker、进度与取消、产物下载（按用户隔离）、重启中断恢复、过期产物清理；业务只注册 `kind` 对应的 handler 并调 `Run.Progress/WriteArtifact` |
 | `core/stats` | 匿名使用统计与赞赏计数（启动/运行时双开关、业务结果校验、有限退避重试） |
 | `core/upload` | 上传目录与静态服务；`-upload-profile` 三档：`image`（默认，只收图片）/ `document`（文档、表格、压缩包、音视频白名单）/ `all`（除脚本可执行外都收），`-upload-max-mb` 控单文件上限；非图片静态访问强制 `Content-Disposition: attachment` |
+| `core/imagex` | **图片缩放纯工具**：`Resize` / `Thumbnail`，先 `DecodeConfig` 按像素数拦解压炸弹再解码，支持 JPEG/PNG/GIF/WebP 输入、JPEG/PNG 输出，只缩不放；缩略图上传、头像裁剪、导出图统一走它 |
 | `core/utils` | 分页、CSV/JSON 导出（Excel 安全 BOM、公式注入防护、可信数值单元格与时间戳文件名） |
 | `core/xlsx` | **XLSX 读写薄封装**：读成 `[][]string`、写成字节或文件；单元格统一按文本写入（`SetCellStr`）防公式注入，默认 5 万行上限。按需导入——不 import 就只多一个 `core/` 包，不进装配 |
 | `core/importer` | **通用导入纯逻辑**：表头别名映射、必填/整数/小数/布尔/日期校验、自定义校验、逐行错误定位（真实表格行号 + 列名）；日期兼容常见写法与 Excel 序列号。与 `core/xlsx` 组合：`xlsx.ReadRows` → `importer.Parse` → 业务落库 |
