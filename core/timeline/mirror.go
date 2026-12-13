@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/TechFunWay/fungo/core/eventbus"
@@ -85,6 +86,12 @@ func Mirror(db *gorm.DB, e eventbus.Event) error {
 	if !ok {
 		return nil
 	}
+	occurred := e.OccurredAt
+	if occurred.IsZero() {
+		// 与时间线写入主路径（toRow）保持同一兜底：零值会排到列表最后，
+		// 还会被清理任务按「早于保留期」立刻删掉，等于静默丢事件。
+		occurred = time.Now()
+	}
 	row := &TimelineEvent{
 		SpaceID:     e.SpaceID,
 		Module:      module,
@@ -94,7 +101,7 @@ func Mirror(db *gorm.DB, e eventbus.Event) error {
 		SubjectRef:  clampSubjectRef(e.RefURI),
 		Title:       eventTitle(e, module, kind, action),
 		Detail:      eventDetail(e),
-		OccurredAt:  e.OccurredAt.UTC(),
+		OccurredAt:  occurred.UTC(),
 	}
 	// 幂等键按整行内容派生（含发生时间到纳秒）：同一条事件重复投递必然同键，
 	// 由 (space_id, dedup_key) 唯一索引 + ON CONFLICT DO NOTHING 挡掉重复行。

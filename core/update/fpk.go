@@ -23,6 +23,23 @@ type FPKManifest struct {
 	Platform string
 }
 
+// safeAssetName 校验发行版资产名是单段文件名。
+//
+// 资产名来自发行版 JSON（或 UPDATE_SOURCES 指定的任意渠道），下载时会拼进
+// 数据目录；带 ../ 或路径分隔符的名字会把安装包写到目录之外，必须在下载前拦住。
+func safeAssetName(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("更新包名为空或非法")
+	}
+	if strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
+		return fmt.Errorf("更新包名不能包含路径分隔符: %s", name)
+	}
+	if filepath.Base(name) != name {
+		return fmt.Errorf("更新包名不能是路径: %s", name)
+	}
+	return nil
+}
+
 // parseManifest 解析 manifest 的 key = value 行。
 func parseManifest(r io.Reader) (FPKManifest, error) {
 	var m FPKManifest

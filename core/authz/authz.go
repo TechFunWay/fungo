@@ -20,7 +20,29 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 )
+
+// 进程级默认矩阵：应用通常在启动时只构造一次。iam / space 都从这里取，
+// 避免「iam.Configure 了、org 模式却没生效」这类两套配置漂移。
+var (
+	defaultMu     sync.RWMutex
+	defaultMatrix *Matrix
+)
+
+// SetDefault 登记进程级默认矩阵（传 nil 清除）。
+func SetDefault(m *Matrix) {
+	defaultMu.Lock()
+	defaultMatrix = m
+	defaultMu.Unlock()
+}
+
+// Default 返回进程级默认矩阵；未设置时为 nil。
+func Default() *Matrix {
+	defaultMu.RLock()
+	defer defaultMu.RUnlock()
+	return defaultMatrix
+}
 
 // Action 是矩阵里的一格。Key 形如 "medicine:delete"。
 type Action struct {
@@ -276,4 +298,60 @@ func (m *Matrix) DefaultFor(role string) []string {
 		}
 	}
 	return out
+}
+
+// Decode 宽松解析入库的能力 JSON：空串是空集；脏 JSON 也是空集；
+// 不认识的键丢掉、认识的保留，并按矩阵顺序归一。用于「读历史数据绝不能
+// 把整个模块判成非法」的场景（岗位、部门、成员覆盖都走它）。
+func (m *Matrix) Decode(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return []string{}
+	}
+	var keys []string
+	if err := json.Unmarshal([]byte(raw), &keys); err != nil {
+		return []string{}
+	}
+	return m.KeepKnown(keys)
+}
+
+// KeepKnown 过滤未知能力键、去空去重，并按矩阵权威顺序排列；不会报错。
+func (m *Matrix) KeepKnown(keys []string) []string {
+	filtered := make([]string, 0, len(keys))
+	for _, raw := range keys {
+		key := strings.TrimSpace(raw)
+		if key != "" && m.IsKnown(key) {
+			filtered = append(filtered, key)
+		}
+	}
+	normalized, err := m.Normalize(filtered)
+	if err != nil {
+		return filtered
+	}
+	return normalized
+}
+
+// Union 合并多组能力（去重、按矩阵顺序）。用于部门祖先链这类「累加」语义。
+func (m *Matrix) Union(groups ...[]string) []string {
+	merged := make([]string, 0)
+	for _, group := range groups {
+		merged = append(merged, group...)
+	}
+	return m.KeepKnown(merged)
+}
+
+// Intersect 返回 keys 中同时属于 ceiling 的部分（按矩阵顺序）。
+// 用于「组织权限是上限」：组织没有的能力，下面配了也不能生效。
+func (m *Matrix) Intersect(keys, ceiling []string) []string {
+	allowed := make(map[string]bool, len(ceiling))
+	for _, key := range ceiling {
+		allowed[key] = true
+	}
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if allowed[key] {
+			out = append(out, key)
+		}
+	}
+	return m.KeepKnown(out)
 }

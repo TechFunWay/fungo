@@ -14,6 +14,74 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 组织模式与唯一超级管理员（core/space / core/user）
+
+- **空间升级为组织**：`spaces` 仍是租户表（时间线/搜索/分享的 `space_id` 不变），
+  对外语义改为「组织」；新增 `space_departments`（部门树）与 `space_positions`（岗位），
+  `space_members` 增加 `department_id` / `position_id`，`spaces` 增加组织级 `permissions`。
+- **四层权限解析**：用户覆盖 > 岗位 > 部门（沿祖先链继承）> 组织默认，结果再与组织权限
+  取交集——组织没有的能力，下面任何人都不能有。组织权限为空串（老数据）按「全部能力」
+  处理，`"[]"` 表示组织显式关闭全部能力。
+- **组织角色**：组织管理员（每组织唯一，`admin`）、管理者（可多个，`manager`）、
+  普通成员（`member`）；旧的 `restricted` 按「不带组织默认权限」处理。管理员变更只能走
+  `POST /api/orgs/:spaceId/admin/transfer`，移除唯一管理员会被拒绝；启动时会把旧数据里
+  的多个管理员归一为一个，其余降为管理者。
+- **超级管理员唯一**：不能再直接提升第二个管理员；新增
+  `PUT /api/users/:id/super` 做原子移交，原管理员降为普通用户；启动时归一旧数据，
+  重新启用被禁用的管理员也会被唯一性检查拦住。
+- **多组织开关**：`org_multi_enabled`（系统配置，默认开启，保持老部署行为）。
+  关闭后整个部署只能有一个组织，且只有超级管理员能创建；还有多个组织时不能关闭。
+- **组织管理面**：新增 `POST/GET /api/orgs`、`/api/orgs/settings`、
+  `/api/orgs/:spaceId/{me,permissions,caps,admin/transfer,members,departments,positions}`；
+  旧的 `/api/spaces/*` 保留兼容。`SpaceScope` / `CurrentSpaceScope` 现在按组织模式解析
+  有效权限，并通过 `authz.PutCaps` 写入最终能力；角色用 `space.RoleFromContext(c)` 读取，
+  `authz.Require` 不会再被矩阵里的 `admin` 超管角色放大。
+- **质量收口**：新增 `authz.PutCaps` / `CtxCaps` 取代过去用假角色名（`"iam"` / `"org"`）
+  绕过角色默认的写法；能力集合工具（`Decode` / `KeepKnown` / `Union` / `Intersect`）下沉
+  `authz`，iam 与 space 共用；唯一键判断下沉 `database.IsUniqueViolation`；旧 `/spaces`
+  与新 `/orgs` 的默认类型分开，升级后不会把家庭空间悄悄建成组织。
+- **边界收口**：组织名称/类型先 trim + 限长；单组织模式只数组织，不被家庭/个人空间误伤；
+  部门 10 层限制同时约束创建与移动（移动按整棵子树高度算）；退出再入清空旧部门/岗位/
+  权限覆盖；昵称/头像/电话按库列宽校验；名称、编码、权限等输入错误统一
+  `ErrInvalidInput` / `ErrInvalidCaps` 映射 400（不再误报 500）；悬空部门/岗位降级为空权限
+  并记 WARN；禁用账号不能被直接提升为超级管理员。
+- **矩阵共享**：`authz.SetDefault` / `authz.Default` 提供进程级默认矩阵，
+  `iam.Configure` 与 `space.Configure` 共用一份，避免两套配置漂移；`iam.Middleware`
+  检测到组织解析已写入上下文时自动让位。
+- **测试**：部门继承、岗位覆盖、用户覆盖、组织上限、显式零权限、组织管理员唯一与移交、
+  多组织开关、组织作用域中间件、超级管理员唯一与移交归一，全部补充用例。
+
+### 全量代码复查修复（2026-12-13）
+
+按父仓库七维复查把 60 个 core 件、命令与前端模板过了一遍，修掉会导致真实故障的那批：
+
+- **空间授权**：已退出成员带 `X-Space-Id` 仍能续用退出前角色（含 admin）。头部路径与
+  `SetCurrentSpace` 现在只认 `left_at IS NULL` 的在册成员，并补回归用例。
+- **模块启停**：落库失败的回滚路径在写锁内又调 `load()` 自死锁，会把整站请求挂住；
+  改为直接还原上一份内存快照，并用超时用例守住。
+- **双入口副作用**：双入口让 `Mount` 执行两次，同名定时任务（通知重试、各类清理、
+  自动备份）会跟着跑两遍、任务管理器建两份；`scheduler.Register` 改为按名字去重并加锁，
+  `task` 已有管理器时只补挂路由。
+- **验证码**：`Verify` 不校验挑战类型，OTP 挑战可被当作图形码通过；补 `KindImage` 断言。
+- **压缩包**：`SafeName` 只剥一个前导斜杠，`//etc/passwd` 这类条目可越界；改为直接拒绝
+  绝对路径并拦 NUL 字节。
+- **附件上传**：multipart 在大小校验前已被框架落临时盘；入口先加 `MaxBytesReader`。
+- **自更新**：发行版资产名未校验，`../` 可把下载写到目录外；下载前只允许单段文件名。
+- **时间线 / 日历**：镜像补零值发生时间兜底（否则会被清理任务立即删掉）；iCalendar 的
+  UID/RRULE 剥离 CRLF，防注入额外属性行。
+- **金额**：`math.MinInt64` 取负溢出会输出非法金额；格式化改用无符号绝对值，
+  `Allocate` 对 MinInt64 直接报错。
+- **跨库迁移**：目标驱动名的大小写、首尾空格、空串可绕过「不能选 sqlite」；归一化后再判。
+- **全局搜索**：MySQL 上 `ESCAPE '\'` 是非法字符串字面量；按方言生成转义片段，
+  转义符与 `EscapeLike` 保持同一个反斜杠。
+- **前端**：支持作者弹窗的「其他金额」从不生效、确定按钮不置发送态、自动提示被重复计成
+  手动打开；门禁脚本在「路径写错 / 扫到 0 个文件」时静默返回 0，现在返回 2。
+- **治理**：`make boundary` 只打印装配预算、超限仍退出 0，现在纳入失败判定；README 的
+  authz 中间件名与实际导出对齐；`-db-dsn` 帮助文案不再提不存在的 `-db-path`。
+
+验证：`gofmt`、`go vet ./...`、`go test ./...`、受影响包 `go test -race -count=1`、
+`make boundary`、`make web-check`、`make test-web` 全绿。
+
 ### 图形验证码与 OTP（core/captcha）
 
 - 新增 `core/captcha`（T5）：图形验证码与邮箱/短信验证码共用一张 `captcha_challenges` 表。

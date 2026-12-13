@@ -143,6 +143,20 @@ func TestFormatThousands(t *testing.T) {
 	}
 }
 
+// 最小整数取负会溢出成自身，格式化和分摊都必须在入口挡住。
+func TestMinInt64DoesNotOverflow(t *testing.T) {
+	const min = -1 << 63
+	if got := Format(min); got != "-92233720368547758.08" {
+		t.Fatalf("Format(MinInt64) = %q", got)
+	}
+	if got := FormatThousands(min); got != "-92,233,720,368,547,758.08" {
+		t.Fatalf("FormatThousands(MinInt64) = %q", got)
+	}
+	if _, err := Allocate(min, []int64{1}); err == nil {
+		t.Fatal("MinInt64 分摊应直接报错，不能溢出后继续算")
+	}
+}
+
 func TestSum(t *testing.T) {
 	if got := Sum(100, -30, 5); got != 75 {
 		t.Fatalf("Sum = %d", got)

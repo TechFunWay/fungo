@@ -249,6 +249,11 @@ func Verify(db *gorm.DB, id uint, input string) error {
 	if err := db.First(&row, id).Error; err != nil {
 		return ErrInvalid
 	}
+	// 挑战 ID 是客户端可传的，必须核对类型：OTP 挑战不能被当作图形码通过，
+	// 否则攻击者给自己发一条 OTP 就能拿它的 ID 过任意图形码校验。
+	if row.Kind != KindImage {
+		return ErrInvalid
+	}
 	return verifyRow(db, &row, input)
 }
 

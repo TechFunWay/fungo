@@ -48,6 +48,20 @@ func TestRenderStructure(t *testing.T) {
 	}
 }
 
+// UID / RRULE 是结构化值，不能被 CRLF 注入出额外的属性行。
+func TestRenderStripsInjectedLines(t *testing.T) {
+	now := time.Now()
+	out := Render("", []VEvent{{
+		UID:     "a\r\nSUMMARY:伪造",
+		Summary: "正常",
+		Start:   now,
+		RRule:   "FREQ=DAILY\r\nLOCATION:伪造",
+	}}, now)
+	if strings.Contains(out, "\r\nSUMMARY:伪造") || strings.Contains(out, "\r\nLOCATION:伪造") {
+		t.Fatalf("CRLF 注入未被清理:\n%s", out)
+	}
+}
+
 func TestEscape(t *testing.T) {
 	if got := escapeText(`a,b;c\d`); got != `a\,b\;c\\d` {
 		t.Fatalf("escape = %q", got)

@@ -291,7 +291,7 @@ func handleSetUserCaps(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "请求体不对：caps 必填（null 清除覆盖，[] 表示显式零权限）")
 			return
 		}
-		if string(req.Caps) == "null" {
+		if strings.TrimSpace(string(req.Caps)) == "null" {
 			if err := SetUserCaps(db, id, nil, false); err != nil {
 				writeError(c, err)
 				return

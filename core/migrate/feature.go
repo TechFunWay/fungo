@@ -130,10 +130,16 @@ func openTarget(req targetRequest) (*gorm.DB, error) {
 	if strings.TrimSpace(req.DSN) == "" {
 		return nil, fmt.Errorf("请填写目标库连接串（-db-dsn 同款格式）")
 	}
-	if req.Driver == "sqlite" {
+	// 驱动名先归一化再判断：空串、大小写、首尾空格都不能绕过「目标不能是 sqlite」，
+	// 否则 dbdriver 会回落默认驱动，把整库写进任意可写的 SQLite 文件路径。
+	driver := strings.ToLower(strings.TrimSpace(req.Driver))
+	if driver == "" {
+		return nil, fmt.Errorf("请选择目标库类型（mysql / postgres）")
+	}
+	if driver == "sqlite" {
 		return nil, fmt.Errorf("目标不能选 sqlite：换文件库请用文件备份恢复，跨库迁移的目标应是服务型库")
 	}
-	dst, err := dbdriver.Open(req.Driver, dbdriver.Options{DSN: req.DSN})
+	dst, err := dbdriver.Open(driver, dbdriver.Options{DSN: req.DSN})
 	if err != nil {
 		// 错误里可能带 DSN 片段，统一脱敏后再回前端
 		return nil, fmt.Errorf("连不上目标库: %s", redact(err.Error(), req.DSN))

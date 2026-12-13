@@ -94,6 +94,12 @@ type VEvent struct {
 	RRule string
 }
 
+// sanitizeToken 去掉 UID / RRULE 里的换行。两者是结构化值，不能走 escapeText
+// （会把逗号、分号也转义掉），但必须防 CRLF 注入出额外的属性行或 VEVENT。
+func sanitizeToken(s string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
+}
+
 // Render 输出 VCALENDAR 文本。now 用作全事件的 DTSTAMP。
 func Render(calendarName string, events []VEvent, now time.Time) string {
 	var b strings.Builder
@@ -107,7 +113,7 @@ func Render(calendarName string, events []VEvent, now time.Time) string {
 	stamp := now.UTC().Format("20060102T150405Z")
 	for _, e := range events {
 		b.WriteString("BEGIN:VEVENT\r\n")
-		b.WriteString(line("UID", e.UID))
+		b.WriteString(line("UID", sanitizeToken(e.UID)))
 		b.WriteString(line("DTSTAMP", stamp))
 		b.WriteString(line("SUMMARY", escapeText(e.Summary)))
 		if e.AllDay {
@@ -126,7 +132,7 @@ func Render(calendarName string, events []VEvent, now time.Time) string {
 			b.WriteString(line("DTEND", end.UTC().Format("20060102T150405Z")))
 		}
 		if e.RRule != "" {
-			b.WriteString(line("RRULE", e.RRule))
+			b.WriteString(line("RRULE", sanitizeToken(e.RRule)))
 		}
 		if e.Description != "" {
 			b.WriteString(line("DESCRIPTION", escapeText(e.Description)))

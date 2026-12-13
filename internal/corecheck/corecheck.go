@@ -94,7 +94,7 @@ var Packages = []Pkg{
 	{"notify", 5, []string{"cryptfield", "database", "feature", "logger", "model", "realtime", "response", "scheduler", "sysconfig"}, false},
 	{"review", 5, []string{"database", "model"}, false},
 	{"share", 5, []string{"database", "feature", "logger", "model", "response", "scheduler"}, false},
-	{"space", 5, []string{"authz", "database", "feature", "model", "response", "sysconfig"}, false},
+	{"space", 5, []string{"authz", "database", "feature", "logger", "model", "response", "sysconfig"}, false},
 	{"stats", 5, []string{"feature", "response", "sysconfig", "version"}, false},
 	{"tag", 5, []string{"database", "model", "response"}, false},
 	{"trash", 5, []string{"feature", "logger", "response", "scheduler", "sysconfig", "utils"}, false},
@@ -109,7 +109,7 @@ var Packages = []Pkg{
 	{"migrate", 6, []string{"database", "dbdriver", "feature", "logger", "model", "response"}, false},
 	{"task", 6, []string{"database", "feature", "logger", "model", "response", "scheduler"}, false},
 	{"update", 6, []string{"audit", "config", "database", "feature", "logger", "model", "response", "scheduler", "sysconfig", "version"}, false},
-	{"user", 6, []string{"audit", "auth", "database", "feature", "response", "sysconfig", "utils"}, false},
+	{"user", 6, []string{"audit", "auth", "database", "feature", "logger", "response", "sysconfig", "utils"}, false},
 
 	// T7
 	// preset 是「一行开关」聚合包：只允许空白导入，本身不导其他东西。
@@ -427,7 +427,7 @@ var DialectLiterals = []string{"VACUUM INTO", "PRAGMA ", "sqlite_master", "journ
 // dialectExceptions 是允许带方言字面量的文件与理由。加一条要写清把关机制在哪，
 // 没有理由的例外等于没有门禁。
 var dialectExceptions = map[string]string{
-	"search/fts5.go":         "可选后端：整个文件在 //go:build sqlite_fts5 之后，未开标签时根本不参与编译",
+	"search/fts5.go":         "可选后端：默认不注册、只在显式构造 FTS5Backend 且驱动带 fts5 时生效；方言 SQL 是为将来上线预留的骨架（见文件头上线步骤）",
 	"search/fts5_test.go":    "同上（测试文件）",
 	"backup/dbfile_guard.go": "只查能力位，不写方言语句",
 	// 这三处是"检查一个刚从磁盘打开的库文件"，而只有文件型库才有库文件这个对象；
@@ -540,6 +540,25 @@ func Report(serverKits, serverThird, presetKits, presetThird int) string {
 	fmt.Fprintf(&b, "\n装配预算\n  core/server     %2d 件 / 第三方 %3d 个（上限 %d / %d）\n", serverKits, serverThird, Budget.MaxServerKits, Budget.MaxServerThirdParty)
 	fmt.Fprintf(&b, "  preset/standard %2d 件 / 第三方 %3d 个（上限 %d / %d）\n", presetKits, presetThird, Budget.MaxPresetKits, Budget.MaxPresetThirdParty)
 	return b.String()
+}
+
+// BudgetProblems 把装配预算超限转成治理问题。Report 只打印数字，
+// 真正让 make boundary 失败要靠这里；测试与命令共用同一口径，避免两套阈值。
+func BudgetProblems(serverKits, serverThird, presetKits, presetThird int) []Problem {
+	var out []Problem
+	check := func(pkg, what string, got, max int) {
+		if got > max {
+			out = append(out, Problem{
+				Pkg:    pkg,
+				Reason: fmt.Sprintf("%s %d，超过装配预算上限 %d", what, got, max),
+			})
+		}
+	}
+	check("server", "core 件", serverKits, Budget.MaxServerKits)
+	check("server", "第三方包", serverThird, Budget.MaxServerThirdParty)
+	check("preset/standard", "core 件", presetKits, Budget.MaxPresetKits)
+	check("preset/standard", "第三方包", presetThird, Budget.MaxPresetThirdParty)
+	return out
 }
 
 // MaxTier 返回治理表里最深的一层（报告与测试按它循环，加层不用改代码）。

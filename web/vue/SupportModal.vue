@@ -88,7 +88,7 @@
             </div>
             <label class="af-field">
               <span class="af-field-label">其他金额</span>
-              <input v-model.number="custom" class="af-input" type="number" min="0" step="1" placeholder="元" />
+              <input v-model.number="custom" class="af-input" type="number" min="0" step="1" placeholder="元" @input="amount = 0" />
             </label>
             <p v-if="errorText" class="af-error">{{ errorText }}</p>
             <div class="af-actions">
@@ -146,6 +146,8 @@ const zoom = ref(false)
 const sending = ref(false)
 const errorText = ref('')
 const presets = [6, 12, 30, 68, 88, 128] as const
+// 上报结果由调用方回调；万一调用方漏了，超时后恢复按钮，避免永久卡在「发送中」。
+let sendingTimer: ReturnType<typeof setTimeout> | null = null
 
 const show = computed(() => props.modelValue)
 
@@ -170,18 +172,36 @@ function back() {
 
 function confirm() {
   if (sending.value) return
-  const value = Number(amount.value) || 0
+  // 「其他金额」必须优先于预设：只认 amount 会让手填金额永远提交 0。
+  const typed = Number(custom.value)
+  const value = Number.isFinite(typed) && typed > 0 ? typed : Number(amount.value) || 0
+  sending.value = true
+  errorText.value = ''
+  if (sendingTimer) clearTimeout(sendingTimer)
+  sendingTimer = setTimeout(() => {
+    sending.value = false
+    errorText.value = '发送超时，请稍后重试'
+  }, 8000)
   emit('support', value)
+}
+
+function stopSendingTimer() {
+  if (sendingTimer) {
+    clearTimeout(sendingTimer)
+    sendingTimer = null
+  }
 }
 
 /** 调用方上报失败时把中文文案写回来（不许在这里 throw，也不许用原生弹窗）。 */
 function reportFailure(message: string) {
+  stopSendingTimer()
   errorText.value = String(message || '').trim() || '发送失败，请稍后重试'
   sending.value = false
 }
 
 /** 上报成功后调用：打永久「已支持」标记并收起。 */
 function reportSuccess() {
+  stopSendingTimer()
   policy.markSupported()
   sending.value = false
   errorText.value = ''
@@ -191,8 +211,11 @@ function reportSuccess() {
 
 defineExpose({ reportFailure, reportSuccess, markSending: () => { sending.value = true } })
 
+// 自动提示也会把 modelValue 置真，不能把它再记成一次「手动打开」。
+let autoOpening = false
 watch(show, (open) => {
-  if (open) emit('shown', 'manual')
+  if (open && !autoOpening) emit('shown', 'manual')
+  autoOpening = false
 })
 
 /**
@@ -203,6 +226,7 @@ onMounted(() => {
   if (!props.version) return
   if (!policy.shouldAutoPrompt(props.version)) return
   policy.markAutoShown(props.version)
+  autoOpening = true
   emit('shown', 'auto')
   emit('update:modelValue', true)
 })

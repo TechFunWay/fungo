@@ -431,15 +431,41 @@ func handleUpdateUser(db *gorm.DB) gin.HandlerFunc {
 		}
 
 		if err := UpdateUser(db, userID, req.Role, req.Status); err != nil {
-			if errors.Is(err, ErrUserNotFound) {
+			switch {
+			case errors.Is(err, ErrUserNotFound):
 				response.Error(c, http.StatusNotFound, response.CodeNotFound, err.Error())
-			} else {
+			case errors.Is(err, ErrSuperAdminExists):
+				response.Error(c, http.StatusConflict, response.CodeConflict, err.Error())
+			default:
 				response.ErrorBadRequest(c, err.Error())
 			}
 			return
 		}
 
 		audit.Log(db, c, "user_update", "user", userID, "管理员修改用户信息")
+		response.Success(c, nil)
+	}
+}
+
+// handleTransferSuperAdmin 把超级管理员移交给目标账号；原管理员自动降为普通用户。
+func handleTransferSuperAdmin(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		targetID, ok := parseUserID(c)
+		if !ok {
+			return
+		}
+		if err := TransferSuperAdmin(db, c.GetUint("userID"), targetID); err != nil {
+			switch {
+			case errors.Is(err, ErrUserNotFound):
+				response.Error(c, http.StatusNotFound, response.CodeNotFound, err.Error())
+			case errors.Is(err, ErrSuperAdminExists):
+				response.Error(c, http.StatusConflict, response.CodeConflict, err.Error())
+			default:
+				response.ErrorBadRequest(c, err.Error())
+			}
+			return
+		}
+		audit.Log(db, c, "user_super_transfer", "user", targetID, "移交超级管理员")
 		response.Success(c, nil)
 	}
 }
@@ -592,6 +618,7 @@ func RegisterRoutes(publicGroup *gin.RouterGroup, optionalAuthGroup *gin.RouterG
 	adminGroup.GET("/users", handleGetAllUsers(db))
 	adminGroup.POST("/users", handleCreateUserByAdmin(db))
 	adminGroup.PUT("/users/:id", handleUpdateUser(db))
+	adminGroup.PUT("/users/:id/super", handleTransferSuperAdmin(db))
 	adminGroup.DELETE("/users/:id", handleDeleteUser(db))
 	adminGroup.PUT("/users/:id/status", handleToggleStatus(db))
 	adminGroup.PUT("/users/:id/password", handleResetPassword(db))

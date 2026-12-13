@@ -827,14 +827,13 @@ func TestJWTUsesCurrentRoleAndPasswordVersion(t *testing.T) {
 	r, _, _ := setupTestRouter(t)
 	adminToken := registerUser(t, r, "admin", "secret123")
 	registerUser(t, r, "bob", "secret123")
-	role := "admin"
-	if got := doJSON(r, http.MethodPut, "/api/users/2", adminToken, map[string]interface{}{"role": role}).Code; got != http.StatusOK {
-		t.Fatalf("promote bob returned %d", got)
+	// 超级管理员唯一：提升第二个人必须走移交，原来的管理员自动降为普通用户。
+	if got := doJSON(r, http.MethodPut, "/api/users/2/super", adminToken, nil).Code; got != http.StatusOK {
+		t.Fatalf("transfer super admin to bob returned %d", got)
 	}
 	bobToken := loginToken(t, r, "bob", "secret123")
-	role = "user"
-	if got := doJSON(r, http.MethodPut, "/api/users/2", adminToken, map[string]interface{}{"role": role}).Code; got != http.StatusOK {
-		t.Fatalf("demote bob returned %d", got)
+	if got := doJSON(r, http.MethodPut, "/api/users/1/super", bobToken, nil).Code; got != http.StatusOK {
+		t.Fatalf("transfer super admin back returned %d", got)
 	}
 	if got := doJSON(r, http.MethodGet, "/api/users", bobToken, nil).Code; got != http.StatusForbidden {
 		t.Fatalf("demoted user's old JWT returned %d, want 403", got)

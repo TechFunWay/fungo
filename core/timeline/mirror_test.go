@@ -9,6 +9,24 @@ import (
 	"github.com/TechFunWay/fungo/core/eventbus"
 )
 
+// 事件没带发生时间时，镜像必须补当前时间：零值会排到列表最后，
+// 还会被清理任务当成「早于保留期」立即删掉。
+func TestMirrorZeroOccurredAtFallsBackToNow(t *testing.T) {
+	db := newTimelineDB(t)
+	enableTimeline(t, db)
+	before := time.Now().Add(-time.Minute)
+	if err := Mirror(db, eventbus.Event{Topic: "memo.note.created", SpaceID: 1}); err != nil {
+		t.Fatalf("Mirror: %v", err)
+	}
+	var row TimelineEvent
+	if err := db.First(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.OccurredAt.Year() < 2000 || row.OccurredAt.Before(before) {
+		t.Fatalf("零值发生时间应回落当前时间，实际 %v", row.OccurredAt)
+	}
+}
+
 func TestInstallMirrorsEvents(t *testing.T) {
 	db := newTimelineDB(t)
 	bus := eventbus.New()

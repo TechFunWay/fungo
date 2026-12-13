@@ -283,6 +283,7 @@ func handleToggleModule(enable bool) gin.HandlerFunc {
 		}
 
 		state.mu.Lock()
+		previous := cloneMap(state.disabled)
 		next := cloneMap(state.disabled)
 		if enable {
 			delete(next, id)
@@ -294,8 +295,10 @@ func handleToggleModule(enable bool) gin.HandlerFunc {
 
 		if err := sysconfig.UpdateConfig(state.db, sysconfigDisabledKey, encodeDisabled(next), 0); err != nil {
 			// 落库失败：回滚内存快照，避免重启后启停状态跳变。
+			// 这里直接还原上一份快照，不能再调 state.load()：它内部会拿同一把
+			// 写锁，锁外再套一层 Lock 会自死锁，整站请求随后全部挂住。
 			state.mu.Lock()
-			state.load()
+			state.disabled = previous
 			state.mu.Unlock()
 			response.ErrorInternal(c, "保存模块启停状态失败，已还原本次操作")
 			return

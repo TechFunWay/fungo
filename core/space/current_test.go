@@ -257,6 +257,22 @@ func TestHeaderTemporarySwitch(t *testing.T) {
 	}
 }
 
+// 退出的成员不能拿 X-Space-Id 续用退出前的角色（可能是 admin），
+// 也不能再把这个空间设成「当前空间」。
+func TestLeftMemberCannotReuseHeader(t *testing.T) {
+	env := newCurrentEnv(t)
+	spaceA := env.makeSpace(t, "alice", "A")
+	env.join(t, spaceA, "kid", RoleAdmin)
+	env.leave(t, spaceA, "kid")
+
+	if code, body := env.do("kid", http.MethodGet, "/api/whoami", "", idStr(spaceA)); code != http.StatusNotFound {
+		t.Fatalf("退出成员带 X-Space-Id 应 404，实际 %d %s", code, body)
+	}
+	if err := SetCurrentSpace(env.db, env.users["kid"], spaceA); !errors.Is(err, ErrNotMember) {
+		t.Fatalf("退出成员不能被设为当前空间，得到 %v", err)
+	}
+}
+
 // 无空间时业务路由必须 404，不能带着 space_id=0 往下跑（那会写出脏数据）。
 func TestCurrentScopeGuardsContext(t *testing.T) {
 	env := newCurrentEnv(t)

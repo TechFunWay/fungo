@@ -288,14 +288,14 @@ func (t *TableSearcher) Search(ctx context.Context, q Request) ([]Hit, error) {
 // buildWhere 生成候选检索条件：每个词一组「任一检索列 LIKE」的 OR，词之间 AND。
 //
 // 返回 SQL 片段与参数绑定用的实参——标识符已过白名单，值全部走 ?。
-func buildWhere(columns []Column, tokens []string) (string, []interface{}) {
+func buildWhere(columns []Column, tokens []string, suffix string) (string, []interface{}) {
 	groups := make([]string, 0, len(tokens))
 	args := make([]interface{}, 0, len(tokens)*len(columns))
 	for _, tk := range tokens {
 		ors := make([]string, 0, len(columns))
 		pattern := "%" + EscapeLike(tk) + "%"
 		for _, c := range columns {
-			ors = append(ors, quoteIdent(c.Name)+likeClauseSuffix)
+			ors = append(ors, quoteIdent(c.Name)+suffix)
 			args = append(args, pattern)
 		}
 		groups = append(groups, "("+strings.Join(ors, " OR ")+")")
@@ -303,8 +303,18 @@ func buildWhere(columns []Column, tokens []string) (string, []interface{}) {
 	return strings.Join(groups, " AND "), args
 }
 
-// likeClauseSuffix 是统一的 LIKE 片段尾巴：带 ESCAPE 声明转义符。
-const likeClauseSuffix = ` LIKE ? ESCAPE '\'`
+// likeClauseSuffixFor 返回带 ESCAPE 的 LIKE 片段尾巴。
+//
+// 转义符仍是反斜杠（与 EscapeLike 同源），但 MySQL 的字符串字面量里反斜杠
+// 本身是转义符：ESCAPE '\' 会把结尾引号吃掉，整条语句语法错误。MySQL 必须
+// 写成 '\\' 才能表达一个反斜杠；SQLite 与 PostgreSQL（standard_conforming_strings
+// 默认开启）按字面量处理，写单个反斜杠即可。
+func likeClauseSuffixFor(driver string) string {
+	if driver == "mysql" {
+		return ` LIKE ? ESCAPE '\\'`
+	}
+	return ` LIKE ? ESCAPE '\'`
+}
 
 // selectColumns 拼出候选查询要捞的列（主键 + 全部检索列），去重保序并起好别名。
 func selectColumns(table, id string, columns []Column) []string {
@@ -349,7 +359,11 @@ func (likeBackend) Search(ctx context.Context, q Request, t *TableSearcher, tabl
 	if len(tokens) == 0 {
 		return nil, errors.New("search: 检索词切分后为空")
 	}
-	where, args := buildWhere(t.spec.Columns, tokens)
+	driver := ""
+	if db.Dialector != nil {
+		driver = db.Dialector.Name()
+	}
+	where, args := buildWhere(t.spec.Columns, tokens, likeClauseSuffixFor(driver))
 	order := t.spec.ID
 	if t.spec.OrderBy != "" {
 		order = t.spec.OrderBy

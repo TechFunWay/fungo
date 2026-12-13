@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/TechFunWay/fungo/core/database"
 
@@ -219,5 +220,40 @@ func TestFirstAPISegment(t *testing.T) {
 		if got := firstAPISegment(path); got != want {
 			t.Fatalf("firstAPISegment(%q) = %q, want %q", path, got, want)
 		}
+	}
+}
+
+// 落库失败必须回滚内存快照并回 500。回滚路径早先在锁内又调 load() 拿同一把
+// 写锁，会自死锁；用超时守住，避免回归时整包测试挂到全局超时。
+func TestToggleWriteFailureRollsBackWithoutDeadlock(t *testing.T) {
+	prev := registered
+	registered = nil
+	t.Cleanup(func() { registered = prev })
+	Register(App{Name: "demo", DisplayName: "演示模块", RoutePrefix: "/demo"})
+	env := newModulesEnv(t, nil)
+
+	sqlDB, err := env.db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		code, _ := env.do(t, http.MethodPost, "/api/modules/demo/disable")
+		done <- code
+	}()
+	select {
+	case code := <-done:
+		if code != http.StatusInternalServerError {
+			t.Fatalf("落库失败应回 500，实际 %d", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("启停落库失败后回滚路径死锁")
+	}
+	if IsDisabled("demo") {
+		t.Fatal("落库失败必须回滚内存快照")
 	}
 }

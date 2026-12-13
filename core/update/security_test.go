@@ -16,6 +16,22 @@ import (
 	"github.com/TechFunWay/fungo/core/version"
 )
 
+// 发行版资产名来自远端 JSON，下载前必须确认是单段文件名。
+func TestSafeAssetName(t *testing.T) {
+	ok := []string{"techfunway-demo_v1.2.3_x86.fpk", "app.fpk"}
+	for _, name := range ok {
+		if err := safeAssetName(name); err != nil {
+			t.Fatalf("%q 应判合法: %v", name, err)
+		}
+	}
+	bad := []string{"", ".", "..", "../evil.fpk", "dir/evil.fpk", `dir\evil.fpk`, "a\x00.fpk"}
+	for _, name := range bad {
+		if err := safeAssetName(name); err == nil {
+			t.Fatalf("%q 应判非法", name)
+		}
+	}
+}
+
 func TestStageAndSwapRejectsEmptyAppName(t *testing.T) {
 	cases := []struct {
 		name        string

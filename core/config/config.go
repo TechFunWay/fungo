@@ -72,7 +72,7 @@ func Parse() Config {
 	flag.StringVar(&C.UploadProfile, "upload-profile", "image", "上传档位：image（只收图片，默认）/ document（文档与压缩包白名单）/ all（除脚本可执行外都收）（环境变量 UPLOAD_PROFILE）")
 	flag.IntVar(&C.UploadMaxMB, "upload-max-mb", 20, "单个上传文件大小上限（MB，默认 20）（环境变量 UPLOAD_MAX_MB）")
 	flag.StringVar(&C.DBDriver, "db-driver", "sqlite", "数据库驱动：sqlite（默认，文件库）/ mysql / postgres。后两者需要 main.go 空白导入对应驱动包，否则启动即报未登记（环境变量 DB_DRIVER）")
-	flag.StringVar(&C.DBDSN, "db-dsn", "", "服务型库的完整连接串（mysql user:pass@tcp(host:3306)/db?charset=utf8mb4；postgres host=... user=... dbname=... sslmode=disable）。留空则用 -db-path 指向的 SQLite 文件（环境变量 DB_DSN）")
+	flag.StringVar(&C.DBDSN, "db-dsn", "", "服务型库的完整连接串（mysql user:pass@tcp(host:3306)/db?charset=utf8mb4；postgres host=... user=... dbname=... sslmode=disable）。留空则用数据目录下的 SQLite 文件（环境变量 DB_DSN）")
 	flag.StringVar(&C.LogMode, "logmode", "release", "日志模式：release 或 debug（环境变量 ENV）")
 	flag.BoolVar(&C.ShowVersion, "version", false, "显示版本信息后退出")
 	flag.BoolVar(&C.ShowHelp, "help", false, "显示帮助信息")

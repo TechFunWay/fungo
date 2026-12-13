@@ -240,6 +240,53 @@ func TestGuardForbiddenMessageCarriesLabel(t *testing.T) {
 	}
 }
 
+// 上游解析出的最终能力是权威：即使角色默认或 SuperRoles 更宽，也不能放大。
+func TestPutCapsIsAuthoritative(t *testing.T) {
+	m := demoMatrix(t)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/delete", func(c *gin.Context) { PutCaps(c, []string{"item:delete"}) }, m.Require("item:delete"), func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.GET("/create", func(c *gin.Context) { PutCaps(c, []string{"item:delete"}) }, m.Require("item:create"), func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.GET("/owner", func(c *gin.Context) {
+		Put(c, "owner", "")
+		PutCaps(c, []string{})
+	}, m.Require("item:view"), func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	call := func(path string) int {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w.Code
+	}
+	if code := call("/delete"); code != http.StatusOK {
+		t.Fatalf("显式能力应放行，实际 %d", code)
+	}
+	if code := call("/create"); code != http.StatusForbidden {
+		t.Fatalf("没写进最终能力就不能按角色默认放行，实际 %d", code)
+	}
+	if code := call("/owner"); code != http.StatusForbidden {
+		t.Fatalf("显式空能力应压过 SuperRoles，实际 %d", code)
+	}
+}
+
+// 能力集合工具的语义：宽松解析、去重排序、并集、交集。
+func TestCapabilitySetHelpers(t *testing.T) {
+	m := demoMatrix(t)
+	if got := m.Decode(`["item:create","bad","item:create","item:view"]`); len(got) != 2 || got[0] != "item:view" || got[1] != "item:create" {
+		t.Fatalf("Decode 应丢脏键、去重并按矩阵顺序: %v", got)
+	}
+	if got := m.Decode("not-json"); len(got) != 0 {
+		t.Fatalf("脏 JSON 应按空集处理: %v", got)
+	}
+	union := m.Union([]string{"item:delete"}, []string{"item:create", "bad"})
+	if len(union) != 2 || union[0] != "item:create" || union[1] != "item:delete" {
+		t.Fatalf("Union 结果不对: %v", union)
+	}
+	inter := m.Intersect([]string{"item:create", "item:delete"}, []string{"item:create"})
+	if len(inter) != 1 || inter[0] != "item:create" {
+		t.Fatalf("Intersect 结果不对: %v", inter)
+	}
+}
+
 func TestRequireAllCrossAction(t *testing.T) {
 	m := demoMatrix(t)
 	gin.SetMode(gin.TestMode)

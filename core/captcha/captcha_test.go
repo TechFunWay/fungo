@@ -54,6 +54,16 @@ func knownChallenge(t *testing.T, db *gorm.DB, kind, scene, target, ip, code str
 	return row
 }
 
+// 挑战 ID 来自客户端：OTP 挑战不能被当作图形码通过，否则攻击者给
+// 自己发一条 OTP、拿它的 ID 就能过任意业务里的图形码校验。
+func TestVerifyRejectsOTPChallengeID(t *testing.T) {
+	db := newCaptchaEnv(t)
+	row := knownChallenge(t, db, KindOTP, "login", "a@example.com", "", "123456")
+	if err := Verify(db, row.ID, "123456"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("OTP 挑战不应通过图形码校验，得到 %v", err)
+	}
+}
+
 func TestImageCreateAndRender(t *testing.T) {
 	db := newCaptchaEnv(t)
 	opts := Options{RateLimit: 100}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/TechFunWay/fungo/core/auth"
 	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/logger"
 	"github.com/TechFunWay/fungo/core/sysconfig"
 	"github.com/TechFunWay/fungo/core/utils"
 
@@ -27,6 +28,9 @@ var (
 	ErrPasswordTooLong  = errors.New("密码长度不能超过72字节")
 	ErrLastAdmin        = errors.New("不能降级、禁用或删除最后一个管理员")
 	ErrUserNotFound     = errors.New("用户不存在")
+	// ErrSuperAdminExists 是「超级管理员只能有一个」：不能再提升第二个，
+	// 需要走移交接口（原管理员自动降为普通用户）。
+	ErrSuperAdminExists = errors.New("超级管理员只能有一个；请把现有超级管理员移交给该用户")
 	// ErrUserDeleteBlocked is returned when a registered app guard wants to
 	// keep the user (its business data still references the account).
 	ErrUserDeleteBlocked = errors.New("该用户在应用中已有数据，不能删除；可改为禁用账号")
@@ -636,6 +640,20 @@ func UpdateUser(db *gorm.DB, userID uint, role *string, status *int) error {
 		if err := ensureAdminRemains(tx, target, role, status); err != nil {
 			return err
 		}
+		if role != nil && *role == "admin" && target.Role != "admin" {
+			if target.Status != 1 && (status == nil || *status != 1) {
+				return fmt.Errorf("目标账号已被禁用，先启用再设为超级管理员")
+			}
+			if err := ensureNoOtherSuperAdmin(tx, target.ID); err != nil {
+				return err
+			}
+		}
+		// 重新启用一个被禁用的管理员，同样会造出第二个超级管理员。
+		if target.Role == "admin" && target.Status != 1 && status != nil && *status == 1 {
+			if err := ensureNoOtherSuperAdmin(tx, target.ID); err != nil {
+				return err
+			}
+		}
 		return tx.Model(&target).Updates(updates).Error
 	})
 }
@@ -660,6 +678,93 @@ func ensureAdminRemains(db *gorm.DB, target database.User, newRole *string, newS
 	return nil
 }
 
+// TransferSuperAdmin 把超级管理员从 fromID 移交给 toID：原管理员降为普通用户，
+// 目标用户升为管理员，同一事务内完成，保证任何时刻只有一个超级管理员。
+func TransferSuperAdmin(db *gorm.DB, fromID, toID uint) error {
+	if fromID == 0 || toID == 0 {
+		return ErrUserNotFound
+	}
+	if fromID == toID {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var from, to database.User
+		if err := tx.First(&from, fromID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrUserNotFound
+			}
+			return err
+		}
+		if err := tx.First(&to, toID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrUserNotFound
+			}
+			return err
+		}
+		if from.Role != "admin" || from.Status != 1 {
+			return ErrSuperAdminExists
+		}
+		if to.Status != 1 {
+			return fmt.Errorf("目标账号已被禁用，不能接管超级管理员")
+		}
+		if err := tx.Model(&database.User{}).Where("id = ?", from.ID).Update("role", "user").Error; err != nil {
+			return err
+		}
+		return tx.Model(&database.User{}).Where("id = ?", to.ID).Update("role", "admin").Error
+	})
+}
+
+// NormalizeSuperAdmin 是启动期的旧数据归一：只保留一个在册管理员
+// （ID 最小者），其余降为普通用户；一个都没有时把最早的在册用户提升为管理员，
+// 避免升级后没有人能进管理面。返回错误只记日志，不阻断启动。
+func NormalizeSuperAdmin(db *gorm.DB) error {
+	var admins []database.User
+	if err := db.Where("role = ? AND status = ?", "admin", 1).Order("id ASC").Find(&admins).Error; err != nil {
+		return err
+	}
+	if len(admins) > 1 {
+		ids := make([]uint, 0, len(admins)-1)
+		for _, admin := range admins[1:] {
+			ids = append(ids, admin.ID)
+		}
+		if err := db.Model(&database.User{}).Where("id IN ?", ids).Update("role", "user").Error; err != nil {
+			return err
+		}
+		logger.Warn("user: 发现 %d 个管理员，已保留 #%d 为超级管理员，其余降为普通用户", len(admins), admins[0].ID)
+		return nil
+	}
+	if len(admins) == 1 {
+		return nil
+	}
+	var first database.User
+	err := db.Where("status = ?", 1).Order("id ASC").First(&first).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := db.Model(&database.User{}).Where("id = ?", first.ID).Update("role", "admin").Error; err != nil {
+		return err
+	}
+	logger.Warn("user: 没有管理员，已把最早的用户 #%d 提升为超级管理员", first.ID)
+	return nil
+}
+
+// ensureNoOtherSuperAdmin 确认除 targetID 外没有在册管理员；有则拒绝再造一个。
+func ensureNoOtherSuperAdmin(db *gorm.DB, targetID uint) error {
+	var count int64
+	if err := db.Model(&database.User{}).
+		Where("role = ? AND status = ? AND id <> ?", "admin", 1, targetID).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return ErrSuperAdminExists
+	}
+	return nil
+}
+
 func ToggleUserStatus(db *gorm.DB, userID uint) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var target database.User
@@ -675,6 +780,11 @@ func ToggleUserStatus(db *gorm.DB, userID uint) error {
 		}
 		if err := ensureAdminRemains(tx, target, nil, &newStatus); err != nil {
 			return err
+		}
+		if target.Role == "admin" && target.Status == 0 && newStatus == 1 {
+			if err := ensureNoOtherSuperAdmin(tx, target.ID); err != nil {
+				return err
+			}
 		}
 		return tx.Model(&target).Update("status", newStatus).Error
 	})

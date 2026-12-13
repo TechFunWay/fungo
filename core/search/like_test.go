@@ -83,7 +83,7 @@ func TestTokenizeBoundsTokensAndLength(t *testing.T) {
 // buildWhere 的硬约束：标识符出现在 SQL 文本里，检索词一律走 ? 参数绑定。
 func TestBuildWhereBindsValuesNotIdentifiers(t *testing.T) {
 	cols := []Column{{Name: "title"}, {Name: "body"}}
-	where, args := buildWhere(cols, []string{"感冒", "发烧"})
+	where, args := buildWhere(cols, []string{"感冒", "发烧"}, likeClauseSuffixFor("sqlite"))
 	if strings.Contains(where, "感冒") || strings.Contains(where, "发烧") {
 		t.Fatalf("检索词绝不能出现在 SQL 文本里: %s", where)
 	}
@@ -106,6 +106,21 @@ func TestBuildWhereBindsValuesNotIdentifiers(t *testing.T) {
 		p, ok := a.(string)
 		if !ok || !strings.HasPrefix(p, "%") || !strings.HasSuffix(p, "%") {
 			t.Fatalf("绑定值必须是 %% 包裹的模式，得到 %#v", a)
+		}
+	}
+}
+
+// MySQL 的字符串字面量里反斜杠是转义符，ESCAPE 必须写成双反斜杠；
+// SQLite / PostgreSQL 写单个反斜杠。写错在 MySQL 上是整条语句语法错误。
+func TestLikeClauseSuffixPerDialect(t *testing.T) {
+	cases := map[string]string{
+		"mysql":    ` LIKE ? ESCAPE '\\'`,
+		"sqlite":   ` LIKE ? ESCAPE '\'`,
+		"postgres": ` LIKE ? ESCAPE '\'`,
+	}
+	for driver, want := range cases {
+		if got := likeClauseSuffixFor(driver); got != want {
+			t.Fatalf("%s 的 ESCAPE 片段 = %q，期望 %q", driver, got, want)
 		}
 	}
 }

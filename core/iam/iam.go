@@ -24,10 +24,13 @@
 // 权限判定顺序：全局管理员/超管角色 → 用户级覆盖 → 岗位并集 → 角色默认。
 // 用户没有挂任何岗位时与旧行为完全一致（跟随 authz 角色默认），所以老应用
 // 引入本包不会突然把人锁在门外。
+//
+// 组织模式（core/space 的 OrgScope）有自己的一套「组织岗位 + 部门」四层解析；
+// 同一个路由不要同时挂 iam.Middleware 与组织守卫。本包的全局岗位保留给不需要
+// 组织层的应用，后续若组织能力覆盖到全部场景，再评估把两套岗位合并。
 package iam
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -129,17 +132,23 @@ var (
 )
 
 // Configure 绑定本应用的能力矩阵。必须早于请求处理；重复调用以最后一次为准。
+// 同时登记为 authz 的进程默认矩阵，组织模式（core/space）会直接复用。
 func Configure(m *authz.Matrix) {
 	cfgMu.Lock()
 	matrix = m
 	cfgMu.Unlock()
+	authz.SetDefault(m)
 }
 
 // Matrix 返回当前绑定的能力矩阵（未配置时为 nil）。
 func Matrix() *authz.Matrix {
 	cfgMu.RLock()
-	defer cfgMu.RUnlock()
-	return matrix
+	m := matrix
+	cfgMu.RUnlock()
+	if m != nil {
+		return m
+	}
+	return authz.Default()
 }
 
 // ListRoles 列出全部岗位，按 ID 升序。
@@ -184,7 +193,7 @@ func CreateRole(db *gorm.DB, in RoleInput) (RoleView, error) {
 	}
 	row := Role{Code: code, Name: name, Description: description, Caps: encoded}
 	if err := db.Create(&row).Error; err != nil {
-		if isDuplicateError(err) {
+		if database.IsUniqueViolation(err) {
 			return RoleView{}, ErrRoleExists
 		}
 		return RoleView{}, err
@@ -394,9 +403,17 @@ func Resolve(db *gorm.DB, userID uint, globalRole string) (Effective, error) {
 
 // Middleware 解析当前用户的岗位与有效能力，写进 authz 上下文。
 // 必须挂在 RequireAuth 之后；未配置矩阵时原样放行（保持旧应用行为）。
+//
+// 组织模式（core/space 的 OrgScope）已经把有效权限写进同一个 authz 上下文时
+// 直接跳过：两套解析器同时挂载时，以先跑的组织解析为准，避免岗位权限覆盖
+// 组织上限。非组织应用继续用本中间件，行为不变。
 func Middleware(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if Matrix() == nil {
+			c.Next()
+			return
+		}
+		if authz.HasCaps(c) || c.GetString(authz.CtxRole) != "" {
 			c.Next()
 			return
 		}
@@ -409,18 +426,14 @@ func Middleware(db *gorm.DB) gin.HandlerFunc {
 		if err != nil {
 			// 解析失败按无权限处理：宁可 403，也不要因为一次数据库抖动放行。
 			logger.Warn("iam: 解析用户 #%d 权限失败，按无权限处理: %v", userID, err)
-			authz.Put(c, "iam", "[]")
+			authz.PutCaps(c, []string{})
 			c.Set("iamCaps", []string{})
 			c.Next()
 			return
 		}
 		c.Set("iamRoles", eff.Roles)
 		c.Set("iamCaps", eff.Caps)
-		raw, err := json.Marshal(eff.Caps)
-		if err != nil {
-			raw = []byte("[]")
-		}
-		authz.Put(c, "iam", string(raw))
+		authz.PutCaps(c, eff.Caps)
 		c.Next()
 	}
 }
@@ -456,47 +469,25 @@ func roleView(m *authz.Matrix, row Role, userCount int64) RoleView {
 // decodeCaps 宽松解析：能力矩阵换过版本后，旧键丢掉、可识别的保留，
 // 不让一条历史数据把整个岗位判成非法。
 func decodeCaps(m *authz.Matrix, raw string) []string {
-	if strings.TrimSpace(raw) == "" {
+	if m == nil {
 		return []string{}
 	}
-	var keys []string
-	if err := json.Unmarshal([]byte(raw), &keys); err != nil {
-		return []string{}
-	}
-	return normalizePermissive(m, keys)
+	return m.Decode(raw)
 }
 
 func normalizePermissive(m *authz.Matrix, in []string) []string {
 	if m == nil {
 		return dedupeStrings(in)
 	}
-	normalized, err := m.Normalize(in)
-	if err == nil {
-		return normalized
-	}
-	keep := make([]string, 0, len(in))
-	for _, raw := range in {
-		key := strings.TrimSpace(raw)
-		if key != "" && m.IsKnown(key) {
-			keep = append(keep, key)
-		}
-	}
-	normalized, _ = m.Normalize(keep)
-	return normalized
+	return m.KeepKnown(in)
 }
 
 func unionCaps(m *authz.Matrix, roles []RoleView) []string {
-	merged := make([]string, 0, len(m.Keys()))
-	seen := map[string]bool{}
+	groups := make([][]string, 0, len(roles))
 	for _, role := range roles {
-		for _, key := range role.Caps {
-			if !seen[key] {
-				seen[key] = true
-				merged = append(merged, key)
-			}
-		}
+		groups = append(groups, role.Caps)
 	}
-	return normalizePermissive(m, merged)
+	return m.Union(groups...)
 }
 
 func roleUserCounts(db *gorm.DB) (map[uint]int64, error) {
@@ -562,14 +553,6 @@ func dedupeStrings(in []string) []string {
 		out = append(out, key)
 	}
 	return out
-}
-
-func isDuplicateError(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "unique") || strings.Contains(message, "duplicate")
 }
 
 func init() {

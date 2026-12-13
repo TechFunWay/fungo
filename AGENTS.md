@@ -129,6 +129,11 @@ apps.Register(apps.App{
   不要自己在业务表上攒「操作历史」再各自开一个查询接口。
 - 搜索的可见性回调 `Spec.Visible` 必填、全员可见要显式 `Public: true`；空间上下文用
   `space.CurrentSpaceOptional`（尽力解析），不要用会 404 的硬守卫，否则单租户应用入口被打死。
+- **组织模式（2026-12-13）**：`core/space` 是组织域（组织 / 部门树 / 岗位 / 成员），业务路由挂
+  `space.OrgScope`（或 `SpaceScope`），角色判断用 `space.RoleFromContext(c)`，不要依赖
+  `authz.CtxRole`（组织模式用 `authz.PutCaps` 写最终能力）。有效权限按「用户覆盖 > 岗位 > 部门继承 > 组织默认」
+  解析，再与组织上限取交集；组织管理员每组织唯一、超级管理员全进程唯一，变更都走移交接口。
+  全局岗位（`core/iam`）只服务非组织应用，同一路由不要同时挂 `iam.Middleware` 与组织守卫。
 - 数据包表档位现在住在 `core/model` 注册表：业务新增表在模块 init（或迁移时机）`model.Register`，
   提示档 `BundleAdvisory`（缺了只 WARN）；硬必备 `BundleRequired` 只留给本应用首日就该有的表——
   否则老备份包恢复会被拒。`backup.RegisterBundle*Table` 是转发注册表的兼容入口。

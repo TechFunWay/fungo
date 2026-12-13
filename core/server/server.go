@@ -129,6 +129,12 @@ func Start() {
 		os.Exit(1)
 	}
 
+	// 超级管理员唯一：老库里可能有多名管理员，所有升级跑完后归一为一名
+	// （只记日志，不阻断启动）。
+	if err := user.NormalizeSuperAdmin(db); err != nil {
+		logger.Warn("归一超级管理员失败（继续启动）: %v", err)
+	}
+
 	if err := sysconfig.InitDefaultConfigs(db); err != nil {
 		fmt.Printf("Failed to init default configs: %v\n", err)
 		os.Exit(1)

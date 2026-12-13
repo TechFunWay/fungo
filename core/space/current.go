@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/TechFunWay/fungo/core/authz"
 	"github.com/TechFunWay/fungo/core/response"
 	"github.com/TechFunWay/fungo/core/sysconfig"
 
@@ -56,15 +55,18 @@ var (
 
 // CurrentSpace 是一次当前空间解析的结果。
 type CurrentSpace struct {
-	SpaceID uint   `json:"space_id"`
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	Role    string `json:"role"`
-	Source  string `json:"source"`
+	SpaceID      uint   `json:"space_id"`
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	Role         string `json:"role"`
+	DepartmentID uint   `json:"department_id"`
+	PositionID   uint   `json:"position_id"`
+	Source       string `json:"source"`
 
-	// perms 是成员自己的显式勾选原文（空串=跟随角色默认）。不对外序列化，
-	// 只给 CurrentSpaceScope 喂 authz，省得再查一次成员表。
-	perms string
+	// Caps / CapSource 是组织模式下解析出的有效权限与来源（super / org_admin /
+	// user / position / department / org）。未配置矩阵时为 nil。
+	Caps      []string `json:"caps,omitempty"`
+	CapSource string   `json:"cap_source,omitempty"`
 }
 
 // SetCurrentSpace 把用户的当前空间记住。spaceID 为 0 表示清除记住的选择。
@@ -78,11 +80,17 @@ func SetCurrentSpace(db *gorm.DB, userID uint, spaceID uint) error {
 	if spaceID == 0 {
 		return sysconfig.UpdateConfig(db, currentSpaceKey, "", userID)
 	}
-	if _, err := GetMemberByUser(db, spaceID, userID); err != nil {
+	// GetMemberByUser 会把已退出的历史行一并取回（复活成员要用），
+	// 但「记住当前空间」必须是在册成员，否则退出后仍能被记住。
+	member, err := GetMemberByUser(db, spaceID, userID)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrNotMember
 		}
 		return err
+	}
+	if member.LeftAt != nil {
+		return ErrNotMember
 	}
 	return sysconfig.UpdateConfig(db, currentSpaceKey, strconv.FormatUint(uint64(spaceID), 10), userID)
 }
@@ -155,6 +163,9 @@ func currentSpaceWithHeader(db *gorm.DB, userID uint, headerValue string, superA
 			}
 			view.Role = RoleAdmin
 			view.Source = SourceHeader
+			if err := fillOrgCaps(db, &view, userID, true); err != nil {
+				return CurrentSpace{}, err
+			}
 			return view, nil
 		}
 		// 非超管的临时切换同样必须查成员身份：头不是通行证。
@@ -165,13 +176,22 @@ func currentSpaceWithHeader(db *gorm.DB, userID uint, headerValue string, superA
 			}
 			return CurrentSpace{}, err
 		}
+		// GetMemberByUser 含已退出的历史行；拿它当成员会把退出前的角色
+		// （甚至 admin）一直沿用下去，等于一条永久越权通道。
+		if member.LeftAt != nil {
+			return CurrentSpace{}, ErrNotMember
+		}
 		view, err := spaceViewOf(db, member.SpaceID)
 		if err != nil {
 			return CurrentSpace{}, err
 		}
 		view.Role = member.Role
-		view.perms = member.Permissions
+		view.DepartmentID = member.DepartmentID
+		view.PositionID = member.PositionID
 		view.Source = SourceHeader
+		if err := fillOrgCaps(db, &view, userID, false); err != nil {
+			return CurrentSpace{}, err
+		}
 		return view, nil
 	}
 
@@ -187,11 +207,39 @@ func currentSpaceWithHeader(db *gorm.DB, userID uint, headerValue string, superA
 	// 读的是 CurrentSpaceID 已经确认过的成员关系，这里只是把角色与显式勾选
 	// 一起取回来给 authz 用；查不到（极端竞态：刚被移出空间）就留空角色，
 	// 由下游守卫按「无角色」失败关闭。
-	if member, err := GetMemberByUser(db, id, userID); err == nil {
+	if member, err := GetMemberByUser(db, id, userID); err == nil && member.LeftAt == nil {
 		view.Role = member.Role
-		view.perms = member.Permissions
+		view.DepartmentID = member.DepartmentID
+		view.PositionID = member.PositionID
+	}
+	if err := fillOrgCaps(db, &view, userID, false); err != nil {
+		return CurrentSpace{}, err
 	}
 	return view, nil
+}
+
+// fillOrgCaps 在已解析出的空间视图上补有效权限。未配置矩阵时保持旧行为
+// （Caps 留空，下游按角色默认判定）。
+func fillOrgCaps(db *gorm.DB, view *CurrentSpace, userID uint, superAdmin bool) error {
+	if Matrix() == nil {
+		return nil
+	}
+	role := ""
+	if superAdmin {
+		role = "admin"
+	}
+	eff, err := ResolveOrgCaps(db, view.SpaceID, userID, role, superAdmin)
+	if err != nil {
+		return err
+	}
+	view.Caps = eff.Caps
+	view.CapSource = eff.Source
+	view.DepartmentID = eff.DepartmentID
+	view.PositionID = eff.PositionID
+	if superAdmin {
+		view.Role = eff.Role
+	}
+	return nil
 }
 
 // spaceViewOf 读空间基础信息。全局 admin 可能并不在成员表里（SpaceScope 把它
@@ -228,13 +276,11 @@ func CurrentSpaceScope(db *gorm.DB) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		role, perms := view.Role, view.perms
-		if role == "" && c.GetString("role") == "admin" {
-			// 全局超管本来就不在成员表里（与 SpaceScope 同一口径）。
-			role = RoleAdmin
+		if err := applyOrgScope(c, db, view.SpaceID); err != nil {
+			writeOrgScopeError(c, err)
+			c.Abort()
+			return
 		}
-		authz.Put(c, role, perms)
-		c.Set(CtxSpaceID, view.SpaceID)
 		c.Set(CtxCurrentSpaceSource, view.Source)
 		c.Next()
 	}
@@ -281,9 +327,9 @@ func CurrentSpaceOptional(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		if view, err := currentSpaceWithHeader(db, userID, c.GetHeader(HeaderSpaceID), c.GetString("role") == "admin"); err == nil {
-			authz.Put(c, view.Role, view.perms)
-			c.Set(CtxSpaceID, view.SpaceID)
-			c.Set(CtxCurrentSpaceSource, view.Source)
+			if err := applyOrgScope(c, db, view.SpaceID); err == nil {
+				c.Set(CtxCurrentSpaceSource, view.Source)
+			}
 		}
 		c.Next()
 	}

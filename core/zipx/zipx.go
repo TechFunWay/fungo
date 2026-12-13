@@ -178,7 +178,14 @@ func (w *Writer) unique(name string) string {
 // 去掉 Windows 盘符/数据流冒号。空名与「.」直接拒绝。
 func SafeName(raw string) (string, error) {
 	name := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
-	name = strings.TrimPrefix(name, "/")
+	if strings.ContainsRune(name, 0) {
+		return "", fmt.Errorf("压缩包内文件名含空字节: %s", raw)
+	}
+	// 绝对路径可能有多个前导斜杠（"//etc/passwd"），剥一个会留下根斜杠；
+	// 解压方按 path.Join 拼目录时会直接越界，这里一律拒绝。
+	if strings.HasPrefix(name, "/") {
+		return "", fmt.Errorf("压缩包内文件名不能是绝对路径: %s", raw)
+	}
 	if name == "" {
 		return "", fmt.Errorf("压缩包内文件名为空")
 	}
@@ -186,7 +193,7 @@ func SafeName(raw string) (string, error) {
 		return "", fmt.Errorf("压缩包内文件名不能含冒号: %s", raw)
 	}
 	clean := path.Clean(name)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
 		return "", fmt.Errorf("压缩包内文件名越界: %s", raw)
 	}
 	return clean, nil

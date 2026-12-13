@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/logger"
 	"github.com/TechFunWay/fungo/core/response"
 
 	"github.com/gin-gonic/gin"
@@ -19,7 +20,7 @@ import (
 // RegisterRoutes 把空间管理路由挂到认证组。路由形状（问答定稿）：
 // 资源一律挂在 /spaces 前缀下，成员操作走 /spaces/:spaceId/members。
 func RegisterRoutes(auth *gin.RouterGroup, db *gorm.DB) {
-	auth.POST("/spaces", handleCreate(db))
+	auth.POST("/spaces", handleCreate(db, TypeFamily))
 	auth.GET("/spaces", handleListMine(db))
 	auth.GET("/spaces/:spaceId/me", SpaceScope(db), handleMyRole(db))
 	auth.GET("/spaces/:spaceId/members", SpaceScope(db), handleMembers(db))
@@ -33,12 +34,15 @@ type createSpaceRequest struct {
 	Type string `json:"type"`
 }
 
-func handleCreate(db *gorm.DB) gin.HandlerFunc {
+func handleCreate(db *gorm.DB, defaultType string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req createSpaceRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			response.ErrorBadRequest(c, "请求体不对")
 			return
+		}
+		if req.Type == "" {
+			req.Type = defaultType
 		}
 		space, err := CreateSpace(db, c.GetUint("userID"), req.Name, req.Type)
 		if err != nil {
@@ -61,9 +65,11 @@ func handleListMine(db *gorm.DB) gin.HandlerFunc {
 }
 
 type inviteRequest struct {
-	UserID   uint   `json:"user_id"`
-	Username string `json:"username"`
-	Role     string `json:"role"`
+	UserID       uint   `json:"user_id"`
+	Username     string `json:"username"`
+	Role         string `json:"role"`
+	DepartmentID uint   `json:"department_id"`
+	PositionID   uint   `json:"position_id"`
 }
 
 func handleInvite(db *gorm.DB) gin.HandlerFunc {
@@ -75,6 +81,11 @@ func handleInvite(db *gorm.DB) gin.HandlerFunc {
 		}
 		if req.Role == "" {
 			req.Role = RoleMember
+		}
+		// 管理者只能拉普通成员：不能借邀请接口造出第二个管理者或管理员。
+		if c.GetString(CtxOrgRole) == RoleManager && (req.Role == RoleAdmin || req.Role == RoleManager) {
+			response.ErrorForbidden(c, "管理者只能邀请普通成员")
+			return
 		}
 		userID := req.UserID
 		if userID == 0 {
@@ -91,22 +102,51 @@ func handleInvite(db *gorm.DB) gin.HandlerFunc {
 			}
 			userID = user.ID
 		}
+		// 先校验部门/岗位归属，避免成员已加进去、归属却被拒的半成功状态。
+		if req.DepartmentID != 0 {
+			if err := ensureDepartment(db, SpaceID(c), req.DepartmentID); err != nil {
+				mapSpaceError(c, err)
+				return
+			}
+		}
+		if req.PositionID != 0 {
+			if err := ensurePosition(db, SpaceID(c), req.PositionID); err != nil {
+				mapSpaceError(c, err)
+				return
+			}
+		}
 		member, err := AddMember(db, SpaceID(c), userID, req.Role)
 		if err != nil {
 			mapSpaceError(c, err)
 			return
 		}
+		if req.DepartmentID != 0 || req.PositionID != 0 {
+			patch := MemberPatch{}
+			if req.DepartmentID != 0 {
+				patch.DepartmentID = &req.DepartmentID
+			}
+			if req.PositionID != 0 {
+				patch.PositionID = &req.PositionID
+			}
+			if member, err = UpdateMember(db, SpaceID(c), member.ID, patch); err != nil {
+				mapSpaceError(c, err)
+				return
+			}
+		}
+		logger.Info("space: 用户 #%d 邀请成员 #%d 加入组织 #%d（角色 %s）", c.GetUint("userID"), member.UserID, SpaceID(c), member.Role)
 		response.Success(c, member)
 	}
 }
 
 type memberPatchRequest struct {
-	Role        *string   `json:"role"`
-	Permissions *string   `json:"permissions"`
-	Nickname    *string   `json:"nickname"`
-	AvatarPath  *string   `json:"avatar_path"`
-	Birthday    *timeOnly `json:"birthday"`
-	Phone       *string   `json:"phone"`
+	Role         *string   `json:"role"`
+	DepartmentID *uint     `json:"department_id"`
+	PositionID   *uint     `json:"position_id"`
+	Permissions  *string   `json:"permissions"`
+	Nickname     *string   `json:"nickname"`
+	AvatarPath   *string   `json:"avatar_path"`
+	Birthday     *timeOnly `json:"birthday"`
+	Phone        *string   `json:"phone"`
 }
 
 // timeOnly 接受 "2006-01-02" 形式的生日。
@@ -137,7 +177,25 @@ func handleUpdateMember(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "请求体不对")
 			return
 		}
-		patch := MemberPatch{Role: req.Role, Permissions: req.Permissions, Nickname: req.Nickname,
+		// 管理者的权限止于普通成员：不能改管理员、不能把别人提成管理者/管理员，
+		// 也不能改「成员单独权限」（那是组织管理员的授权面）。
+		if c.GetString(CtxOrgRole) == RoleManager {
+			if req.Role != nil && (*req.Role == RoleAdmin || *req.Role == RoleManager) {
+				response.ErrorForbidden(c, "管理者不能变更成员角色")
+				return
+			}
+			if req.Permissions != nil {
+				response.ErrorForbidden(c, "管理者不能修改成员单独权限")
+				return
+			}
+			var target SpaceMember
+			if err := db.Where("id = ? AND space_id = ?", memberID, SpaceID(c)).First(&target).Error; err == nil && target.Role == RoleAdmin {
+				response.ErrorForbidden(c, "管理者不能修改组织管理员")
+				return
+			}
+		}
+		patch := MemberPatch{Role: req.Role, DepartmentID: req.DepartmentID, PositionID: req.PositionID,
+			Permissions: req.Permissions, Nickname: req.Nickname,
 			AvatarPath: req.AvatarPath, Phone: req.Phone}
 		if req.Birthday != nil {
 			patch.Birthday = &req.Birthday.Time
@@ -146,6 +204,9 @@ func handleUpdateMember(db *gorm.DB) gin.HandlerFunc {
 		if err != nil {
 			mapSpaceError(c, err)
 			return
+		}
+		if req.Role != nil {
+			logger.Info("space: 用户 #%d 把组织 #%d 的成员 #%d 角色改为 %s", c.GetUint("userID"), SpaceID(c), memberID, *req.Role)
 		}
 		response.Success(c, member)
 	}
@@ -158,10 +219,20 @@ func handleRemoveMember(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "成员 ID 不对")
 			return
 		}
+		// 管理者只能移出普通成员；动其他管理者或管理员必须由组织管理员操作。
+		if c.GetString(CtxOrgRole) == RoleManager {
+			var target SpaceMember
+			if err := db.Where("id = ? AND space_id = ?", memberID, SpaceID(c)).First(&target).Error; err == nil &&
+				target.Role != RoleMember && target.Role != RoleRestricted {
+				response.ErrorForbidden(c, "管理者只能移出普通成员")
+				return
+			}
+		}
 		if err := RemoveMember(db, SpaceID(c), memberID); err != nil {
 			mapSpaceError(c, err)
 			return
 		}
+		logger.Info("space: 用户 #%d 把成员 #%d 移出组织 #%d", c.GetUint("userID"), memberID, SpaceID(c))
 		response.Success(c, nil)
 	}
 }
@@ -194,6 +265,20 @@ func mapSpaceError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrLastAdmin):
 		response.Error(c, http.StatusUnprocessableEntity, CodeLastAdmin, ErrLastAdmin.Error())
+	case errors.Is(err, ErrOrgAdminExists):
+		response.Error(c, http.StatusConflict, response.CodeConflict, ErrOrgAdminExists.Error())
+	case errors.Is(err, ErrMultiOrgDisabled), errors.Is(err, ErrMultiOrgInUse):
+		response.Error(c, http.StatusConflict, response.CodeConflict, err.Error())
+	case errors.Is(err, ErrDepartmentNotFound), errors.Is(err, ErrPositionNotFound):
+		response.ErrorNotFound(c, err.Error())
+	case errors.Is(err, ErrDepartmentInUse), errors.Is(err, ErrPositionInUse),
+		errors.Is(err, ErrPositionExists), errors.Is(err, ErrDepartmentExists):
+		response.Error(c, http.StatusConflict, response.CodeConflict, err.Error())
+	case errors.Is(err, ErrDepartmentCycle), errors.Is(err, ErrDepartmentTooDeep),
+		errors.Is(err, ErrInvalidInput), errors.Is(err, ErrInvalidCaps):
+		response.ErrorBadRequest(c, err.Error())
+	case errors.Is(err, ErrOrgNotConfigured):
+		response.Error(c, http.StatusServiceUnavailable, response.CodeServiceUnavailable, err.Error())
 	case errors.Is(err, ErrSpaceNotFound):
 		response.ErrorNotFound(c, ErrSpaceNotFound.Error())
 	case errors.Is(err, ErrAlreadyInSpace):
@@ -205,7 +290,9 @@ func mapSpaceError(c *gin.Context, err error) {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		response.ErrorNotFound(c, "对象不存在")
 	default:
-		response.ErrorInternal(c, err.Error())
+		// 非哨兵错误一律不回显原文：数据库错误可能带表名、列名或 SQL 片段。
+		logger.Error("空间操作失败: %v", err)
+		response.ErrorInternal(c, "操作失败，请稍后重试")
 	}
 }
 

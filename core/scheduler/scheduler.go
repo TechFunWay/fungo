@@ -33,13 +33,35 @@ type Job struct {
 	Run        func()
 }
 
-var registered []Job
+var (
+	mu         sync.Mutex
+	registered []Job
+)
 
 // Register adds a job. Call from init() before the server starts.
-func Register(j Job) { registered = append(registered, j) }
+//
+// 同名任务只保留第一次登记：双入口会建两套路由、可插拔件的 Mount 会执行
+// 两次，若任务按次追加，清理/重试任务就会在进程里跑两遍。
+func Register(j Job) {
+	mu.Lock()
+	defer mu.Unlock()
+	if j.Name != "" {
+		for i := range registered {
+			if registered[i].Name == j.Name {
+				logger.Warn("scheduler: job %q 重复登记，保留首次登记", j.Name)
+				return
+			}
+		}
+	}
+	registered = append(registered, j)
+}
 
 // All returns the registered jobs (useful for tests/introspection).
-func All() []Job { return append([]Job(nil), registered...) }
+func All() []Job {
+	mu.Lock()
+	defer mu.Unlock()
+	return append([]Job(nil), registered...)
+}
 
 type Scheduler struct {
 	stop     chan struct{}
@@ -49,11 +71,12 @@ type Scheduler struct {
 // Start launches every registered job in its own goroutine.
 func Start() *Scheduler {
 	s := &Scheduler{stop: make(chan struct{})}
-	for _, j := range registered {
+	jobs := All()
+	for _, j := range jobs {
 		go s.run(j)
 	}
-	if len(registered) > 0 {
-		logger.Info("scheduler: started %d job(s)", len(registered))
+	if len(jobs) > 0 {
+		logger.Info("scheduler: started %d job(s)", len(jobs))
 	}
 	return s
 }

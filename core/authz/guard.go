@@ -12,6 +12,10 @@ const (
 	CtxRole = "authzRole"
 	// CtxPerms 显式勾选的 JSON 原文（字符串；空串表示跟随角色默认）。
 	CtxPerms = "authzPerms"
+	// CtxCaps 是已经解析好的最终能力集合（[]string）。与 CtxRole/CtxPerms 不同，
+	// 它表示「上游已经算完，下游不要再按角色默认猜」——组织模式与 iam 都走它，
+	// 避免用假角色名（"org"/"iam"）去骗过角色默认。
+	CtxCaps = "authzCaps"
 )
 
 // Put 供应用侧中间件写入上下文（集中键名防拼错）。
@@ -20,9 +24,44 @@ func Put(c *gin.Context, role, permsRaw string) {
 	c.Set(CtxPerms, permsRaw)
 }
 
-// AllowedFor 按 gin 上下文判定单个能力格。上下文缺 role 时按空角色处理
-// （非超管即拒绝）——路由忘了挂解析中间件必须失败关闭，不能放行。
+// PutCaps 写入已解析的最终能力。空集合也会被记成「显式空」，
+// 下游不会再回落到角色默认。
+func PutCaps(c *gin.Context, caps []string) {
+	c.Set(CtxCaps, append([]string{}, caps...))
+}
+
+// CapsFromContext 读取已解析的最终能力；ok=false 表示上游没算过。
+func CapsFromContext(c *gin.Context) ([]string, bool) {
+	value, exists := c.Get(CtxCaps)
+	if !exists {
+		return nil, false
+	}
+	caps, ok := value.([]string)
+	if !ok {
+		return nil, false
+	}
+	return caps, true
+}
+
+// HasCaps 报告上游是否已经写入最终能力。
+func HasCaps(c *gin.Context) bool {
+	_, ok := CapsFromContext(c)
+	return ok
+}
+
+// AllowedFor 按 gin 上下文判定单个能力格。
+// 优先级：上游已解析的最终能力 > 超管角色 > 显式勾选 > 角色默认。
+// 上下文什么都没有时按空角色处理（非超管即拒绝）——路由忘了挂解析中间件
+// 必须失败关闭，不能放行。
 func (m *Matrix) AllowedFor(c *gin.Context, key string) bool {
+	if caps, ok := CapsFromContext(c); ok {
+		for _, k := range caps {
+			if k == key {
+				return true
+			}
+		}
+		return false
+	}
 	role := c.GetString(CtxRole)
 	if m.superRoles[role] {
 		return true
@@ -69,6 +108,9 @@ func (m *Matrix) RequireAll(keys ...string) gin.HandlerFunc {
 
 // Effective 返回上下文的最终勾选集（权威顺序），供「我的权限」接口与界面回显。
 func (m *Matrix) Effective(c *gin.Context) []string {
+	if caps, ok := CapsFromContext(c); ok {
+		return append([]string(nil), caps...)
+	}
 	role := c.GetString(CtxRole)
 	if m.superRoles[role] {
 		return m.Keys()

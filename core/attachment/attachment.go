@@ -332,11 +332,15 @@ func RegisterRoutes(group *gin.RouterGroup, db *gorm.DB, opts Options) {
 }
 
 func handleUpload(db *gorm.DB, opts Options) gin.HandlerFunc {
+	maxRequest := opts.MaxSize + (1 << 20)
 	return func(c *gin.Context) {
 		if opts.UploadDir == "" {
 			response.ErrorInternal(c, ErrUploadDirMissing.Error())
 			return
 		}
+		// 先限请求体再解析表单：multipart 会被框架先落临时文件，
+		// 等 SaveFile 再判大小，磁盘可能已经被超大数据包写满。
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxRequest)
 		ownerType := strings.TrimSpace(c.PostForm("owner_type"))
 		ownerID, err := parseUint(c.PostForm("owner_id"))
 		if err != nil || ownerType == "" || ownerID == 0 {

@@ -6,6 +6,26 @@ import (
 	"time"
 )
 
+// 同名任务只保留第一次登记：双入口下 Mount 会执行两次，任务不能跟着跑两遍。
+func TestRegisterDeduplicatesByName(t *testing.T) {
+	mu.Lock()
+	registered = nil
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		registered = nil
+		mu.Unlock()
+	})
+
+	Register(Job{Name: "dup", Interval: time.Hour, Run: func() {}})
+	Register(Job{Name: "dup", Interval: time.Hour, Run: func() {}})
+	Register(Job{Name: "other", Interval: time.Hour, Run: func() {}})
+
+	if got := len(All()); got != 2 {
+		t.Fatalf("同名任务应去重，实际登记 %d 个", got)
+	}
+}
+
 func TestStopIsIdempotent(t *testing.T) {
 	s := &Scheduler{stop: make(chan struct{})}
 	s.Stop()

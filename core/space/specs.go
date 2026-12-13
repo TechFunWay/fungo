@@ -8,6 +8,8 @@ import "github.com/TechFunWay/fungo/core/model"
 // 老备份包缺失只 WARN 不拦恢复。
 
 func init() {
-	model.Register(model.Spec{Table: "spaces", Owner: "space", Bundle: model.BundleAdvisory, Comment: "空间域"})
-	model.Register(model.Spec{Table: "space_members", Owner: "space", Bundle: model.BundleAdvisory, Comment: "空间成员"})
+	model.Register(model.Spec{Table: "spaces", Owner: "space", Bundle: model.BundleAdvisory, Comment: "空间/组织"})
+	model.Register(model.Spec{Table: "space_members", Owner: "space", Bundle: model.BundleAdvisory, Comment: "空间/组织成员"})
+	model.Register(model.Spec{Table: "space_departments", Owner: "space", Bundle: model.BundleAdvisory, Comment: "组织部门"})
+	model.Register(model.Spec{Table: "space_positions", Owner: "space", Bundle: model.BundleAdvisory, Comment: "组织岗位"})
 }

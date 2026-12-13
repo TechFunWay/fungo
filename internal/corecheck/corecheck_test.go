@@ -87,6 +87,22 @@ func TestAssemblyBudget(t *testing.T) {
 	}
 }
 
+// 预算不只是打印数字：超限必须变成 make boundary 的失败。
+func TestBudgetProblemsFlagOverLimit(t *testing.T) {
+	if got := BudgetProblems(1, 1, 1, 1); len(got) != 0 {
+		t.Fatalf("未超限不应有问题: %+v", got)
+	}
+	got := BudgetProblems(
+		Budget.MaxServerKits+1,
+		Budget.MaxServerThirdParty+1,
+		Budget.MaxPresetKits+1,
+		Budget.MaxPresetThirdParty+1,
+	)
+	if len(got) != 4 {
+		t.Fatalf("四项都超限应报 4 条，实际 %d: %+v", len(got), got)
+	}
+}
+
 // 治理表自身必须自洽：白名单里的件都得已登记、且严格更底层。
 func TestRegistryTableIsSelfConsistent(t *testing.T) {
 	seen := map[string]bool{}

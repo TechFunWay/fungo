@@ -60,13 +60,17 @@ func main() {
 	problems = append(problems, corecheck.RawBusinessCodeHits(files)...)
 	problems = append(problems, corecheck.DialectLiteralHits(files)...)
 	problems = append(problems, corecheck.ReservedColumnHits(files)...)
-	if len(problems) == 0 {
+	budget := corecheck.BudgetProblems(serverKits, serverThird, presetKits, presetThird)
+	if len(problems) == 0 && len(budget) == 0 {
 		fmt.Println("\n治理检查：全部通过")
 		return
 	}
-	fmt.Printf("\n治理检查：%d 处违规\n", len(problems))
+	fmt.Printf("\n治理检查：%d 处违规\n", len(problems)+len(budget))
 	for _, p := range problems {
 		fmt.Printf("  - core/%s：%s\n", p.Pkg, p.Reason)
+	}
+	for _, p := range budget {
+		fmt.Printf("  - %s：%s\n", p.Pkg, p.Reason)
 	}
 	os.Exit(1)
 }

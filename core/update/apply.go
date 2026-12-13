@@ -440,6 +440,9 @@ func Apply(lookup ConfigLookup, dataDir string, auto bool) error {
 	if err != nil {
 		return failProgress(err)
 	}
+	if err := safeAssetName(asset.Name); err != nil {
+		return failProgress(fmt.Errorf("发行版资产名不合法：%w", err))
+	}
 	setProgress(func(p *Progress) {
 		p.ToVersion, p.Source, p.Asset = normalizeVersion(rel.Tag), rel.Source, asset.Name
 		p.Stage = fmt.Sprintf("发现新版本 %s（%s），开始下载 %s", rel.Tag, rel.Source, asset.Name)

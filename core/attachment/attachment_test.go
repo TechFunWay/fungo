@@ -270,6 +270,42 @@ func TestUploadRoute(t *testing.T) {
 	}
 }
 
+// 附件上传必须在解析表单前就限制请求体：否则超大 multipart 会被框架先落临时盘，
+// 等 SaveFile 再判大小已经晚了。
+func TestUploadRejectsOversizeBody(t *testing.T) {
+	db, dir := newAttachmentEnv(t)
+	opts := Options{UploadDir: dir, MaxSize: 1 << 10}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	api := r.Group("/api")
+	api.Use(func(c *gin.Context) {
+		c.Set("userID", uint(1))
+		c.Next()
+	})
+	RegisterRoutes(api, db, opts)
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	writer.WriteField("owner_type", "bill")
+	writer.WriteField("owner_id", "1")
+	part, _ := writer.CreateFormFile("file", "big.bin")
+	part.Write(bytes.Repeat([]byte("x"), 2<<20)) // 2 MiB，超过 1 KiB 上限 + 1 MiB 余量
+	writer.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/attachments", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("超大请求体应回 400，实际 %d %s", w.Code, w.Body.String())
+	}
+	var count int64
+	db.Model(&Attachment{}).Count(&count)
+	if count != 0 {
+		t.Fatalf("被拒的上传不应落库，实际 %d 行", count)
+	}
+}
+
 func TestPathHelpers(t *testing.T) {
 	cases := []string{"/uploads/2026/12/13/a.txt", "2026/12/13/a.txt", "/2026/12/13/a.txt"}
 	for _, raw := range cases {

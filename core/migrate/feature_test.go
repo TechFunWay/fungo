@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -64,6 +65,16 @@ func TestAdminAPIFlow(t *testing.T) {
 	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/admin/migrate/run", strings.NewReader(`{"driver":"sqlite","dsn":"x.db","confirm":"MIGRATE"}`)))
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "备份") {
 		t.Fatalf("sqlite 目标应引导到备份恢复: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// 目标驱动必须归一化后再判：大小写、首尾空格、空串都不能绕过
+// 「目标不能是 sqlite」，否则驱动回落会把整库写进任意可写的 SQLite 路径。
+func TestOpenTargetRejectsSQLiteAliases(t *testing.T) {
+	for _, driver := range []string{"sqlite", "SQLite", "  sqlite  ", ""} {
+		if _, err := openTarget(targetRequest{Driver: driver, DSN: filepath.Join(t.TempDir(), "x.db")}); err == nil {
+			t.Fatalf("driver %q 应被拒绝", driver)
+		}
 	}
 }
 

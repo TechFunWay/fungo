@@ -22,7 +22,7 @@
 "use strict"
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { extname, join, relative, resolve } from 'node:path'
+import { extname, basename, join, relative, resolve } from 'node:path'
 /**
  * 阈值来自 web/control-sizes.js（与模板共用一份数字）。
  * 这里用动态 import 兜底：应用侧常把本脚本单独复制成一份，那时相对路径找不到 control-sizes，
@@ -662,7 +662,7 @@ export function run(targets, cwd = process.cwd()) {
   }
   const findings = []
   for (const file of files) {
-    if (SKIPPED_BASENAMES.test(file)) continue
+    if (SKIPPED_BASENAMES.test(basename(file))) continue
     findings.push(...checkFile(file, cwd))
   }
   return { files, findings }
@@ -725,10 +725,13 @@ export function main(argv, cwd = process.cwd()) {
     return result.findings.length ? 1 : 0
   }
   if (!result.findings.length) {
-    process.stdout.write("前端规范检查通过：扫描 " + result.files.length + " 个文件，无命中\n")
     if (!result.files.length) {
-      process.stderr.write("提示：没扫到任何源码文件，检查目标路径是否写错（当前：" + targets.join(" ") + "）\n")
+      // 路径写错、目录不存在、目标里没有可扫描的源码：都是「门禁没跑起来」，
+      // 不能报成功——应用 CI 会把一次空跑当成通过，规则等于没有。
+      process.stderr.write("扫描失败：目标里没有可扫描的前端源码（当前：" + targets.join(" ") + "），请检查路径\n")
+      return 2
     }
+    process.stdout.write("前端规范检查通过：扫描 " + result.files.length + " 个文件，无命中\n")
     return 0
   }
   const byRule = new Map()

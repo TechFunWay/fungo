@@ -92,7 +92,7 @@ func TestSafeName(t *testing.T) {
 	if err != nil || ok != "dir/文件.txt" {
 		t.Fatalf("safe = %q %v", ok, err)
 	}
-	for _, bad := range []string{"", "..", "../x", "/../x", "a/../../b", "C:/x", "a:b"} {
+	for _, bad := range []string{"", "..", "../x", "/../x", "a/../../b", "C:/x", "a:b", "//etc/passwd", "/etc/passwd", "a\x00b"} {
 		if _, err := SafeName(bad); err == nil {
 			t.Fatalf("SafeName(%q) should fail", bad)
 		}

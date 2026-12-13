@@ -404,15 +404,20 @@ func init() {
 		ID:   "task",
 		Name: "异步任务",
 		Mount: func(ctx *feature.Context) {
-			m := NewManager(ctx.DB, ctx.DataDir, Options{})
-			setManager(m)
-			m.Start()
+			// 双入口会给直连与网关各建一套路由，Mount 因此执行两次；
+			// 任务管理器与清理任务只能有一份，已有管理器时只补挂路由。
+			m := currentManager()
+			if m == nil {
+				m = NewManager(ctx.DB, ctx.DataDir, Options{})
+				setManager(m)
+				m.Start()
+				scheduler.Register(scheduler.Job{
+					Name:  "task_cleanup",
+					Daily: "04:10",
+					Run:   func() { cleanup(ctx.DB, m.dir, m.opts.Retention) },
+				})
+			}
 			RegisterRoutes(ctx.Auth, ctx.DB, m)
-			scheduler.Register(scheduler.Job{
-				Name:  "task_cleanup",
-				Daily: "04:10",
-				Run:   func() { cleanup(ctx.DB, m.dir, m.opts.Retention) },
-			})
 		},
 		Shutdown: func(ctx *feature.Context) {
 			if m := currentManager(); m != nil {

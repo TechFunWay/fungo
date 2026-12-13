@@ -12,6 +12,7 @@ package money
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -116,6 +117,9 @@ func Allocate(total int64, weights []int64) ([]int64, error) {
 	sign := int64(1)
 	absTotal := total
 	if absTotal < 0 {
+		if absTotal == math.MinInt64 {
+			return nil, fmt.Errorf("分摊金额超出可表示范围")
+		}
 		sign = -1
 		absTotal = -absTotal
 	}
@@ -229,22 +233,14 @@ func Parse(raw string) (int64, error) {
 
 // Format 把分格式化成「1234.56」，负数保留符号。
 func Format(cents int64) string {
-	sign := ""
-	if cents < 0 {
-		sign = "-"
-		cents = -cents
-	}
-	return fmt.Sprintf("%s%d.%02d", sign, cents/100, cents%100)
+	sign, abs := magnitude(cents)
+	return fmt.Sprintf("%s%d.%02d", sign, abs/100, abs%100)
 }
 
 // FormatThousands 在 Format 基础上给整数部分加千分位：1,234.56。
 func FormatThousands(cents int64) string {
-	sign := ""
-	if cents < 0 {
-		sign = "-"
-		cents = -cents
-	}
-	whole := strconv.FormatInt(cents/100, 10)
+	sign, abs := magnitude(cents)
+	whole := strconv.FormatUint(abs/100, 10)
 	var b strings.Builder
 	for i, r := range whole {
 		if i > 0 && (len(whole)-i)%3 == 0 {
@@ -252,5 +248,14 @@ func FormatThousands(cents int64) string {
 		}
 		b.WriteRune(r)
 	}
-	return fmt.Sprintf("%s%s.%02d", sign, b.String(), cents%100)
+	return fmt.Sprintf("%s%s.%02d", sign, b.String(), abs%100)
+}
+
+// magnitude 拆出符号与绝对值。负数取绝对值走无符号运算，
+// 否则 math.MinInt64 取负会溢出成自身，格式化会输出「….-08」这种非法金额。
+func magnitude(cents int64) (string, uint64) {
+	if cents < 0 {
+		return "-", -uint64(cents)
+	}
+	return "", uint64(cents)
 }
