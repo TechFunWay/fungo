@@ -33,7 +33,8 @@ const (
 func init() {
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key: ModeKey, Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeBool,
-		Group: "维护", Sort: 100, Label: "维护模式",
+		Default: "false",
+		Group:   "维护", Sort: 100, Label: "维护模式",
 		Description: "开启后除管理员与健康检查/登录外，业务接口一律返回 503",
 	})
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{

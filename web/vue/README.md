@@ -34,7 +34,8 @@
 | `CapsMatrix.vue` | 本轮新增 | 能力矩阵的唯一实现：按模块分组勾选 + 模块全选，`v-model` 直接收 `string[]`（与后端 `caps` 同形）；组织上限、部门、岗位、成员单独权限都用它，不再各抄一份 |
 | `UserPermission.vue` | 本轮新增 | 配套 `core/iam` 的管理页：用户列表（含岗位）+ 岗位增删改 + 权限矩阵 + 分配岗位；依赖上面 8 个组件，复制到 `web/src/views/` |
 | `OrgPermission.vue` | 本轮新增 | 配套 `core/space` 组织模式：组织选择、组织权限上限、部门树、岗位、成员四层授权、移交组织管理员、多组织开关（仅超级管理员）；非管理员自动收起写入口，矩阵未配置时仍可管成员与部门；依赖上面 9 个组件，复制到 `web/src/views/` |
-| `ConfigSettings.vue` | 本轮新增 | 按后端返回的 `groups` 分区渲染配置页，`source="business"` 接 `/api/business-configs`、`source="system"` 接 `/api/configs/meta`；支持 text/switch/number/select/multiselect/json，改动后才出现吸底保存条；依赖 PageHeader / EmptyState / TextField / SelectField，复制到 `web/src/views/` |
+| `AppNav.vue` | 本轮新增 | 接口驱动的导航：渲染 `GET /api/menus` 的菜单树（分组标题 + 叶子链接、`current` 高亮）；`#link` 插槽可换 vue-router 的 `RouterLink`，`#icon` 接自有图标；配合 `web/menu.js`（`can` / `canAll`）与 `web/menu-vue.js`（`v-can` 指令） |
+| `ConfigSettings.vue` | 本轮新增 | 按后端返回的 `groups` 分区渲染配置页，`source="business"` 接 `/api/business-configs`、`source="system"` 接 `/api/configs/meta`；支持 text/switch/number/select/multiselect/json，JSON 的 fixed/hybrid 渲染字段表单并支持增删动态键；改动后才出现吸底保存条；依赖 PageHeader / EmptyState / TextField / SelectField，复制到 `web/src/views/` |
 
 ## CSS 变量约定
 

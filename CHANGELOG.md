@@ -14,6 +14,45 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 菜单树与按钮级守卫（core/menu / web）
+
+- **`core/menu`**：`Register` 在代码里声明菜单（父子、路由、图标、排序、能力键、所属模块），
+  启动时 `Validate` 检查父级存在、父子成环、能力键是否已在 `authz` 矩阵登记；
+  `GET /api/menus` 按「当前用户能力 + 模块可用性（`apps.Unavailable`）+ `menu_hidden` 配置」
+  过滤后返回，父级不可见时整棵子树一起消失。
+- **不建菜单表**：菜单是能力矩阵与模块开关的展示投影，键与结构仍写在代码里；
+  管理员通过授权页勾能力、通过系统配置 `menu_hidden`（逗号分隔 ID）隐藏整块菜单。
+- **前端件**：`web/menu.js`（`normalizeMenus` / `can` / `canAll` / `findMenuByPath`）、
+  `web/menu-vue.js`（`installCan` 注册 `v-can`，能力异步加载后可恢复）、
+  `AppNav.vue`（接口驱动导航，`#link` 插槽可换 `RouterLink`）。
+- **装配预算**：`core/server` 常驻件 23 → 25（menu + authz），上限随实测调到 27，
+  理由是导航必须按当前用户能力过滤，不能再让每个应用各写一套。
+
+### JSON 配置支持固定字段与动态键（core/sysconfig / web/vue）
+
+- **系统配置的 JSON 结构**：`TypeJSON` 增加 `JSONMode`（`fixed` / `dynamic` / `hybrid`）与
+  `JSONFields`（`key` / `label` / `type` / `options` / `default` / `readonly` / `unit` / `min` / `max`）。
+  `fixed` 只允许声明字段、`hybrid` 固定字段之外可按 key 语法新增动态键、`dynamic` 任意对象；
+  只读字段必须等于默认值，写不进去。
+- **注册期校验**：JSON 模式、字段 key、字段类型、字段默认值写错直接在 `RegisterConfig` panic，
+  不会等到管理员打开页面才暴露。
+- **页面按结构渲染**：`ConfigSettings.vue` 对 `fixed` / `hybrid` 渲染字段表单（整行展开，
+  文本 / 开关 / 整数 / 单选各用对应控件，只读字段给标记），`hybrid` 可增删动态键值，
+  `dynamic` 保留原始 JSON 文本域；业务配置沿用已有的 `options.mode` / `options.fields`。
+
+### 系统配置补齐多选与 JSON 类型（core/sysconfig）
+
+- **类型对齐业务配置**：新增 `TypeMultiselect`（候选项多选，落库 JSON 数组）与 `TypeJSON`
+  （对象，落库紧凑 JSON 文本）；整数类型新增 `Min` / `Max` 约束。系统配置与业务配置现在都覆盖
+  文本 / 开关 / 整数（数字）/ 单选 / 多选 / JSON 六种类型。
+- **写库前规范化**：新增 `sysconfig.Normalize`，PUT 与默认值写入都先走它——开关只认
+  `true`/`false`、整数落标准形式（`007` → `7`）、多选去重并按候选项顺序落库、JSON 去掉多余空白；
+  非法值 400 且不落库，错误文案改为中文（带配置名）。
+- **默认值也校验**：`InitDefaultConfigs` 先规范化再补种，注册时写错默认值会在启动阶段暴露。
+  顺带修正两处漏写默认值的开关（`maintenance_mode` 补 `false`、`org_multi_enabled` 补 `true`，
+  与既有运行语义一致）。
+- **接口**：`ConfigMeta` 增加 `min` / `max`，配置页据此做数字范围校验；`items` 结构不变。
+
 ### 配置分组与分组清单（core/sysconfig / core/businessconfig / web/vue）
 
 - **分组即类型**：系统配置与业务配置的 `Group` 统一为**中文显示名**（基础 / 访问 / 外观 /

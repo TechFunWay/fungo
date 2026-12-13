@@ -32,7 +32,13 @@ func InitDefaultConfigs(db *gorm.DB) error {
 				return err
 			}
 		}
-		row := database.SystemConfig{UserID: 0, Key: def.Key, Value: value, Public: def.Public}
+		// 默认值也按类型规范化：多选/JSON 等类型注册时写错默认值要在这里暴露，
+		// 而不是等管理员打开页面看到一个存不进库的初始值。
+		normalized, err := Normalize(def, value)
+		if err != nil {
+			return fmt.Errorf("sysconfig: 配置 %q 的默认值不合法: %w", def.Key, err)
+		}
+		row := database.SystemConfig{UserID: 0, Key: def.Key, Value: normalized, Public: def.Public}
 		if err := db.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "user_id"}, {Name: "key"}},
 			DoNothing: true,
@@ -106,17 +112,21 @@ func UpdateConfig(db *gorm.DB, key string, value string, userID uint) error {
 // ConfigMeta is the API view of a registered config definition joined with
 // its effective value.
 type ConfigMeta struct {
-	Key         string    `json:"key"`
-	Scope       Scope     `json:"scope"`
-	Type        ValueType `json:"type"`
-	Value       string    `json:"value"`
-	Default     string    `json:"default"`
-	Public      bool      `json:"public"`
-	Group       string    `json:"group"`
-	Sort        int       `json:"sort"`
-	Label       string    `json:"label"`
-	Description string    `json:"description"`
-	Options     []string  `json:"options,omitempty"`
+	Key         string      `json:"key"`
+	Scope       Scope       `json:"scope"`
+	Type        ValueType   `json:"type"`
+	Value       string      `json:"value"`
+	Default     string      `json:"default"`
+	Public      bool        `json:"public"`
+	Group       string      `json:"group"`
+	Sort        int         `json:"sort"`
+	Label       string      `json:"label"`
+	Description string      `json:"description"`
+	Options     []string    `json:"options,omitempty"`
+	Min         *int        `json:"min,omitempty"`
+	Max         *int        `json:"max,omitempty"`
+	JSONMode    string      `json:"json_mode,omitempty"`
+	JSONFields  []JSONField `json:"json_fields,omitempty"`
 }
 
 // ConfigGroup 是配置分组的展示信息：分组名 + 组内条目数。
@@ -161,5 +171,9 @@ func buildConfigMeta(def ConfigDef, value string) ConfigMeta {
 		Label:       def.Label,
 		Description: def.Description,
 		Options:     def.Options,
+		Min:         def.Min,
+		Max:         def.Max,
+		JSONMode:    def.JSONMode,
+		JSONFields:  def.JSONFields,
 	}
 }

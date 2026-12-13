@@ -64,7 +64,12 @@
           <span class="af-cfg-group__count">{{ group.items.length }} 项</span>
         </header>
 
-        <div v-for="item in group.items" :key="item.key" class="af-cfg-row" :class="{ 'is-dirty': isDirty(item) }">
+        <div
+          v-for="item in group.items"
+          :key="item.key"
+          class="af-cfg-row"
+          :class="{ 'is-dirty': isDirty(item), 'is-wide': isJsonForm(item) }"
+        >
           <div class="af-cfg-row__main">
             <div class="af-cfg-row__title">
               <span class="af-cfg-row__name">{{ item.name }}</span>
@@ -126,14 +131,89 @@
             </div>
 
             <textarea
-              v-else
+              v-else-if="item.json && item.json.mode === 'dynamic'"
               class="af-cfg-json"
               rows="5"
               spellcheck="false"
               :aria-label="item.name"
-              :value="item.draft"
-              @input="onJsonInput(item, $event)"
+              :value="item.json.text"
+              @input="setJsonText(item, ($event.target as HTMLTextAreaElement).value)"
             />
+
+            <!-- 固定 / 混合 JSON：字段按类型渲染成控件，混合模式另加动态键值 -->
+            <div v-else-if="item.json" class="af-json-form">
+              <div class="af-json-fields">
+                <div v-for="field in item.json.fields" :key="field.key" class="af-json-field">
+                  <div class="af-json-field__head">
+                    <span class="af-json-field__label">{{ field.label }}</span>
+                    <code class="af-json-field__key">{{ field.key }}</code>
+                    <span v-if="field.readonly" class="af-json-field__badge">只读</span>
+                  </div>
+                  <span v-if="field.readonly" class="af-json-field__value">
+                    {{ displayJsonScalar(field.fallback) }}
+                  </span>
+                  <button
+                    v-else-if="field.kind === 'switch'"
+                    type="button"
+                    class="af-switch"
+                    role="switch"
+                    :aria-checked="!!(item.json.bools[field.key])"
+                    :aria-label="field.label"
+                    @click="toggleJsonField(item, field)"
+                  >
+                    <span class="af-switch__knob" />
+                  </button>
+                  <SelectField
+                    v-else-if="field.kind === 'select'"
+                    :model-value="jsonFieldText(item, field)"
+                    :options="field.options"
+                    @update:model-value="setJsonFieldText(item, field, $event)"
+                  />
+                  <TextField
+                    v-else
+                    :model-value="jsonFieldText(item, field)"
+                    :type="field.kind === 'number' ? 'number' : 'text'"
+                    :inputmode="field.kind === 'number' ? 'decimal' : 'text'"
+                    @update:model-value="setJsonFieldText(item, field, $event)"
+                  >
+                    <template v-if="field.unit" #suffix>
+                      <span class="af-cfg-unit">{{ field.unit }}</span>
+                    </template>
+                  </TextField>
+                </div>
+              </div>
+
+              <div v-if="item.json.mode === 'hybrid'" class="af-json-rows">
+                <div class="af-json-rows__head">
+                  <span class="af-json-rows__title">动态键值</span>
+                  <button type="button" class="af-btn af-btn--link" @click="addJsonRow(item)">添加键值</button>
+                </div>
+                <div v-for="row in item.json.rows" :key="row.id" class="af-json-row">
+                  <TextField
+                    :model-value="row.key"
+                    placeholder="键，如 shop_id"
+                    @update:model-value="setJsonRow(item, row, $event, row.value)"
+                  />
+                  <TextField
+                    :model-value="row.value"
+                    placeholder="值，支持 JSON 字面量"
+                    @update:model-value="setJsonRow(item, row, row.key, $event)"
+                  />
+                  <button
+                    type="button"
+                    class="af-json-row__remove"
+                    :aria-label="'删除动态键 ' + (row.key || '未命名')"
+                    @click="removeJsonRow(item, row.id)"
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                      stroke-linecap="round" aria-hidden="true">
+                      <path d="M6 18 18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                </div>
+                <p v-if="!item.json.rows.length" class="af-cfg-muted">暂无动态键值，可添加自定义字段。</p>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -184,7 +264,46 @@ interface ConfigItem {
   unit: string
   min?: number
   max?: number
+  /** 只有 kind === 'json' 才有：fixed/hybrid 用字段表单，dynamic 用文本域。 */
+  json?: JsonState
   error: string
+}
+
+interface JsonFieldView {
+  key: string
+  label: string
+  kind: Kind
+  options: ConfigOption[]
+  fallback: unknown
+  readonly: boolean
+  unit: string
+  min?: number
+  max?: number
+}
+
+interface JsonState {
+  mode: 'fixed' | 'dynamic' | 'hybrid'
+  fields: JsonFieldView[]
+  /** 文本 / 数字 / 单选字段的编辑文本，键是字段 key。 */
+  drafts: Record<string, string>
+  /** 开关字段的当前值。 */
+  bools: Record<string, boolean>
+  /** dynamic 模式的原始 JSON 文本。 */
+  text: string
+  /** hybrid 模式新增的动态键值。 */
+  rows: Array<{ id: number; key: string; value: string }>
+}
+
+interface BusinessField {
+  key: string
+  label: string
+  type: string
+  options?: ConfigOption[]
+  default?: unknown
+  readonly?: boolean
+  unit?: string
+  min?: number
+  max?: number
 }
 
 interface BusinessItem {
@@ -199,7 +318,21 @@ interface BusinessItem {
     unit?: string
     min?: number
     max?: number
+    mode?: string
+    fields?: BusinessField[]
   } | null
+}
+
+interface SystemField {
+  key: string
+  label: string
+  type: string
+  options?: string[] | null
+  default: string
+  readonly?: boolean
+  unit?: string
+  min?: number | null
+  max?: number | null
 }
 
 interface SystemMeta {
@@ -210,6 +343,10 @@ interface SystemMeta {
   description: string
   value: string
   options?: string[] | null
+  min?: number | null
+  max?: number | null
+  json_mode?: string
+  json_fields?: SystemField[] | null
 }
 
 const props = withDefaults(defineProps<{
@@ -293,6 +430,11 @@ function isDirty(item: ConfigItem) {
   return item.draft !== item.initial
 }
 
+/** 固定/混合 JSON 用字段表单，占满整行；dynamic 仍用右侧文本域。 */
+function isJsonForm(item: ConfigItem) {
+  return item.kind === 'json' && !!item.json && item.json.mode !== 'dynamic'
+}
+
 function kindOf(type: string): Kind {
   switch (type) {
     case 'switch':
@@ -313,14 +455,106 @@ function kindOf(type: string): Kind {
   }
 }
 
+let rowSequence = 0
+
+/** 业务配置的字段默认值是 JSON 字面量，系统配置的是「装着 JSON 字面量的字符串」。 */
+function parseFieldDefault(raw: unknown): unknown {
+  if (typeof raw !== 'string') return raw
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return raw
+  }
+}
+
+function normalizeMode(raw?: string): 'fixed' | 'dynamic' | 'hybrid' {
+  return raw === 'fixed' || raw === 'hybrid' ? raw : 'dynamic'
+}
+
+function buildJsonState(
+  mode: 'fixed' | 'dynamic' | 'hybrid',
+  fields: JsonFieldView[],
+  rawValue: string,
+): JsonState {
+  const state: JsonState = {
+    mode,
+    fields,
+    drafts: {},
+    bools: {},
+    text: rawValue,
+    rows: [],
+  }
+  if (mode === 'dynamic') return state
+  let object: Record<string, unknown> = {}
+  try {
+    const parsed = JSON.parse(rawValue || '{}')
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      object = parsed as Record<string, unknown>
+    }
+  } catch {
+    object = {}
+  }
+  const known = new Set(fields.map((field) => field.key))
+  for (const field of fields) {
+    const current = Object.prototype.hasOwnProperty.call(object, field.key)
+      ? object[field.key]
+      : field.fallback
+    if (field.kind === 'switch') {
+      state.bools[field.key] = current === true || current === 'true'
+      state.drafts[field.key] = state.bools[field.key] ? 'true' : 'false'
+      continue
+    }
+    state.drafts[field.key] = current === undefined || current === null ? '' : String(current)
+  }
+  if (mode === 'hybrid') {
+    state.rows = Object.entries(object)
+      .filter(([key]) => !known.has(key))
+      .map(([key, value]) => ({
+        id: ++rowSequence,
+        key,
+        value: typeof value === 'string' ? value : JSON.stringify(value),
+      }))
+  }
+  return state
+}
+
+function businessJsonFields(raw?: BusinessField[]): JsonFieldView[] {
+  return (raw || []).map((field) => ({
+    key: field.key,
+    label: field.label || field.key,
+    kind: kindOf(field.type),
+    options: (field.options || []).map((option) => ({ label: option.label, value: String(option.value) })),
+    fallback: parseFieldDefault(field.default),
+    readonly: !!field.readonly,
+    unit: field.unit || '',
+    min: typeof field.min === 'number' ? field.min : undefined,
+    max: typeof field.max === 'number' ? field.max : undefined,
+  }))
+}
+
+function systemJsonFields(raw?: SystemField[] | null): JsonFieldView[] {
+  return (raw || []).map((field) => ({
+    key: field.key,
+    label: field.label || field.key,
+    kind: kindOf(field.type),
+    options: (field.options || []).map((value) => ({ label: value, value })),
+    fallback: parseFieldDefault(field.default),
+    readonly: !!field.readonly,
+    unit: field.unit || '',
+    min: typeof field.min === 'number' ? field.min : undefined,
+    max: typeof field.max === 'number' ? field.max : undefined,
+  }))
+}
+
 function fromBusiness(row: BusinessItem): ConfigItem {
   const options = row.options || {}
   const preset = Array.isArray(options.options) ? options.options : []
-  return {
+  const kind = kindOf(row.type)
+  const item: ConfigItem = {
     key: row.key,
     name: row.name,
     description: row.description || '',
-    kind: kindOf(row.type),
+    kind,
     group: row.group || '未分组',
     draft: row.value_raw,
     initial: row.value_raw,
@@ -330,22 +564,41 @@ function fromBusiness(row: BusinessItem): ConfigItem {
     max: typeof options.max === 'number' ? options.max : undefined,
     error: '',
   }
+  if (kind === 'json') {
+    item.json = buildJsonState(
+      normalizeMode(options.mode),
+      businessJsonFields(options.fields),
+      row.value_raw,
+    )
+  }
+  return item
 }
 
 function fromSystem(row: SystemMeta): ConfigItem {
   const preset = Array.isArray(row.options) ? row.options : []
-  return {
+  const kind = kindOf(row.type)
+  const item: ConfigItem = {
     key: row.key,
     name: row.label || row.key,
     description: row.description || '',
-    kind: kindOf(row.type),
+    kind,
     group: row.group || '未分组',
     draft: row.value,
     initial: row.value,
     options: preset.map((value) => ({ label: value, value })),
     unit: '',
+    min: typeof row.min === 'number' ? row.min : undefined,
+    max: typeof row.max === 'number' ? row.max : undefined,
     error: '',
   }
+  if (kind === 'json') {
+    item.json = buildJsonState(
+      normalizeMode(row.json_mode),
+      systemJsonFields(row.json_fields),
+      row.value,
+    )
+  }
+  return item
 }
 
 async function load() {
@@ -372,8 +625,176 @@ async function load() {
 function discard() {
   for (const item of items.value) {
     item.draft = item.initial
+    if (item.json) {
+      item.json = buildJsonState(item.json.mode, item.json.fields, item.initial)
+    }
     item.error = ''
   }
+}
+
+/** 按键排序的稳定 JSON：与后端 Go 的 map 序列化顺序一致，避免误判脏值。 */
+function stableStringify(value: Record<string, unknown>): string {
+  const keys = Object.keys(value).sort()
+  const ordered: Record<string, unknown> = {}
+  for (const key of keys) ordered[key] = value[key]
+  return JSON.stringify(ordered)
+}
+
+function displayJsonScalar(value: unknown): string {
+  if (value === null || value === undefined) return '—'
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
+/** 动态键的值按 JSON 字面量解析，解析不了就当普通字符串（与租房管理的口径一致）。 */
+function parseLooseValue(text: string): unknown {
+  const trimmed = text.trim()
+  if (trimmed === '') return ''
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    return text
+  }
+}
+
+function jsonFieldText(item: ConfigItem, field: JsonFieldView) {
+  return item.json?.drafts[field.key] ?? ''
+}
+
+function jsonFieldValue(item: ConfigItem, field: JsonFieldView): unknown {
+  if (field.kind === 'switch') return !!item.json?.bools[field.key]
+  const text = item.json?.drafts[field.key] ?? ''
+  if (field.kind === 'number') {
+    const parsed = Number(text)
+    return text.trim() !== '' && Number.isFinite(parsed) ? parsed : text
+  }
+  return text
+}
+
+function buildJsonObject(item: ConfigItem): Record<string, unknown> {
+  const state = item.json
+  const object: Record<string, unknown> = {}
+  if (!state) return object
+  for (const field of state.fields) {
+    object[field.key] = field.readonly ? field.fallback : jsonFieldValue(item, field)
+  }
+  if (state.mode === 'hybrid') {
+    for (const row of state.rows) {
+      const key = row.key.trim()
+      if (!key) continue
+      object[key] = parseLooseValue(row.value)
+    }
+  }
+  return object
+}
+
+/** 字段表单的每次改动都回写 draft，脏值与保存都只认 draft 一份。 */
+function syncJsonDraft(item: ConfigItem) {
+  const state = item.json
+  if (!state) return
+  item.draft = state.mode === 'dynamic' ? state.text : stableStringify(buildJsonObject(item))
+  item.error = ''
+}
+
+function setJsonText(item: ConfigItem, value: string) {
+  if (!item.json) return
+  item.json.text = value
+  syncJsonDraft(item)
+}
+
+function setJsonFieldText(item: ConfigItem, field: JsonFieldView, value: string) {
+  if (!item.json) return
+  item.json.drafts[field.key] = value
+  syncJsonDraft(item)
+}
+
+function toggleJsonField(item: ConfigItem, field: JsonFieldView) {
+  if (!item.json || field.readonly) return
+  item.json.bools[field.key] = !item.json.bools[field.key]
+  item.json.drafts[field.key] = item.json.bools[field.key] ? 'true' : 'false'
+  syncJsonDraft(item)
+}
+
+function addJsonRow(item: ConfigItem) {
+  if (!item.json) return
+  item.json.rows.push({ id: ++rowSequence, key: '', value: '' })
+  syncJsonDraft(item)
+}
+
+function removeJsonRow(item: ConfigItem, id: number) {
+  if (!item.json) return
+  item.json.rows = item.json.rows.filter((row) => row.id !== id)
+  syncJsonDraft(item)
+}
+
+function setJsonRow(item: ConfigItem, row: { key: string; value: string }, key: string, value: string) {
+  row.key = key
+  row.value = value
+  syncJsonDraft(item)
+}
+
+function validateJsonItem(item: ConfigItem): boolean {
+  const state = item.json
+  if (!state) return true
+  if (state.mode === 'dynamic') {
+    try {
+      const parsed = JSON.parse(state.text || '{}')
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        item.error = 'JSON 值必须是一个对象'
+        return false
+      }
+    } catch {
+      item.error = 'JSON 格式不正确'
+      return false
+    }
+    return true
+  }
+  for (const field of state.fields) {
+    if (field.readonly) continue
+    const text = (state.drafts[field.key] ?? '').trim()
+    if (field.kind === 'number') {
+      const parsed = Number(text)
+      if (text === '' || !Number.isFinite(parsed)) {
+        item.error = `「${field.label}」请填写数字`
+        return false
+      }
+      if (field.min !== undefined && parsed < field.min) {
+        item.error = `「${field.label}」不能小于 ${field.min}`
+        return false
+      }
+      if (field.max !== undefined && parsed > field.max) {
+        item.error = `「${field.label}」不能大于 ${field.max}`
+        return false
+      }
+    }
+    if (field.kind === 'select' && !field.options.some((option) => option.value === text)) {
+      item.error = `「${field.label}」请选择候选项`
+      return false
+    }
+  }
+  if (state.mode === 'hybrid') {
+    const fixed = new Set(state.fields.map((field) => field.key))
+    const seen = new Set<string>()
+    for (const row of state.rows) {
+      const key = row.key.trim()
+      if (!key) continue
+      if (!/^[a-z][a-z0-9_]*$/.test(key) || key.length > 64) {
+        item.error = '动态键需小写字母开头，只含小写字母、数字与下划线，且不超过 64 个字符'
+        return false
+      }
+      if (fixed.has(key)) {
+        item.error = `动态键 ${key} 与固定字段重复`
+        return false
+      }
+      if (seen.has(key)) {
+        item.error = `动态键 ${key} 重复`
+        return false
+      }
+      seen.add(key)
+    }
+  }
+  return true
 }
 
 function hasChoice(item: ConfigItem, value: string) {
@@ -396,11 +817,6 @@ function parseArray(raw: string): string[] {
   } catch {
     return []
   }
-}
-
-function onJsonInput(item: ConfigItem, event: Event) {
-  item.draft = (event.target as HTMLTextAreaElement).value
-  item.error = ''
 }
 
 /** 保存前本地校验：数字范围、多选与对象必须是合法 JSON；错误标到具体条目上。 */
@@ -436,16 +852,7 @@ function validate(item: ConfigItem): boolean {
     return true
   }
   if (item.kind === 'json') {
-    try {
-      const parsed = JSON.parse(item.draft)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        item.error = '对象值必须是一个 JSON 对象'
-        return false
-      }
-    } catch {
-      item.error = '不是合法 JSON'
-      return false
-    }
+    return validateJsonItem(item)
   }
   return true
 }
@@ -593,6 +1000,8 @@ onBeforeUnmount(() => {
 }
 .af-cfg-row:last-child { border-bottom: 0; }
 .af-cfg-row.is-dirty { background: color-mix(in srgb, var(--af-primary) 3%, transparent); }
+/* 固定/混合 JSON 的字段表单占满整行：字段多，挤在 300px 控件列里读不清 */
+.af-cfg-row.is-wide { grid-template-columns: minmax(0, 1fr); }
 .af-cfg-row__main { min-width: 0; }
 .af-cfg-row__title {
   display: flex;
@@ -664,6 +1073,79 @@ onBeforeUnmount(() => {
   outline-offset: 1px;
   border-color: var(--af-primary);
 }
+
+/* 固定 / 混合 JSON 的字段表单 */
+.af-json-form { display: grid; gap: 10px; min-width: 0; }
+.af-json-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+.af-json-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--af-border);
+  border-radius: 10px;
+  background: var(--af-page);
+}
+.af-json-field__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.af-json-field__label { font-size: 12.5px; font-weight: 600; }
+.af-json-field__key {
+  color: var(--af-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+.af-json-field__badge {
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #fff7ed;
+  color: #c2410c;
+  font-size: 11px;
+  font-weight: 600;
+}
+.af-json-field__value { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.af-json-rows {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--af-border);
+}
+.af-json-rows__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.af-json-rows__title { font-size: 12.5px; font-weight: 600; }
+.af-json-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 8px;
+}
+.af-json-row__remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--af-border);
+  border-radius: 8px;
+  background: var(--af-surface);
+  color: var(--af-danger);
+  cursor: pointer;
+}
+.af-json-row__remove svg { width: 16px; height: 16px; }
+.af-json-row__remove:hover { border-color: var(--af-danger); }
 
 /* 保存条：只在有改动时出现，吸底但不遮最后一行 */
 .af-cfg-savebar {
@@ -753,5 +1235,10 @@ onBeforeUnmount(() => {
   }
   .af-cfg-savebar__actions { flex: 1 1 100%; }
   .af-cfg-savebar__actions .af-btn { flex: 1; }
+  .af-json-fields { grid-template-columns: minmax(0, 1fr); }
+  .af-json-row { grid-template-columns: minmax(0, 1fr) 40px; }
+  .af-json-row > :nth-child(1) { grid-column: 1; grid-row: 1; }
+  .af-json-row > :nth-child(2) { grid-column: 1; grid-row: 2; }
+  .af-json-row > :nth-child(3) { grid-column: 2; grid-row: 1 / span 2; }
 }
 </style>

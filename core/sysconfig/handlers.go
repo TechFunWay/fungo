@@ -139,20 +139,22 @@ func handleUpdateConfig(db *gorm.DB) gin.HandlerFunc {
 				response.ErrorForbidden(c, "系统配置需要管理员权限")
 				return
 			}
-			if err := Validate(def, value); err != nil {
+			normalized, err := Normalize(def, value)
+			if err != nil {
 				response.ErrorBadRequest(c, err.Error())
 				return
 			}
-			if err := UpdateConfig(db, req.Key, value, 0); err != nil {
+			if err := UpdateConfig(db, req.Key, normalized, 0); err != nil {
 				response.ErrorInternal(c, "更新配置失败")
 				return
 			}
 		case registered && def.Scope == ScopeUser:
-			if err := Validate(def, value); err != nil {
+			normalized, err := Normalize(def, value)
+			if err != nil {
 				response.ErrorBadRequest(c, err.Error())
 				return
 			}
-			if err := UpdateConfig(db, req.Key, value, userID); err != nil {
+			if err := UpdateConfig(db, req.Key, normalized, userID); err != nil {
 				response.ErrorInternal(c, "更新配置失败")
 				return
 			}

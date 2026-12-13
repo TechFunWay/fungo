@@ -84,7 +84,7 @@ curl -s localhost:8080/api/version
 | `core/security` | 登录保护与安全问题 |
 | `core/captcha` | **图形验证码与 OTP**：图形码 PNG + 一次性校验、邮箱/短信验证码（Sender 接口 + 内置 SMTP）、过期/尝试次数/IP 限次/目标冷却；明文不落库，只存盐 + SHA-256 |
 | `core/idempotency` | **写接口幂等键中间件**：`group.Use(idempotency.Middleware(db, ...))`；同 key 同请求回放首次响应、同 key 异请求 409、只缓存 2xx、处理中僵死自动回收、过期清理；默认只认 `Idempotency-Key` 头，未带键的请求原样放行 |
-| `core/sysconfig` | 运行期配置注册表（system/user 两级作用域、四种类型、internal 键不外泄） |
+| `core/sysconfig` | 运行期配置注册表（system/user 两级作用域、六种类型：文本/开关/整数/单选/多选/JSON、中文分组、internal 键不外泄） |
 | `core/authz` | 能力矩阵与逐格授权（`模块:动作`），角色默认 + 成员显式覆盖两层判定、`Require` / `RequireAll` 中间件、**权限模板**（内置跟随角色 / 零权限 / 全部，自定义可落库与跨空间克隆，`GET /api/authz/templates`） |
 | `core/iam` | **用户与权限模块**：岗位（角色）CRUD、用户-岗位分配、用户级权限覆盖、有效权限解析（管理员 → 覆盖 → 岗位并集 → 角色默认）与可挂载中间件；管理面 `/api/iam/roles`、`/api/iam/users`（用户+岗位合并视图）、`/api/iam/me`。注册/登录/用户增删改密仍走 `core/user`，不重复实现 |
 | `core/audit` | 操作审计与导出 |
@@ -107,6 +107,7 @@ curl -s localhost:8080/api/version
 | `core/ai` | **OpenAI 兼容文本/视觉客户端**：`Chat` / `Vision` / `ExtractText`，支持图片 data URL 或外链、JSON 模式、用量返回、429/5xx 退避重试；不绑定厂商 SDK，密钥不进日志 |
 | `core/qrcode` | 二维码模块，同时是「怎么写一个业务模块」的范本 |
 | `core/apps` | 模块注册表与装配运行面：`Setup/SetupAuth/SetupAdmin/Migrate/Shutdown` 生命周期、**依赖声明 `Requires` + 事件/任务声明 + `Check()` 装配期校验**（ID 重复、依赖缺失、成环、前缀冲突一次报全部）、按依赖拓扑排序装配与倒序关停、`GET /api/modules` 导航元数据、管理员启停端点、`DisableGuard` 404+1004（停用沿依赖链传递）、`IsDisabled` / `Unavailable` 空转检查、可选 `RootFallback` 直连根路径扩展 |
+| `core/menu` | **菜单树**：`menu.Register` 在代码里声明菜单（父子、路由、图标、排序、能力键、所属模块）；`GET /api/menus` 按当前用户能力（`authz`）+ 模块可用性（`apps`）+ `menu_hidden` 配置过滤后返回，父级不可见时子树一起消失；配套前端 `web/menu.js`（`can` / `canAll`）、`menu-vue.js`（`v-can`）与 `AppNav.vue` |
 | `core/space` | **组织域**：组织 ↔ 部门（树）↔ 岗位 ↔ 成员；四层权限解析（用户覆盖 > 岗位 > 部门继承 > 组织默认，并与组织上限取交集）、组织管理员唯一槽位、管理者、多组织开关、当前组织；`SpaceScope` / `OrgScope` 两层守卫第一层（非成员 404 不暴露存在性） |
 | `core/eventbus` | **领域事件总线**：`module.entity.action` 三段主题、同步分发 + panic 隔离、通配订阅（时间线落库） |
 | `core/notify` | **通知中心**：站内（outbox + SSE）、Webhook、SMTP、钉钉、飞书、企业微信六类渠道；配置加密、密码/密钥回显打码、偏好开关、节流合并、投递落库与重启续跑重试 |

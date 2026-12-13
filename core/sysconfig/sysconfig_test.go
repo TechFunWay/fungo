@@ -270,3 +270,132 @@ func TestBuildConfigGroupsPreservesOrder(t *testing.T) {
 		t.Fatalf("空输入应返回非 nil 空切片，得到 %#v", empty)
 	}
 }
+
+// TestNormalizePerType 锁定六种类型的落库形态：不合法的值必须在写库前被拒绝，
+// 合法的值统一成一种规范写法（同样的选择不会产生两种库值）。
+func TestNormalizePerType(t *testing.T) {
+	intDef := ConfigDef{Key: "count", Label: "数量", Type: TypeInt, Min: ptrInt(1), Max: ptrInt(10)}
+	multiDef := ConfigDef{Key: "tags", Label: "标签", Type: TypeMultiselect, Options: []string{"a", "b", "c"}}
+	jsonDef := ConfigDef{Key: "meta", Label: "元数据", Type: TypeJSON}
+	selectDef := ConfigDef{Key: "mode", Label: "模式", Type: TypeSelect, Options: []string{"x", "y"}}
+
+	cases := []struct {
+		name string
+		def  ConfigDef
+		in   string
+		want string
+		ok   bool
+	}{
+		{"text keeps spaces", ConfigDef{Key: "t", Label: "文本", Type: TypeString}, "  hi  ", "  hi  ", true},
+		{"bool trims", ConfigDef{Key: "b", Label: "开关", Type: TypeBool}, " true ", "true", true},
+		{"bool rejects other", ConfigDef{Key: "b", Label: "开关", Type: TypeBool}, "yes", "", false},
+		{"int canonicalizes", intDef, "007", "7", true},
+		{"int rejects below min", intDef, "0", "", false},
+		{"int rejects above max", intDef, "11", "", false},
+		{"int rejects decimal", intDef, "1.5", "", false},
+		{"select trims", selectDef, " x ", "x", true},
+		{"select rejects unknown", selectDef, "z", "", false},
+		{"multiselect orders and dedupes", multiDef, `["c","a","c"]`, `["a","c"]`, true},
+		{"multiselect allows explicit empty", multiDef, `[]`, `[]`, true},
+		{"multiselect rejects unknown", multiDef, `["d"]`, "", false},
+		{"multiselect rejects non-array", multiDef, `"a"`, "", false},
+		{"multiselect rejects empty string", multiDef, "  ", "", false},
+		{"json compacts", jsonDef, `{ "b": 1, "a": [2, 3] }`, `{"a":[2,3],"b":1}`, true},
+		{"json rejects array", jsonDef, `[1,2]`, "", false},
+		{"json rejects broken", jsonDef, `{"a":`, "", false},
+		{"json rejects empty", jsonDef, "", "", false},
+	}
+	for _, tc := range cases {
+		got, err := Normalize(tc.def, tc.in)
+		if tc.ok {
+			if err != nil {
+				t.Fatalf("%s: Normalize(%q) = %v, want %q", tc.name, tc.in, err, tc.want)
+			}
+			if got != tc.want {
+				t.Fatalf("%s: Normalize(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatalf("%s: Normalize(%q) 应被拒绝，得到 %q", tc.name, tc.in, got)
+		}
+	}
+}
+
+// TestNormalizeJSONModes 锁定 JSON 的三种结构：
+// fixed 只能改声明的字段值，hybrid 可加动态键，dynamic 任意对象。
+func TestNormalizeJSONModes(t *testing.T) {
+	fields := []JSONField{
+		{Key: "title", Label: "标题", Type: TypeString, Default: `"系统通知"`},
+		{Key: "silent", Label: "静默", Type: TypeBool, Default: `false`},
+		{Key: "channel", Label: "渠道", Type: TypeSelect, Options: []string{"站内", "邮件"}, Default: `"站内"`},
+		{Key: "version", Label: "版本", Type: TypeInt, Default: `1`, Readonly: true},
+	}
+	fixed := ConfigDef{Key: "tpl", Label: "通知模板", Type: TypeJSON, JSONMode: JSONModeFixed, JSONFields: fields}
+	hybrid := ConfigDef{Key: "tpl2", Label: "通知模板", Type: TypeJSON, JSONMode: JSONModeHybrid, JSONFields: fields}
+	dynamic := ConfigDef{Key: "tpl3", Label: "通知模板", Type: TypeJSON}
+
+	cases := []struct {
+		name string
+		def  ConfigDef
+		in   string
+		want string
+		ok   bool
+	}{
+		{
+			name: "fixed accepts declared keys and sorts them",
+			def:  fixed,
+			in:   `{"version":1,"channel":"邮件","silent":true,"title":"升级"}`,
+			want: `{"channel":"邮件","silent":true,"title":"升级","version":1}`,
+			ok:   true,
+		},
+		{"fixed rejects missing field", fixed, `{"title":"x","silent":true,"version":1}`, "", false},
+		{"fixed rejects extra field", fixed, `{"title":"x","silent":true,"channel":"站内","version":1,"extra":1}`, "", false},
+		{"fixed rejects readonly change", fixed, `{"title":"x","silent":true,"channel":"站内","version":2}`, "", false},
+		{"fixed rejects wrong type", fixed, `{"title":"x","silent":"true","channel":"站内","version":1}`, "", false},
+		{"fixed rejects unknown option", fixed, `{"title":"x","silent":true,"channel":"短信","version":1}`, "", false},
+		{"hybrid accepts dynamic key", hybrid, `{"title":"x","silent":true,"channel":"站内","version":1,"shop_id":"s1"}`, `{"channel":"站内","shop_id":"s1","silent":true,"title":"x","version":1}`, true},
+		{"hybrid rejects invalid dynamic key", hybrid, `{"title":"x","silent":true,"channel":"站内","version":1,"Bad-Key":1}`, "", false},
+		{"dynamic accepts any object", dynamic, `{"anything":[1,2],"ok":true}`, `{"anything":[1,2],"ok":true}`, true},
+	}
+	for _, tc := range cases {
+		got, err := Normalize(tc.def, tc.in)
+		if tc.ok {
+			if err != nil {
+				t.Fatalf("%s: Normalize(%s) = %v, want %s", tc.name, tc.in, err, tc.want)
+			}
+			if got != tc.want {
+				t.Fatalf("%s: Normalize(%s) = %s, want %s", tc.name, tc.in, got, tc.want)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatalf("%s: Normalize(%s) 应被拒绝，得到 %s", tc.name, tc.in, got)
+		}
+	}
+}
+
+// TestRegisterConfigRejectsInvalidDef 锁定注册期校验：类型、候选项、JSON 结构写错直接 panic，
+// 且失败的定义不会进注册表。
+func TestRegisterConfigRejectsInvalidDef(t *testing.T) {
+	bad := []ConfigDef{
+		{Key: "bad_mode", Type: TypeJSON, JSONMode: "whatever", JSONFields: []JSONField{{Key: "a", Label: "A", Type: TypeString, Default: `"x"`}}},
+		{Key: "no_fields", Type: TypeJSON, JSONMode: JSONModeFixed},
+		{Key: "bad_field_key", Type: TypeJSON, JSONMode: JSONModeFixed, JSONFields: []JSONField{{Key: "Bad", Label: "B", Type: TypeString, Default: `"x"`}}},
+		{Key: "bad_field_default", Type: TypeJSON, JSONMode: JSONModeFixed, JSONFields: []JSONField{{Key: "a", Label: "A", Type: TypeBool, Default: `"not-bool"`}}},
+		{Key: "bad_select", Type: TypeSelect},
+	}
+	for _, def := range bad {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("配置 %q 应 panic", def.Key)
+				}
+			}()
+			RegisterConfig(def)
+		}()
+		if _, ok := GetConfigDef(def.Key); ok {
+			t.Fatalf("非法配置 %q 不应进注册表", def.Key)
+		}
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/TechFunWay/fungo/core/database"
 	"github.com/TechFunWay/fungo/core/feature"
 	"github.com/TechFunWay/fungo/core/logger"
+	"github.com/TechFunWay/fungo/core/menu"
 	"github.com/TechFunWay/fungo/core/middleware"
 	"github.com/TechFunWay/fungo/core/model"
 	"github.com/TechFunWay/fungo/core/realtime"
@@ -559,7 +560,8 @@ func NewRouterWithOptions(cfg config.Config, db *gorm.DB, jwtSecret string, opts
 	// Config: public read is rate-limited; user config read & write require
 	// auth; system config read & metadata require admin.
 	sysconfig.RegisterRoutes(publicGroup, authGroup, adminGroup, db)
-
+	// 菜单树：按当前用户能力、模块可用性与隐藏配置过滤，应用前端不再写死导航。
+	menu.RegisterRoutes(authGroup, db)
 	// Security questions: forgot-password flow is public (rate limited); managing
 	// one's own questions requires auth.
 	security.RegisterRoutes(publicGroup, authGroup, db)
