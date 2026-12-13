@@ -38,10 +38,10 @@ make run                     # 起 examples/minimal，默认 8080
 ## 约定
 
 - 提交备注：全中文 `类型(Fungo)：备注`，两字类型，按父仓库 `commit-notes` 技能。
-- 新增公共能力先判「业务无关吗」，无关才进 `core/`，同时更新 README 包清单、
-  `docs/features.md` 与 `docs/changes.md`（涉及需求时再更新 `docs/requirements.md`）；
-  变更正文仍以根 `CHANGELOG.md` 为准，`docs/changes.md` 只做索引。
-- 需求编号 `REQ-FUNGO-YYYYMMDD-NNN` 不可复用；取消/暂缓保留编号并追加状态。
+- 新增公共能力先判「业务无关吗」，无关才进 `core/`，同时更新 README 包清单与根 `CHANGELOG.md`；
+  内部管理文档（功能清单 / 需求登记 / 变更索引 / 架构决策）统一放在父仓库 `docs/fungo/`，改完同步。
+- 需求编号 `REQ-FUNGO-YYYYMMDD-NNN` 不可复用；取消/暂缓保留编号并在父仓库
+  `docs/fungo/requirements.md` 追加状态。
 - 任何默认值涉及应用身份（名字/端口/前缀/仓库）一律走 `version.Identity`，不许写死。
 - **应用元数据唯一真源是 `appmanifest.json`**（`core/manifest`）：运行时 `MustParse().Inject()`，
   构建期 `cmd/gen-manifest` 派生 VERSION / app.json / fnpack/manifest。
