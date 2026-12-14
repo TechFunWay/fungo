@@ -70,9 +70,16 @@ func authenticate(c *gin.Context, jwtSecret string, db *gorm.DB) (database.User,
 		}
 	}
 
+	// 取令牌顺序（2026-12-14 定，全应用一致）：Authorization → X-App-Token → token Cookie。
+	// 中间那条是给飞牛统一网关留的：网关接入层把 Authorization 当成**它自己的**会话凭证，
+	// 应用 JWT 到那儿直接被判 invalid token，请求根本进不了应用；所以网关域前端改带
+	// X-App-Token，同时服务端种的 HttpOnly Cookie 作为主通道（WebView 可能两者只成其一）。
+	// 与家族参考实现同源：notepad 1.5.2、rental f0df3f0。
 	tokenString := ""
 	if authHeader := c.GetHeader("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
 		tokenString = strings.TrimPrefix(authHeader, "Bearer ")
+	} else if appToken := strings.TrimSpace(c.GetHeader("X-App-Token")); appToken != "" {
+		tokenString = appToken
 	} else if cookie, err := c.Cookie("token"); err == nil {
 		tokenString = cookie
 	}

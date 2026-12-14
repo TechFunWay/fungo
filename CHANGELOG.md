@@ -14,6 +14,16 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 网关域会话通道（core/middleware）
+
+- **`authenticate` 令牌顺序补上 `X-App-Token`**：Authorization → `X-App-Token` → `token` Cookie。
+  飞牛统一网关的接入层会把 `Authorization` 当成它自己的会话凭证，应用 JWT 认不出直接回
+  200 纯文本 `invalid token`（请求根本到不了应用），网关域前端只能把 JWT 放自定义头或靠
+  Cookie；缺这条通道时，部署在网关后的应用即便服务端已种 Cookie，客户端不带 Cookie
+  （如飞牛 App 手机 WebView）就整站 401。与家族参考实现（记事本 1.5.2、租房管理 f0df3f0）同口径。
+  测试见 `core/middleware/auth_channel_test.go`（三通道 + 停用账号 + X-API-Key 优先级）。
+  应用侧参考实现：points-hub `server/pointshub/session_channel.go` 与 `web/src/gateway.js`。
+
 ### 菜单树与按钮级守卫（core/menu / web）
 
 - **`core/menu`**：`Register` 在代码里声明菜单（父子、路由、图标、排序、能力键、所属模块），

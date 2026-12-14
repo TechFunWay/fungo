@@ -713,7 +713,10 @@ export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$ROOT_DIR/tmp/zig-cache-local
 mkdir -p "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
 
 FNOS_PKG_NAME="techfunway-@NAME@"
-VERSION="$(cat VERSION | tr -d "[:space:]")"
+# VERSION 文件写 v0.1.0；这里必须剥掉前导 v，否则 release 目录会变成 vv0.1.0，
+# 而且 -X version.Version 注入「v0.1.0」，与 build-all / docker 产物报的「0.1.0」对不上
+# （2026-12-14 points-hub 打飞牛包实测；产物名再手动加回 v，与 rental 等存量脚本同一口径）。
+VERSION="$(sed "s/^v//" VERSION | tr -d "[:space:]")"
 BUILD_TIME="$(date +%Y-%m-%dT%H:%M:%S)"
 GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 LDFLAGS="-s -w -X @MOD@/core/version.Version=${VERSION} -X @MOD@/core/version.BuildTime=${BUILD_TIME} -X @MOD@/core/version.GitCommit=${GIT_COMMIT} -X @MOD@/core/version.AppName=${FNOS_PKG_NAME}"
@@ -752,22 +755,22 @@ build_one() {
   cp -R tmp/fnos-direct-web/. "${PACK}/app/www/"
   cp -R tmp/fnos-gateway-web/. "${PACK}/app/ui/"
   sed "s|^platform.*|platform                   = ${FNOS_PLATFORM}|" fnpack/manifest > "${PACK}/manifest"
-  if ! sed -i "" "s|^version.*|version                    = ${VERSION#v}|" "${PACK}/manifest" 2>/dev/null; then
-    sed -i "s|^version.*|version                    = ${VERSION#v}|" "${PACK}/manifest"
+  if ! sed -i "" "s|^version.*|version                    = ${VERSION}|" "${PACK}/manifest" 2>/dev/null; then
+    sed -i "s|^version.*|version                    = ${VERSION}|" "${PACK}/manifest"
   fi
   find "${PACK}" -name ".DS_Store" -delete
 
   ( cd "${PACK}" && fnpack_build )
   if [ -f "${PACK}/${FNOS_PKG_NAME}.fpk" ]; then
-    mv "${PACK}/${FNOS_PKG_NAME}.fpk" "${BUILD_DIR}/${FNOS_PKG_NAME}_${VERSION}_${FILE_ARCH}.fpk"
+    mv "${PACK}/${FNOS_PKG_NAME}.fpk" "${BUILD_DIR}/${FNOS_PKG_NAME}_v${VERSION}_${FILE_ARCH}.fpk"
   elif [ -f "${BUILD_DIR}/${FNOS_PKG_NAME}.fpk" ]; then
-    mv "${BUILD_DIR}/${FNOS_PKG_NAME}.fpk" "${BUILD_DIR}/${FNOS_PKG_NAME}_${VERSION}_${FILE_ARCH}.fpk"
+    mv "${BUILD_DIR}/${FNOS_PKG_NAME}.fpk" "${BUILD_DIR}/${FNOS_PKG_NAME}_v${VERSION}_${FILE_ARCH}.fpk"
   else
     echo "错误：没找到打出来的 fpk" >&2
     return 1
   fi
   rm -rf "${PACK}" "tmp/@NAME@-linux-${ARCH}"
-  echo "完成 ${FNOS_PKG_NAME}_${VERSION}_${FILE_ARCH}.fpk"
+  echo "完成 ${FNOS_PKG_NAME}_v${VERSION}_${FILE_ARCH}.fpk"
 }
 
 case "${TARGETS}" in
