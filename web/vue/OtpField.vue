@@ -16,6 +16,8 @@
   依赖：
   - 只依赖 vue；
   - 默认同源 fetch + Cookie；JWT 应用传 request 覆盖鉴权头；
+  - 默认 apiBase 由 ../utils/api-base.js 按 import.meta.env.BASE_URL 推导（复制本组件时一并复制
+    web/api-base.js 到 web/src/utils/api-base.js）；
   - CSS 变量：--af-surface --af-text --af-muted --af-border --af-primary
     --af-error --af-radius。
 
@@ -51,6 +53,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { resolveApiBase } from '../utils/api-base.js'
 
 const props = withDefaults(defineProps<{
   modelValue?: string
@@ -64,7 +67,7 @@ const props = withDefaults(defineProps<{
   modelValue: '',
   length: 6,
   cooldown: 60,
-  apiBase: '/api',
+  apiBase: resolveApiBase({ baseUrl: import.meta.env.BASE_URL }),
   request: undefined,
 })
 

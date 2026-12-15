@@ -203,3 +203,28 @@ func TestBadManifestFailsHard(t *testing.T) {
 		t.Fatal("坏清单必须报错而不是写产物")
 	}
 }
+
+// Windows 没有 POSIX 权限位：Stat 对可读写普通文件返回 0666，Chmod 只能切只读位。
+// 只比较可写位，避免 -check 永远失败 / -write 每次报权限漂移。
+func TestModeMatchesWindows(t *testing.T) {
+	cases := []struct {
+		current os.FileMode
+		want    os.FileMode
+		goos    string
+		ok      bool
+	}{
+		{0o666, 0o644, "windows", true},
+		{0o666, 0o755, "windows", true},
+		{0o444, 0o644, "windows", false},
+		{0o444, 0o755, "windows", false},
+		{0o644, 0o644, "linux", true},
+		{0o644, 0o755, "linux", false},
+		{0o755, 0o644, "darwin", false},
+		{0o755, 0o755, "darwin", true},
+	}
+	for _, tc := range cases {
+		if got := modeMatches(tc.current, tc.want, tc.goos); got != tc.ok {
+			t.Errorf("modeMatches(%04o, %04o, %s) = %v, want %v", tc.current, tc.want, tc.goos, got, tc.ok)
+		}
+	}
+}

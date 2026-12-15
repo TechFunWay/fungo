@@ -10,12 +10,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+)
+
+var (
+	cancelRaceRuns    atomic.Int32
+	cancelCtxObserved atomic.Int32
 )
 
 func init() {
@@ -36,6 +42,15 @@ func init() {
 	})
 	Register("test.payload", func(ctx context.Context, run *Run) error {
 		return run.WriteArtifact("payload.json", run.Payload)
+	})
+	Register("test.cancelrace", func(ctx context.Context, run *Run) error {
+		cancelRaceRuns.Add(1)
+		return nil
+	})
+	Register("test.cancelctx", func(ctx context.Context, run *Run) error {
+		<-ctx.Done()
+		cancelCtxObserved.Store(1)
+		return ctx.Err()
 	})
 }
 
@@ -174,6 +189,58 @@ func TestTaskCancelRunning(t *testing.T) {
 	if done.FinishedAt == nil {
 		t.Fatal("canceled task should have finished_at")
 	}
+}
+
+func TestCancelPendingBeforeWorkerStarts(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, _ := db.DB()
+	sqlDB.SetMaxOpenConns(1)
+	if err := db.AutoMigrate(&Task{}); err != nil {
+		t.Fatal(err)
+	}
+	cancelRaceRuns.Store(0)
+	m := NewManager(db, t.TempDir(), Options{Workers: 1})
+	created, err := m.Enqueue(7, 0, "test.cancelrace", "cancel pending", nil)
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	if err := m.Cancel(7, created.ID); err != nil {
+		t.Fatalf("Cancel pending: %v", err)
+	}
+	m.Start()
+	defer m.Stop()
+	time.Sleep(100 * time.Millisecond)
+	var got Task
+	if err := db.First(&got, created.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusCanceled {
+		t.Fatalf("pending task status = %q, want canceled", got.Status)
+	}
+	if cancelRaceRuns.Load() != 0 {
+		t.Fatalf("handler ran %d times after pending cancel", cancelRaceRuns.Load())
+	}
+}
+
+func TestCancelRunningSignalsHandlerContext(t *testing.T) {
+	cancelCtxObserved.Store(0)
+	env := newTaskEnv(t)
+	id := env.create(t, `{"kind":"test.cancelctx"}`)
+	env.waitStatus(t, id, StatusRunning)
+	if code, body := env.do(t, http.MethodPost, fmt.Sprintf("/api/tasks/%d/cancel", id), "", 7); code != http.StatusOK {
+		t.Fatalf("cancel: %d %s", code, body)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && cancelCtxObserved.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if cancelCtxObserved.Load() == 0 {
+		t.Fatal("handler context was not canceled")
+	}
+	env.waitStatus(t, id, StatusCanceled)
 }
 
 func TestTaskPayloadAndKinds(t *testing.T) {

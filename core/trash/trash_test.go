@@ -213,6 +213,68 @@ func TestCleanupExpiredHonorsRetention(t *testing.T) {
 	}
 }
 
+func TestEmptyIsBatchedAndRunsHookForDeletedRows(t *testing.T) {
+	db := newTrashEnv(t)
+	purgedIDs = nil
+	n := cleanupBatch + 7
+	rows := make([]noteModel, n)
+	for i := range rows {
+		rows[i] = noteModel{UserID: 1, Title: "n" + strconv.Itoa(i)}
+	}
+	if err := db.CreateInBatches(&rows, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("id > 0").Delete(&noteModel{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	count, err := Empty(db, "test_note", nil)
+	if err != nil {
+		t.Fatalf("Empty: %v", err)
+	}
+	if count != int64(n) {
+		t.Fatalf("Empty count = %d, want %d", count, n)
+	}
+	if len(purgedIDs) != n {
+		t.Fatalf("AfterPurge calls = %d, want %d", len(purgedIDs), n)
+	}
+	if _, total, _ := List(db, "test_note", Filter{}); total != 0 {
+		t.Fatalf("trash total after Empty = %d", total)
+	}
+}
+
+func TestCleanupAndEmptySkipHookWhenNoRowsDeleted(t *testing.T) {
+	db := newTrashEnv(t)
+	purgedIDs = nil
+	row := createNote(t, db, 1, "并发恢复")
+	if err := Delete(db, "test_note", row.ID, uint(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("UPDATE trash_test_notes SET deleted_at = ? WHERE id = ?",
+		time.Now().AddDate(0, 0, -10), row.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := sysconfig.UpdateConfig(db, RetentionKey, "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	// 用 SQLite 触发器模拟删除时记录已被恢复：Delete 命中 0 行。
+	if err := db.Exec("CREATE TRIGGER block_delete_trash_test_notes BEFORE DELETE ON trash_test_notes BEGIN SELECT RAISE(IGNORE); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := CleanupExpired(db); got != 0 {
+		t.Fatalf("CleanupExpired deleted = %d, want 0", got)
+	}
+	if len(purgedIDs) != 0 {
+		t.Fatalf("CleanupExpired ran hook despite 0 rows affected: %v", purgedIDs)
+	}
+	count, err := Empty(db, "test_note", nil)
+	if err != nil {
+		t.Fatalf("Empty: %v", err)
+	}
+	if count != 0 || len(purgedIDs) != 0 {
+		t.Fatalf("Empty = %d hooks=%v, want 0 and no hooks", count, purgedIDs)
+	}
+}
+
 func TestHTTPRoutes(t *testing.T) {
 	db := newTrashEnv(t)
 	row := createNote(t, db, 3, "接口测试")

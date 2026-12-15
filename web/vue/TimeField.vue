@@ -121,6 +121,7 @@ function clear() {
   font-variant-numeric: tabular-nums;
 }
 .af-time-clear {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -133,5 +134,7 @@ function clear() {
   color: var(--af-muted, #94a3b8);
   cursor: pointer;
 }
+/* 纯图标按钮视觉 24px，热区外扩到 40px。 */
+.af-time-clear::after { content: ""; position: absolute; inset: -8px; }
 .af-time-clear svg { width: 13px; height: 13px; }
 </style>

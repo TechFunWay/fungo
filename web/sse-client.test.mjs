@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseSSEStream, connectSSE } from "./sse-client.js";
+import { parseSSEStream, connectSSE, isConsumerError } from "./sse-client.js";
 
 const streamOf = (chunks) => new ReadableStream({
   start(controller) {
@@ -96,4 +96,39 @@ test("SSE 网络错误有限重试", async () => {
   assert.equal(calls, 3);
   assert.equal(states.filter((state) => state === "retrying").length, 2);
   assert.equal(states.at(-1), "closed");
+});
+
+test("onEvent 回调抛错按消费端错误处理：不重连、不重放事件，并取消底层流", async () => {
+  let calls = 0;
+  let canceled = false;
+  const states = [];
+  const stop = connectSSE({
+    url: "http://example.invalid/events",
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode("data: x\n\n")); },
+        cancel() { canceled = true; },
+      }), { status: 200 });
+    },
+    onEvent: () => { throw new Error("boom"); },
+    onState: (state) => states.push(state),
+    retry: { maxRetries: 3, initialDelay: 1 },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  stop();
+  assert.equal(calls, 1, "回调异常不应触发重连");
+  assert.equal(canceled, true, "出错时应取消 response.body 流");
+  assert.deepEqual(states, ["connecting", "open", "closed"]);
+});
+
+test("parseSSEStream 透传 onEvent 错误并标记为消费端错误", async () => {
+  const error = new Error("consumer fail");
+  const pending = parseSSEStream(streamOf(["data: 1\n\n"]), () => { throw error; });
+  await assert.rejects(pending, (caught) => {
+    assert.equal(caught, error);
+    assert.equal(isConsumerError(caught), true);
+    return true;
+  });
+  assert.equal(isConsumerError(new Error("network")), false);
 });

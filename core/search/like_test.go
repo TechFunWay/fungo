@@ -83,7 +83,7 @@ func TestTokenizeBoundsTokensAndLength(t *testing.T) {
 // buildWhere 的硬约束：标识符出现在 SQL 文本里，检索词一律走 ? 参数绑定。
 func TestBuildWhereBindsValuesNotIdentifiers(t *testing.T) {
 	cols := []Column{{Name: "title"}, {Name: "body"}}
-	where, args := buildWhere(cols, []string{"感冒", "发烧"}, likeClauseSuffixFor("sqlite"))
+	where, args := buildWhere(cols, []string{"感冒", "发烧"}, "sqlite")
 	if strings.Contains(where, "感冒") || strings.Contains(where, "发烧") {
 		t.Fatalf("检索词绝不能出现在 SQL 文本里: %s", where)
 	}
@@ -116,12 +116,36 @@ func TestLikeClauseSuffixPerDialect(t *testing.T) {
 	cases := map[string]string{
 		"mysql":    ` LIKE ? ESCAPE '\\'`,
 		"sqlite":   ` LIKE ? ESCAPE '\'`,
-		"postgres": ` LIKE ? ESCAPE '\'`,
+		"postgres": ` ILIKE ? ESCAPE '\'`,
 	}
 	for driver, want := range cases {
 		if got := likeClauseSuffixFor(driver); got != want {
 			t.Fatalf("%s 的 ESCAPE 片段 = %q，期望 %q", driver, got, want)
 		}
+	}
+}
+
+// 标识符引号必须按方言：MySQL 双引号是字符串字面量（默认 sql_mode），只能用反引号。
+func TestQuoteIdentAndBuildWherePerDialect(t *testing.T) {
+	if got := quoteIdentFor("mysql", "memo_items"); got != "`memo_items`" {
+		t.Fatalf("mysql quoteIdent = %q", got)
+	}
+	for _, driver := range []string{"sqlite", "postgres", ""} {
+		if got := quoteIdentFor(driver, "memo_items"); got != `"memo_items"` {
+			t.Fatalf("%s quoteIdent = %q", driver, got)
+		}
+	}
+	cols := []Column{{Name: "title"}}
+	mysqlWhere, _ := buildWhere(cols, []string{"豆腐"}, "mysql")
+	if !strings.Contains(mysqlWhere, "`title` LIKE") || strings.Contains(mysqlWhere, `"title"`) {
+		t.Fatalf("mysql buildWhere = %s", mysqlWhere)
+	}
+	pgWhere, _ := buildWhere(cols, []string{"豆腐"}, "postgres")
+	if !strings.Contains(pgWhere, `"title" ILIKE`) {
+		t.Fatalf("postgres buildWhere = %s", pgWhere)
+	}
+	if got := selectColumns("t", "id", cols, "mysql"); !strings.HasPrefix(got[0], "`t`.`id` AS id") || !strings.Contains(got[1], "`title`") {
+		t.Fatalf("mysql selectColumns = %v", got)
 	}
 }
 
@@ -421,6 +445,37 @@ func TestBodyOnlyMatchRanksBelowTitleMatch(t *testing.T) {
 	}
 	if resp.Hits[0].Title != "买豆腐" {
 		t.Fatalf("标题命中必须排在正文命中前面: %+v", resp.Hits)
+	}
+}
+
+// 关键词落在 MaxRunes 之后的长字段里：SQL 命中后必须用完整原值打分，
+// 否则会被截断后的展示值判成 0 分而静默丢弃。
+func TestLongFieldMatchBeyondDisplayLimitStillHits(t *testing.T) {
+	resetRegistry(t)
+	db := newTestDB(t)
+	longBody := strings.Repeat("前", 200) + "关键词在很后面"
+	if err := db.Exec("INSERT INTO memo_items (space_id,title,body,deleted) VALUES (?,?,?,?)",
+		7, "长正文笔记", longBody, "").Error; err != nil {
+		t.Fatal(err)
+	}
+	spec := memoSource()
+	spec.Columns = []Column{
+		{Name: "title", Weight: 4, MaxRunes: 120},
+		{Name: "body", Weight: 1, MaxRunes: 10},
+	}
+	RegisterTable(spec)
+	resp, err := Query(context.Background(), db, "关键词在很后面", Options{SpaceID: 7})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if resp.Partial || len(resp.Failures) > 0 {
+		t.Fatalf("不该有失败: %+v", resp.Failures)
+	}
+	if len(resp.Hits) != 1 || resp.Hits[0].ID != "11" {
+		t.Fatalf("长字段里靠后的关键词也必须命中: %+v", resp.Hits)
+	}
+	if !strings.HasSuffix(resp.Hits[0].Subtitle, "…") || len([]rune(resp.Hits[0].Subtitle)) != 11 {
+		t.Fatalf("副标题仍应按 MaxRunes 截断展示: %q", resp.Hits[0].Subtitle)
 	}
 }
 

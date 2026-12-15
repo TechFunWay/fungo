@@ -17,6 +17,8 @@
     <ConfigSettingsView source="business" />
     <ConfigSettingsView source="system" />
     JWT 应用传 request 覆盖鉴权头即可：<ConfigSettingsView :request="myRequest" />
+    （默认 apiBase 由 `../utils/api-base.js` 按 import.meta.env.BASE_URL 推导；复制本组件时一并复制
+     web/api-base.js 到 web/src/utils/api-base.js。）
 
   支持的类型：
     text/string、switch/bool、number/int、radio/select、multiselect、json。
@@ -237,6 +239,7 @@ import PageHeader from './PageHeader.vue'
 import EmptyState from './EmptyState.vue'
 import TextField from './TextField.vue'
 import SelectField from './SelectField.vue'
+import { resolveApiBase } from '../utils/api-base.js'
 
 type Source = 'business' | 'system'
 type Kind = 'text' | 'switch' | 'number' | 'select' | 'multiselect' | 'json'
@@ -358,7 +361,7 @@ const props = withDefaults(defineProps<{
   request?: (path: string, init?: RequestInit) => Promise<unknown>
 }>(), {
   source: 'business',
-  apiBase: '/api',
+  apiBase: resolveApiBase({ baseUrl: import.meta.env.BASE_URL }),
   title: '',
   description: '',
   request: undefined,

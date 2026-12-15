@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -41,6 +42,8 @@ const (
 	imTimeout       = 10 * time.Second
 	smtpTimeout     = 20 * time.Second
 	defaultSMTPPort = 587
+	// maxIMResponseBytes 限制读取机器人响应体的大小，避免异常响应占用内存。
+	maxIMResponseBytes = 64 << 10
 )
 
 var imClient = &http.Client{Timeout: imTimeout}
@@ -325,14 +328,94 @@ func deliverIM(db *gorm.DB, d *Delivery, cfg imConfig, content string, build fun
 		return
 	}
 	defer resp.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxIMResponseBytes+1))
+	if readErr != nil {
+		scheduleRetry(db, d, fmt.Errorf("读取 %s 响应失败: %w", d.ChannelType, readErr))
+		return
+	}
 	switch {
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		if bizErr, retryable := imBusinessFailure(d.ChannelType, body); bizErr != nil {
+			if retryable {
+				scheduleRetry(db, d, bizErr)
+			} else {
+				markDeliveryFailed(db, d, bizErr.Error())
+			}
+			return
+		}
 		markDeliverySent(db, d)
+	case resp.StatusCode == http.StatusTooManyRequests:
+		scheduleRetry(db, d, fmt.Errorf("%s 返回 %d（限流可重试）", d.ChannelType, resp.StatusCode))
 	case resp.StatusCode >= 400 && resp.StatusCode < 500:
 		markDeliveryFailed(db, d, fmt.Sprintf("%s 返回 %d（4xx 不重试）", d.ChannelType, resp.StatusCode))
 	default:
 		scheduleRetry(db, d, fmt.Errorf("%s 返回 %d", d.ChannelType, resp.StatusCode))
 	}
+}
+
+// imBusinessFailure 解析钉钉、飞书、企业微信机器人返回的业务码。
+// 三个平台在鉴权失败、签名错误、关键词不符、限流等情况下都会返回 HTTP 200 +
+// 非 0 业务码，因此必须读响应体判断，不能只看 HTTP 状态码。
+func imBusinessFailure(channelType string, body []byte) (error, bool) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return nil, false
+	}
+	var payload struct {
+		ErrCode *int   `json:"errcode"`
+		Code    *int   `json:"code"`
+		ErrMsg  string `json:"errmsg"`
+		Msg     string `json:"msg"`
+	}
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return fmt.Errorf("%s 返回无法解析的响应: %v", channelType, err), false
+	}
+	var codePtr *int
+	var msg string
+	switch channelType {
+	case ChannelFeishu:
+		if payload.Code != nil {
+			codePtr, msg = payload.Code, payload.Msg
+		} else if payload.ErrCode != nil {
+			codePtr, msg = payload.ErrCode, payload.ErrMsg
+		}
+	default:
+		if payload.ErrCode != nil {
+			codePtr, msg = payload.ErrCode, payload.ErrMsg
+		} else if payload.Code != nil {
+			codePtr, msg = payload.Code, payload.Msg
+		}
+	}
+	if codePtr == nil || *codePtr == 0 {
+		return nil, false
+	}
+	code := *codePtr
+	if msg == "" {
+		msg = "unknown"
+	}
+	err := fmt.Errorf("%s 业务错误 code=%d: %s", channelType, code, msg)
+	return err, imRetryableError(channelType, code, msg)
+}
+
+// imRetryableError 判断机器人业务错误是否属于可重试的临时故障（限流/系统繁忙）。
+func imRetryableError(channelType string, code int, msg string) bool {
+	switch channelType {
+	case ChannelWeCom:
+		if code == -1 || code == 45009 {
+			return true
+		}
+	case ChannelFeishu:
+		if code == 99991400 {
+			return true
+		}
+	}
+	lower := strings.ToLower(msg)
+	for _, kw := range []string{"freq", "rate limit", "too many", "busy", "timeout", "too fast", "qps", "频率", "限流", "繁忙", "超时", "频繁"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // dingTalkPayload 生成钉钉自定义机器人请求：secret 非空时按官方规则加签。
@@ -388,7 +471,8 @@ func markDeliverySent(db *gorm.DB, d *Delivery) {
 	d.Status = StatusSent
 	d.SentAt = &now
 	d.LastError = ""
-	if err := db.Save(d).Error; err != nil {
+	d.NextRetryAt = nil
+	if err := saveDeliveryState(db, d); err != nil {
 		logger.Error("notify: 写投递成功状态失败: %v", err)
 	}
 }

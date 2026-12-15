@@ -477,11 +477,16 @@ func Apply(lookup ConfigLookup, dataDir string, auto bool) error {
 		if werr := writePending(dataDir, &pendingUpdate{
 			RecordID: record.ID, From: fromVersion, To: record.ToVersion, StartedAt: time.Now(),
 		}); werr != nil {
-			logger.Error("写入更新标记失败（继续重启）：%v", werr)
+			if rbErr := rollback(record.FromVersion, dataDir); rbErr != nil {
+				return failWithRecord(&record, fmt.Errorf("写入更新标记失败，回滚也失败: %w；回滚: %v", werr, rbErr))
+			}
+			return failWithRecord(&record, fmt.Errorf("写入更新标记失败，已回滚: %w", werr))
 		}
 		setProgress(func(p *Progress) { p.State, p.Stage = "restarting", "正在重启应用" })
 		if err = restartFn(); err != nil {
-			rollback(record.FromVersion, dataDir)
+			if rbErr := rollback(record.FromVersion, dataDir); rbErr != nil {
+				return failWithRecord(&record, fmt.Errorf("重启失败且回滚失败: %w；回滚: %v", err, rbErr))
+			}
 			return failWithRecord(&record, fmt.Errorf("重启失败，已回滚: %w", err))
 		}
 		// 生产路径 exec 成功后不会返回；能走到这里说明是可返回的重启实现，标记完成。
@@ -550,15 +555,21 @@ func stageAndSwap(fpkPath, dataDir string, record *UpdateRecord) error {
 	os.RemoveAll(oldUI)
 	if _, err = os.Stat(uiDir); err == nil {
 		if err = os.Rename(uiDir, oldUI); err != nil {
-			rollback(record.FromVersion, dataDir)
+			rbErr := rollback(record.FromVersion, dataDir)
 			os.RemoveAll(stageDir)
+			if rbErr != nil {
+				return fmt.Errorf("替换 ui 失败且回滚失败: %w；回滚: %v", err, rbErr)
+			}
 			return fmt.Errorf("替换 ui 失败，已回滚: %w", err)
 		}
 	}
 	if err = os.Rename(filepath.Join(stageDir, "ui"), uiDir); err != nil {
 		// ui 换失败不影响二进制（新二进制通常兼容旧 ui），但为一致起见回滚。
-		rollback(record.FromVersion, dataDir)
+		rbErr := rollback(record.FromVersion, dataDir)
 		os.RemoveAll(stageDir)
+		if rbErr != nil {
+			return fmt.Errorf("替换 ui 失败且回滚失败: %w；回滚: %v", err, rbErr)
+		}
 		return fmt.Errorf("替换 ui 失败，已回滚: %w", err)
 	}
 	os.RemoveAll(oldUI)
@@ -567,29 +578,53 @@ func stageAndSwap(fpkPath, dataDir string, record *UpdateRecord) error {
 	return nil
 }
 
-func rollback(fromVersion, dataDir string) {
+func rollback(fromVersion, dataDir string) error {
 	backupDir := filepath.Join(dataDir, "updates", "backup")
-	exePath, err := os.Executable()
+	exePath, err := exePathFn()
 	if err != nil {
-		logger.Error("回滚失败，无法定位运行程序: %v", err)
-		return
+		return fmt.Errorf("无法定位运行程序: %w", err)
 	}
 	exeBase := filepath.Base(exePath)
 	if err = copyFile(filepath.Join(backupDir, exeBase), exePath); err != nil {
-		logger.Error("回滚二进制失败: %v", err)
-		return
+		return fmt.Errorf("回滚二进制失败: %w", err)
 	}
 	uiDir := filepath.Join(filepath.Dir(exePath), "ui")
 	oldUI := filepath.Join(filepath.Dir(exePath), ".ui-old")
+	var uiErr error
 	if _, err = os.Stat(oldUI); err == nil {
-		os.RemoveAll(uiDir)
-		if err = os.Rename(oldUI, uiDir); err != nil {
-			logger.Error("回滚 ui 失败: %v", err)
+		if err = os.RemoveAll(uiDir); err != nil {
+			uiErr = fmt.Errorf("清理待覆盖 ui 失败: %w", err)
+		} else if err = os.Rename(oldUI, uiDir); err != nil {
+			uiErr = fmt.Errorf("恢复旧 ui 目录失败: %w", err)
 		}
-	} else if berr := copyDir(filepath.Join(backupDir, "ui"), uiDir); berr != nil {
-		logger.Error("回滚 ui 失败: %v", berr)
+	} else if berr := restoreUIDir(filepath.Join(backupDir, "ui"), uiDir); berr != nil {
+		uiErr = fmt.Errorf("恢复 ui 备份失败: %w", berr)
+	}
+	if uiErr != nil {
+		return uiErr
 	}
 	logger.Info("已回滚到 %s（备份在 %s）", fromVersion, backupDir)
+	return nil
+}
+
+// restoreUIDir 用备份目录重建 ui：先复制到临时目录再整体替换，避免旧目录里
+// 新版本多出来的文件残留成「新旧混合」 UI。
+func restoreUIDir(backupUI, uiDir string) error {
+	tmp := uiDir + ".rollback"
+	os.RemoveAll(tmp)
+	if err := copyDir(backupUI, tmp); err != nil {
+		os.RemoveAll(tmp)
+		return err
+	}
+	if err := os.RemoveAll(uiDir); err != nil {
+		os.RemoveAll(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, uiDir); err != nil {
+		os.RemoveAll(tmp)
+		return err
+	}
+	return nil
 }
 
 func writePending(dataDir string, pending *pendingUpdate) error {

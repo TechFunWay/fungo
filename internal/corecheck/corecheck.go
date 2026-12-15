@@ -78,9 +78,9 @@ var Packages = []Pkg{
 
 	// T4
 	{"authz", 4, []string{"database", "feature", "model", "logger", "response"}, false},
-	{"ical", 4, []string{"database"}, false},
+	{"ical", 4, []string{"database", "model"}, false},
 	{"middleware", 4, []string{"auth", "database", "logger", "response"}, false},
-	{"security", 4, []string{"auth", "database", "logger", "response"}, false},
+	{"security", 4, []string{"auth", "database", "logger", "model", "response"}, false},
 	{"sysconfig", 4, []string{"database", "response", "version"}, false},
 
 	// T5

@@ -45,18 +45,33 @@ func InitDefaultConfigs(db *gorm.DB) error {
 		}).Create(&row).Error; err != nil {
 			return err
 		}
+		// Public 是代码侧属性，不是管理员可改字段：已有行要跟随注册定义同步，
+		// 否则新版本把配置改为私有后，老库 public=true 仍会从公开接口泄露。
+		var stored database.SystemConfig
+		if err := db.Where(map[string]interface{}{"user_id": 0, "key": def.Key}).First(&stored).Error; err != nil {
+			return err
+		}
+		if stored.Public != def.Public {
+			if err := db.Model(&database.SystemConfig{}).Where("id = ?", stored.ID).
+				UpdateColumn("public", def.Public).Error; err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
 func GetPublicConfigs(db *gorm.DB) (map[string]string, error) {
 	var configs []database.SystemConfig
-	if err := db.Where("public = ?", true).Find(&configs).Error; err != nil {
+	if err := db.Where(map[string]interface{}{"user_id": 0, "public": true}).Find(&configs).Error; err != nil {
 		return nil, err
 	}
 	result := make(map[string]string)
 	for _, c := range configs {
-		if isInternalKey(c.Key) {
+		// 以当前注册定义为真源与数据库 public 列取交集：未注册的旧 key、
+		// 已改为非公开或内部项的配置都不能从公开接口暴露。
+		def, ok := GetConfigDef(c.Key)
+		if !ok || def.Scope != ScopeSystem || !def.Public || def.Internal {
 			continue
 		}
 		result[c.Key] = c.Value

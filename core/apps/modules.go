@@ -140,13 +140,12 @@ func DisableGuard() gin.HandlerFunc {
 		// 模块启停端点自身永远放行（全局 admin 组的 /api/modules/:id/enable|disable
 		// 与各应用挂的空间管理出口 /api/<app>/admin/modules/:id/...）：否则停用
 		// 后连「重新启用」的入口也被拦死，只能改库救回来（2026-11-30 浏览器
-		// 全链路测试发现的自锁死）。
+		// 全链路测试发现的自锁死）。只按匹配到的路由模式精确豁免，
+		// 不能对任意含 /modules/ 且以 /enable|/disable 结尾的业务路径放行。
 		p := c.Request.URL.Path
-		if strings.HasSuffix(p, "/enable") || strings.HasSuffix(p, "/disable") {
-			if strings.Contains(p, "/modules/") {
-				c.Next()
-				return
-			}
+		if isModuleToggleEndpoint(c.FullPath()) {
+			c.Next()
+			return
 		}
 		segment := firstAPISegment(p)
 		if segment == "" {
@@ -168,6 +167,18 @@ func DisableGuard() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// isModuleToggleEndpoint 只豁免真正的模块启停端点路由模式：
+// 全局 /api/modules/:id/(enable|disable) 或 /api/<app>/admin/modules/:id/(enable|disable)。
+func isModuleToggleEndpoint(fullPath string) bool {
+	for _, action := range []string{"enable", "disable"} {
+		if strings.HasSuffix(fullPath, "/api/modules/:id/"+action) ||
+			strings.HasSuffix(fullPath, "/admin/modules/:id/"+action) {
+			return true
+		}
+	}
+	return false
 }
 
 // ModuleView 是 GET /api/modules 的单模块元数据，前端导航与权限界面共用。

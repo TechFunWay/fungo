@@ -150,6 +150,69 @@ func TestNextOccurrenceLeapMonthAnchorWithoutLeapYear(t *testing.T) {
 	}
 }
 
+// interval>1 的年度序列必须按 anchor.Year 起算（anchor.Year+k*interval），
+// 不能因为查询发生在农历年末/年初而改变相位。
+func TestNextOccurrenceIntervalAlignsToAnchorYear(t *testing.T) {
+	loc := fixedCST()
+	anchor := Date{Year: 1990, Month: 8, Day: 15}
+	// 2026-01-01 仍属农历 2025 年；2026-1990=36 是 3 的倍数，下一次应是农历 2026 八月十五。
+	from := time.Date(2026, 1, 1, 9, 0, 0, 0, loc)
+	got, err := NextOccurrence(anchor, from, loc, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := FromTime(got)
+	if d.Year != 2026 || d.Month != 8 || d.Day != 15 {
+		t.Fatalf("expected lunar 2026-8-15, got %d-%d-%d (%v)", d.Year, d.Month, d.Day, got)
+	}
+	if want := "2026-09-25"; got.Format("2006-01-02") != want {
+		t.Fatalf("expected %s, got %s", want, got.Format("2006-01-02"))
+	}
+	// 同锚点、不同查询时间（已过当年八月十五）结果序列相位不变：下一次是 2029 年。
+	next, err := NextOccurrence(anchor, time.Date(2026, 9, 20, 9, 0, 0, 0, loc), loc, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nd := FromTime(next)
+	if nd.Year != 2026 || nd.Month != 8 || nd.Day != 15 {
+		t.Fatalf("expected lunar 2026-8-15 for 2026-09-20, got %d-%d-%d (%v)", nd.Year, nd.Month, nd.Day, next)
+	}
+	after, err := NextOccurrence(anchor, got, loc, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ad := FromTime(after)
+	if ad.Year != 2029 || ad.Month != 8 || ad.Day != 15 {
+		t.Fatalf("expected next lunar 2029-8-15, got %d-%d-%d (%v)", ad.Year, ad.Month, ad.Day, after)
+	}
+}
+
+// 农历每月重复跨闰月：2025 年有闰六月，从六月初一的下一次应是闰六月初一，而不是直接跳到七月。
+func TestNextMonthlyOccurrenceVisitsLeapMonth(t *testing.T) {
+	loc := fixedCST()
+	from, err := ToSolar(2025, 6, 1, loc)
+	if err != nil {
+		t.Fatalf("ToSolar: %v", err)
+	}
+	got, err := NextMonthlyOccurrence(1, from, loc, 1)
+	if err != nil {
+		t.Fatalf("NextMonthlyOccurrence: %v", err)
+	}
+	d := FromTime(got)
+	if d.Year != 2025 || d.Month != -6 || d.Day != 1 {
+		t.Fatalf("expected lunar 2025 leap-6 day 1, got %d-%d-%d (%v)", d.Year, d.Month, d.Day, got)
+	}
+	// 从闰六月初一继续推进，应回到常规七月初一。
+	next, err := NextMonthlyOccurrence(1, got, loc, 1)
+	if err != nil {
+		t.Fatalf("NextMonthlyOccurrence after leap: %v", err)
+	}
+	nd := FromTime(next)
+	if nd.Year != 2025 || nd.Month != 7 || nd.Day != 1 {
+		t.Fatalf("expected lunar 2025-7-1, got %d-%d-%d (%v)", nd.Year, nd.Month, nd.Day, next)
+	}
+}
+
 func TestYearName(t *testing.T) {
 	if got := YearName(2026); got != "丙午马年" {
 		t.Fatalf("YearName(2026) = %q", got)

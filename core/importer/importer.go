@@ -237,46 +237,49 @@ func labelOf(f Field) string {
 
 // normalizeValue 执行内置类型校验并返回规范化后的值。
 func normalizeValue(f Field, value string) (string, error) {
+	var normalized string
 	switch f.Type {
 	case "", TypeString:
-		if f.Validate != nil {
-			if err := f.Validate(value); err != nil {
-				return value, err
-			}
-		}
-		return value, nil
+		normalized = value
 
 	case TypeInt:
-		normalized := strings.ReplaceAll(value, ",", "")
+		normalized = strings.ReplaceAll(value, ",", "")
 		if _, err := strconv.ParseInt(normalized, 10, 64); err != nil {
 			return value, fmt.Errorf("应为整数")
 		}
-		return normalized, nil
 
 	case TypeFloat:
-		normalized := strings.ReplaceAll(value, ",", "")
+		normalized = strings.ReplaceAll(value, ",", "")
 		if _, err := strconv.ParseFloat(normalized, 64); err != nil {
 			return value, fmt.Errorf("应为数字")
 		}
-		return normalized, nil
 
 	case TypeBool:
 		switch strings.ToLower(value) {
 		case "true", "1", "是", "yes", "y":
-			return "true", nil
+			normalized = "true"
 		case "false", "0", "否", "no", "n":
-			return "false", nil
+			normalized = "false"
+		default:
+			return value, fmt.Errorf("应为是/否（true/false、1/0）")
 		}
-		return value, fmt.Errorf("应为是/否（true/false、1/0）")
 
 	case TypeDate:
-		normalized, err := normalizeDate(value)
+		date, err := normalizeDate(value)
 		if err != nil {
 			return value, err
 		}
-		return normalized, nil
+		normalized = date
+
+	default:
+		return value, fmt.Errorf("未知字段类型：%s", f.Type)
 	}
-	return value, fmt.Errorf("未知字段类型：%s", f.Type)
+	if f.Validate != nil {
+		if err := f.Validate(normalized); err != nil {
+			return value, err
+		}
+	}
+	return normalized, nil
 }
 
 // normalizeDate 接受常见日期写法与 Excel 序列号（1899-12-30 起）。

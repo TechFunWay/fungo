@@ -186,6 +186,7 @@ func Build(opts BuildOptions) []View {
 		caps[key] = true
 	}
 	shown := make(map[string]bool, len(nodes))
+	visiting := make(map[string]bool)
 	var visible func(id string) bool
 	visible = func(id string) bool {
 		if value, ok := shown[id]; ok {
@@ -195,6 +196,12 @@ func Build(opts BuildOptions) []View {
 		if !ok {
 			return false
 		}
+		// 注册表里若出现父子成环（Register 只能拦住自父节点），沿 Parent
+		// 上溯会无限递归。这里用 visiting 标记当前链，成环节点按不可见处理。
+		if visiting[id] {
+			return false
+		}
+		visiting[id] = true
 		result := true
 		if node.Hidden || opts.Hidden[node.ID] {
 			result = false
@@ -206,6 +213,7 @@ func Build(opts BuildOptions) []View {
 		if result && node.Parent != "" {
 			result = visible(node.Parent)
 		}
+		delete(visiting, id)
 		shown[id] = result
 		return result
 	}

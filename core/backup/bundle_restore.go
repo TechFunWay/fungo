@@ -645,6 +645,23 @@ func swapBundleTargets(dataDir, staging string, targets []bundleSwapTarget, mani
 	if err != nil {
 		return fmt.Errorf("创建恢复事务目录失败: %w", err)
 	}
+	// targets 是在关闭数据库连接池之前清点的；SQLite 在最后一条连接正常关闭时会
+	// checkpoint 并删除 -wal/-shm（WAL 模式下）。若 sidecar 在关库后消失了，就不能
+	// 再把它记成“已存在待停放”，否则停放 rename 会 ENOENT，回滚也会误报目标缺失。
+	for i := range targets {
+		if targets[i].Kind != bundleKindSidecar || !targets[i].Existed {
+			continue
+		}
+		if _, statErr := os.Lstat(targets[i].Target); statErr != nil {
+			if os.IsNotExist(statErr) {
+				targets[i].Existed = false
+				targets[i].Old = ""
+				continue
+			}
+			_ = os.RemoveAll(parkRoot)
+			return fmt.Errorf("检查当前数据失败 %s: %w", targets[i].Target, statErr)
+		}
+	}
 	now := time.Now()
 	journal := &bundleRestoreJournal{
 		Version:     bundleJournalVersion,

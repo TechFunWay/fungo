@@ -48,7 +48,7 @@ func openTestDB(t *testing.T, lg gormlogger.Interface) *gorm.DB {
 		t.Fatalf("underlying db: %v", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&database.User{}, &database.SecurityQuestion{}); err != nil {
+	if err := db.AutoMigrate(&database.User{}, &database.SecurityQuestion{}, &SecurityAnswerAttempt{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return db

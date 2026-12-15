@@ -8,8 +8,6 @@ import (
 
 	"github.com/TechFunWay/fungo/core/auth"
 	"github.com/TechFunWay/fungo/core/database"
-
-	"gorm.io/gorm"
 )
 
 // TestSetSecurityQuestionsCreateThenUpdate 锁定 SetSecurityQuestions 的行为契约：
@@ -178,11 +176,11 @@ func TestGetSecurityQuestionsNoRow(t *testing.T) {
 }
 
 // TestGetSecurityQuestionsByUsername 锁定按用户名读取契约：
-// 有/无安全问题都成功并附带 user_id；用户不存在返回 gorm.ErrRecordNotFound。
+// 有/无安全问题、用户不存在都成功返回统一空结果；不返回内部 user_id。
 func TestGetSecurityQuestionsByUsername(t *testing.T) {
 	db := newTestDB(t)
 	a := seedUser(t, db, "alice")
-	b := seedUser(t, db, "bob")
+	seedUser(t, db, "bob")
 	if err := SetSecurityQuestions(db, a.ID, "qa1", "aa1", "qa2", "aa2", "qa3", "aa3"); err != nil {
 		t.Fatalf("set: %v", err)
 	}
@@ -191,23 +189,32 @@ func TestGetSecurityQuestionsByUsername(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get alice: %v", err)
 	}
-	if got["user_id"] != a.ID || got["has_questions"] != true || got["question1"] != "qa1" {
+	if got["has_questions"] != true || got["question1"] != "qa1" {
 		t.Fatalf("alice = %v", got)
+	}
+	if _, hasID := got["user_id"]; hasID {
+		t.Fatalf("响应不应包含内部 user_id: %v", got)
 	}
 
 	got, err = GetSecurityQuestionsByUsername(db, "bob")
 	if err != nil {
 		t.Fatalf("get bob: %v", err)
 	}
-	if got["user_id"] != b.ID || got["has_questions"] != false {
+	if got["has_questions"] != false {
 		t.Fatalf("bob = %v", got)
 	}
-
-	if _, err := GetSecurityQuestionsByUsername(db, "ghost"); !errors.Is(err, gorm.ErrRecordNotFound) {
-		t.Fatalf("ghost: got %v, want ErrRecordNotFound", err)
+	if _, hasID := got["user_id"]; hasID {
+		t.Fatalf("响应不应包含内部 user_id: %v", got)
 	}
-	if _, err := GetSecurityQuestionsByUsername(db, ""); !errors.Is(err, gorm.ErrRecordNotFound) {
-		t.Fatalf("空用户名: got %v, want ErrRecordNotFound", err)
+
+	// 不存在用户与未设置问题同形，不能用来枚举账号。
+	ghost, err := GetSecurityQuestionsByUsername(db, "ghost")
+	if err != nil || ghost["has_questions"] != false || ghost["question1"] != "" {
+		t.Fatalf("ghost: got %v err %v, want empty set", ghost, err)
+	}
+	empty, err := GetSecurityQuestionsByUsername(db, "")
+	if err != nil || empty["has_questions"] != false {
+		t.Fatalf("空用户名: got %v err %v, want empty set", empty, err)
 	}
 }
 
@@ -275,8 +282,8 @@ func TestDBErrorBranches(t *testing.T) {
 	if _, err := GetSecurityQuestionsByUsername(db, "alice"); err == nil {
 		t.Fatal("get by username 应在表缺失时报错")
 	}
-	if _, err := GetSecurityQuestionsByUsername(db, "ghost"); err == nil {
-		t.Fatal("user 表完好但安全问题表缺失时也应报错")
+	if _, err := GetSecurityQuestionsByUsername(db, "ghost"); err != nil {
+		t.Fatalf("用户不存在时不应查安全问题表: %v", err)
 	}
 }
 

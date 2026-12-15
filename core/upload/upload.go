@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -19,6 +21,11 @@ import (
 
 // MaxUploadSize is the default largest accepted upload (bytes).
 const MaxUploadSize = 20 << 20 // 20 MiB
+
+// PrivateDir 是上传根目录下保留给「必须经鉴权下载路由读取」的私有文件子目录名
+// （如 core/attachment 登记的附件）。ServeUpload 永远不会静态服务这个目录，
+// 直接 GET /uploads/<PrivateDir>/... 一律 404；私有文件只能由模块自己的鉴权路由读取。
+const PrivateDir = "_private"
 
 // ErrInvalidFile 表示用户上传的文件不合格（类型/大小/空文件），HTTP 层应回 400。
 var ErrInvalidFile = errors.New("上传文件不合格")
@@ -123,6 +130,17 @@ type SavedFile struct {
 // 返回的错误里，errors.Is(err, ErrInvalidFile) 为真表示用户输入问题（回 400），
 // 其余是落盘问题（回 500）。
 func SaveFile(uploadDir string, file *multipart.FileHeader, opts Options) (SavedFile, error) {
+	return SaveFileTo(uploadDir, "", file, opts)
+}
+
+// SaveFileTo 与 SaveFile 相同，但把文件落到 uploadDir 下指定的子目录（如 PrivateDir）
+// 再按日期分目录；SavedFile.Path 仍以 /uploads/ 开头并带上该子目录段，
+// 这样调用方自己的鉴权下载路由可以按同一路径映射回磁盘。
+func SaveFileTo(uploadDir, subdir string, file *multipart.FileHeader, opts Options) (SavedFile, error) {
+	subdir, err := cleanSubdir(subdir)
+	if err != nil {
+		return SavedFile{}, err
+	}
 	if opts.MaxSize <= 0 {
 		opts.MaxSize = MaxUploadSize
 	}
@@ -159,7 +177,7 @@ func SaveFile(uploadDir string, file *multipart.FileHeader, opts Options) (Saved
 		fmt.Sprintf("%02d", now.Month()),
 		fmt.Sprintf("%02d", now.Day()),
 	)
-	dir := filepath.Join(uploadDir, datePath)
+	dir := filepath.Join(uploadDir, filepath.FromSlash(subdir), datePath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return SavedFile{}, fmt.Errorf("创建上传目录失败: %w", err)
 	}
@@ -185,8 +203,25 @@ func SaveFile(uploadDir string, file *multipart.FileHeader, opts Options) (Saved
 		return SavedFile{}, fmt.Errorf("保存上传文件失败: %w", closeErr)
 	}
 
-	relativePath := "/uploads/" + strings.ReplaceAll(filepath.Join(datePath, filename), "\\", "/")
+	relativePath := "/uploads/" + path.Join(subdir, strings.ReplaceAll(datePath, "\\", "/"), filename)
 	return SavedFile{Path: relativePath, Name: file.Filename, Mime: contentType, Size: written}, nil
+}
+
+// cleanSubdir 规范化 SaveFileTo 的子目录：只允许相对 uploadDir 的普通路径段，
+// 拒绝绝对路径、.. 越界、NUL 与 Windows 盘符冒号。
+func cleanSubdir(raw string) (string, error) {
+	value := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if value == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(value, 0) {
+		return "", fmt.Errorf("上传子目录不合法")
+	}
+	clean := path.Clean(value)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") || strings.Contains(clean, ":") {
+		return "", fmt.Errorf("上传子目录不合法")
+	}
+	return clean, nil
 }
 
 // HandleFileUpload 按档位收文件。图片档用内容嗅探决定扩展名；
@@ -235,7 +270,7 @@ func acceptFile(profile Profile, filename, contentType string) (string, error) {
 		if !documentExts[ext] {
 			return "", fmt.Errorf("不支持的文件类型：%s", ext)
 		}
-		if contentType == "text/html" || contentType == "image/svg+xml" {
+		if isUnsafeContentType(contentType) {
 			return "", fmt.Errorf("不允许上传网页或 SVG 文件")
 		}
 		return ext, nil
@@ -247,12 +282,34 @@ func acceptFile(profile Profile, filename, contentType string) (string, error) {
 		if dangerousExts[ext] {
 			return "", fmt.Errorf("不允许上传可执行或脚本文件：%s", ext)
 		}
-		if contentType == "text/html" || contentType == "image/svg+xml" {
+		if isUnsafeContentType(contentType) {
 			return "", fmt.Errorf("不允许上传网页或 SVG 文件")
 		}
 		return ext, nil
 	}
 	return "", fmt.Errorf("未知上传档位")
+}
+
+// mediaTypeOf 取 Content-Type 的媒体类型（去掉 charset 等参数并转小写）。
+// http.DetectContentType 对文本类总是带 "; charset=utf-8"，不能直接整串比较。
+func mediaTypeOf(contentType string) string {
+	value := strings.TrimSpace(contentType)
+	if parsed, _, err := mime.ParseMediaType(value); err == nil {
+		return strings.ToLower(parsed)
+	}
+	if idx := strings.IndexByte(value, ';'); idx >= 0 {
+		value = value[:idx]
+	}
+	return strings.ToLower(strings.TrimSpace(value))
+}
+
+// isUnsafeContentType 拦截网页、SVG/XML 类可执行/可脚本化载荷。
+func isUnsafeContentType(contentType string) bool {
+	switch mediaTypeOf(contentType) {
+	case "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml":
+		return true
+	}
+	return false
 }
 
 // ServeUpload 静态服务上传目录：图片内联，其余文件强制 attachment，
@@ -268,6 +325,13 @@ func ServeUpload(uploadDir string) gin.HandlerFunc {
 		// Clean the request path against "/" first so any ".." segments are
 		// collapsed before joining — this prevents path traversal out of root.
 		rel := filepath.Clean("/" + c.Param("filepath"))
+		// 私有子目录（附件等需鉴权下载的文件）永远不静态服务；
+		// 路径段按大小写不敏感比较，避免 macOS/Windows 文件系统上的大小写绕过。
+		relative := strings.TrimPrefix(rel, string(os.PathSeparator))
+		if first := strings.SplitN(filepath.ToSlash(relative), "/", 2)[0]; strings.EqualFold(first, PrivateDir) {
+			c.Status(http.StatusNotFound)
+			return
+		}
 		fullPath := filepath.Join(root, rel)
 
 		// Defense in depth: ensure the lexical path stays inside the root.
@@ -284,6 +348,12 @@ func ServeUpload(uploadDir string) gin.HandlerFunc {
 		}
 		resolved, err := filepath.EvalSymlinks(fullPath)
 		if err != nil || (resolved != resolvedRoot && !strings.HasPrefix(resolved, resolvedRoot+string(os.PathSeparator))) {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		// 符号链接解析后再兜一道：解析结果不能落进私有子目录。
+		resolvedPrivate := filepath.Join(resolvedRoot, PrivateDir)
+		if resolved == resolvedPrivate || strings.HasPrefix(resolved, resolvedPrivate+string(os.PathSeparator)) {
 			c.Status(http.StatusNotFound)
 			return
 		}

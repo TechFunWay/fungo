@@ -232,6 +232,48 @@ func TestOnlyOneFamilySpacePerUser(t *testing.T) {
 	}
 }
 
+// 一人一家约束必须覆盖邀请/加入路径，而不只是创建路径。
+func TestOnlyOneFamilySpaceEnforcedOnInvite(t *testing.T) {
+	env := newSpaceEnv(t)
+	f1 := env.createSpace(t, "alice", "家一", TypeFamily)
+	if code, body := env.do(t, "alice", http.MethodPost, "/api/spaces/"+itoa(f1)+"/members", `{"username":"bob","role":"member"}`); code != http.StatusOK {
+		t.Fatalf("invite bob to first family = %d %s", code, body)
+	}
+	// kid 建第二个家庭并邀请已在家庭一的 bob → 必须被拒。
+	f2 := env.createSpace(t, "kid", "家二", TypeFamily)
+	code, body := env.do(t, "kid", http.MethodPost, "/api/spaces/"+itoa(f2)+"/members", `{"username":"bob","role":"member"}`)
+	if code != http.StatusConflict {
+		t.Fatalf("invite member of another family = %d %s, want 409", code, body)
+	}
+	if !strings.Contains(body, "家庭") {
+		t.Fatalf("应返回家庭空间限制文案: %s", body)
+	}
+	// bob 只属于家庭一，不应被写进家庭二。
+	spaces, err := ListSpacesForUser(env.db, env.users["bob"].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spaces) != 1 || spaces[0].ID != f1 {
+		t.Fatalf("bob should only belong to family one, got %+v", spaces)
+	}
+	// 退出家庭一后可重新加入家庭二。
+	if code, body := env.do(t, "alice", http.MethodDelete, "/api/spaces/"+itoa(f1)+"/members/"+itoa(memberIDOf(t, env, f1, "bob")), ""); code != http.StatusOK {
+		t.Fatalf("remove bob from family one = %d %s", code, body)
+	}
+	if code, body := env.do(t, "kid", http.MethodPost, "/api/spaces/"+itoa(f2)+"/members", `{"username":"bob","role":"member"}`); code != http.StatusOK {
+		t.Fatalf("re-invite bob after leaving = %d %s", code, body)
+	}
+}
+
+func memberIDOf(t *testing.T, env *spaceEnv, spaceID uint, username string) uint {
+	t.Helper()
+	var member SpaceMember
+	if err := env.db.Where("space_id = ? AND user_id = ? AND left_at IS NULL", spaceID, env.users[username].ID).First(&member).Error; err != nil {
+		t.Fatalf("find member %s in %d: %v", username, spaceID, err)
+	}
+	return member.ID
+}
+
 func TestInviteUnknownUsername404(t *testing.T) {
 	env := newSpaceEnv(t)
 	id := env.createSpace(t, "alice", "我家", TypeFamily)

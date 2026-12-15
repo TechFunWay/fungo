@@ -100,9 +100,13 @@ const MAX_MESSAGE_LENGTH = 120;
 
 const isHtmlBody = (text, contentType) => {
   if (contentType && /html/i.test(contentType)) return true;
-  const head = String(text).trimStart().slice(0, 300).toLowerCase();
+  const trimmed = String(text).trimStart();
+  // 合法 JSON 不可能以 "<" 开头；先看正文是不是从标签开始，再判断是不是 HTML 页面。
+  // 之前直接 head.includes("<html") 会把 data 里带 <html> 片段的成功响应误判成 SPA 回落。
+  if (!trimmed.startsWith("<")) return false;
+  const head = trimmed.slice(0, 300).toLowerCase();
   return head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<head")
-    || head.includes("<html");
+    || head.startsWith("<!--") || head.includes("<html");
 };
 
 /**
@@ -193,7 +197,15 @@ export function resolveApiResponse(input = {}) {
   }
 
   const envelope = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
-  const code = envelope && Number.isFinite(Number(envelope.code)) ? Number(envelope.code) : null;
+  // 只认真正的数字或非空数字字符串：Number(null) / Number("") 都是 0，不能把缺 code 的
+  // 响应误判成 code === 0 的成功。
+  let code = null;
+  const rawCode = envelope ? envelope.code : undefined;
+  if (typeof rawCode === "number" && Number.isFinite(rawCode)) {
+    code = rawCode;
+  } else if (typeof rawCode === "string" && rawCode.trim() !== "" && Number.isFinite(Number(rawCode))) {
+    code = Number(rawCode);
+  }
   const serverMessage = envelope && typeof envelope.message === "string" ? envelope.message.trim() : "";
   const okStatus = status >= 200 && status < 300;
 

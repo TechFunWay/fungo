@@ -316,6 +316,60 @@ func TestHandleUpdateBatchSuccess(t *testing.T) {
 	}
 }
 
+// PUT 成功响应必须与 GET 使用同一套视图组装：
+// 已注册但未落库的项要按默认值补齐，库里已下线的脏孤儿行不能让提交成功的 PUT 返回 500。
+func TestHandleUpdateResponseReusesListTolerance(t *testing.T) {
+	seedSampleDefs(t)
+	db := newTestDB(t)
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	// 让 s_switch 暂时没有数据库行（模拟未落库/新注册项）。
+	if err := db.Where("`key` = ?", "s_switch").Delete(&Entity{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 插入一条已下线且值非法的历史孤儿行。
+	if err := db.Create(&Entity{
+		Key: "legacy_orphan", Name: "旧配置", Type: "switch", Value: "not-a-bool", Enabled: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	r := newTestRouter(t, db)
+	w := doRequest(t, r, http.MethodPut, "/api/business-configs", "admin",
+		[]byte(`{"items":[{"key":"s_text","value":"changed"}]}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT 状态 = %d body=%s", w.Code, w.Body.String())
+	}
+	var payload struct {
+		Data struct {
+			Items []map[string]interface{} `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("解析响应: %v body=%s", err, w.Body.String())
+	}
+	byKey := map[string]map[string]interface{}{}
+	for _, it := range payload.Data.Items {
+		byKey[it["key"].(string)] = it
+	}
+	if len(payload.Data.Items) != 7 {
+		t.Fatalf("items = %d, want 7（6 个已注册 + 1 个孤儿）", len(payload.Data.Items))
+	}
+	if byKey["s_text"]["value_raw"] != "changed" {
+		t.Fatalf("s_text 未更新: %v", byKey["s_text"])
+	}
+	if _, ok := byKey["s_switch"]; !ok {
+		t.Fatal("未落库的已注册项 s_switch 未按默认值补齐")
+	}
+	orphan, ok := byKey["legacy_orphan"]
+	if !ok {
+		t.Fatal("孤儿行应保留返回")
+	}
+	if orphan["enabled"].(bool) {
+		t.Fatal("孤儿行 Enabled 必须强制为 false")
+	}
+}
+
 // 并发写同一 key：SQLite MaxOpenConns=1，事务串行；不允许出现部分写或崩溃。
 // 与 AGENTS.md「并发好」硬要求一致。
 func TestHandleUpdateConcurrentSameKey(t *testing.T) {

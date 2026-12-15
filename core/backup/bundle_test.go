@@ -776,6 +776,68 @@ func addBundleEntry(t *testing.T, archive, entryName string, content []byte) str
 
 // ---------- 库内引用与包内文件必须一致 ----------
 
+// 旧版本打的包里没有新模块的表/列，新版本新增的引用规则不能拿"包里没有目录树"
+// 把旧备份直接判死：先跳过不存在的表/列，再要求目录树存在。
+func TestListBundlesSortsSameSecondSuffixes(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{
+		"bundle_20260101_120000.zip",
+		"bundle_20260101_120000-1.zip",
+		"bundle_20260101_120000-2.zip",
+		"bundle_20260101_120000-10.zip",
+		"bundle_20260101_130000.zip",
+	}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(Dir(dir), name), []byte("x"), 0o600); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+	items, err := ListBundles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"bundle_20260101_130000.zip",
+		"bundle_20260101_120000-10.zip",
+		"bundle_20260101_120000-2.zip",
+		"bundle_20260101_120000-1.zip",
+		"bundle_20260101_120000.zip",
+	}
+	if len(items) != len(want) {
+		t.Fatalf("items = %d, want %d", len(items), len(want))
+	}
+	for i, name := range want {
+		if items[i].Name != name {
+			t.Fatalf("order[%d] = %s, want %s", i, items[i].Name, name)
+		}
+	}
+}
+
+func TestBundleRestoreSkipsReferenceRulesForNewerModules(t *testing.T) {
+	env := bundleSetup(t)
+	seedBundleMarker(t, env.db, "legacy-marker")
+	if err := env.db.Exec(`CREATE TABLE legacy_items (id INTEGER PRIMARY KEY)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 一条指向旧包不存在的表，一条指向存在表里不存在的列；两者都引用未打包的 attachments 树。
+	RegisterBundleReferenceRule(BundleReferenceRule{
+		Table: "new_module_files", Column: "file_path", Tree: "attachments",
+	})
+	RegisterBundleReferenceRule(BundleReferenceRule{
+		Table: "legacy_items", Column: "new_col", Tree: "attachments",
+	})
+	name := createBundleViaAPI(t, env, "")
+	pre := restoreBundleViaAPI(t, env, name)
+	if pre == "" {
+		t.Fatal("旧包恢复不该缺少恢复前快照")
+	}
+	select {
+	case <-env.exits:
+	case <-time.After(5 * time.Second):
+		t.Fatal("没有安排退出")
+	}
+}
+
 func TestBundleRestoreRejectsMissingReferencedFile(t *testing.T) {
 	env := bundleSetup(t)
 	writeBundleTestFile(t, filepath.Join(env.uploads, "2026", "12", "a.png"), "present")

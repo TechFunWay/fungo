@@ -12,6 +12,7 @@ package eventbus
 import (
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,18 +59,19 @@ func validateTopic(topic string) error {
 	if len(topic) == 0 {
 		return fmt.Errorf("eventbus: topic 为空")
 	}
-	dots := 0
-	for _, r := range topic {
-		if r == '.' {
-			dots++
-			continue
-		}
-		if !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '_' {
-			return fmt.Errorf("eventbus: topic %q 含非法字符（只允许小写字母/数字/下划线/点）", topic)
-		}
-	}
-	if dots != 2 {
+	parts := strings.Split(topic, ".")
+	if len(parts) != 3 {
 		return fmt.Errorf("eventbus: topic %q 必须是 module.entity.action 三段式", topic)
+	}
+	for _, part := range parts {
+		if part == "" {
+			return fmt.Errorf("eventbus: topic %q 必须是 module.entity.action 三段式（每段非空）", topic)
+		}
+		for _, r := range part {
+			if !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '_' {
+				return fmt.Errorf("eventbus: topic %q 含非法字符（只允许小写字母/数字/下划线/点）", topic)
+			}
+		}
 	}
 	return nil
 }

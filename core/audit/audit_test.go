@@ -5,11 +5,14 @@ import (
 	"encoding/csv"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/logger"
 	"github.com/TechFunWay/fungo/core/sysconfig"
 
 	"github.com/gin-gonic/gin"
@@ -152,5 +155,52 @@ func TestCleanupRespectsRetentionDays(t *testing.T) {
 	}
 	if len(actions) != 1 || actions[0] != "recent" {
 		t.Fatalf("retention cleanup kept %v, want [recent]", actions)
+	}
+}
+
+func TestLogDBFailureStillWritesAuditFile(t *testing.T) {
+	logDir := t.TempDir()
+	if err := logger.Init(logDir, 0, false); err != nil {
+		t.Fatalf("logger.Init: %v", err)
+	}
+	t.Cleanup(logger.Close)
+
+	db := setupAuditDB(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/profile", nil)
+	c.Set("userID", uint(7))
+	c.Set("username", "alice")
+	Log(db, c, "profile_update", "user", 7, "updated profile")
+
+	if c.GetBool("audit_logged") {
+		t.Fatal("db write failure must leave audit_logged false for MutationLogger fallback")
+	}
+
+	var content strings.Builder
+	if err := filepath.WalkDir(logDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		content.Write(data)
+		return nil
+	}); err != nil {
+		t.Fatalf("walk logs: %v", err)
+	}
+	got := content.String()
+	if !strings.Contains(got, "profile_update") || !strings.Contains(got, "db_write_failed") {
+		t.Fatalf("audit file missing failed-write record: %q", got)
 	}
 }

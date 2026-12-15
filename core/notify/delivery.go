@@ -107,7 +107,10 @@ func deliverWebhook(db *gorm.DB, d *Delivery, cfg imConfig, outbox *Outbox) {
 		d.Status = StatusSent
 		d.SentAt = &now
 		d.LastError = ""
-		db.Save(d)
+		d.NextRetryAt = nil
+		if err := saveDeliveryState(db, d); err != nil {
+			logger.Error("notify: 写投递成功状态失败: %v", err)
+		}
 	case resp.StatusCode >= 400 && resp.StatusCode < 500:
 		// 4xx 是配置错误（地址不对、鉴权不过），重试没有意义——快速失败。
 		markDeliveryFailed(db, d, fmt.Sprintf("webhook 返回 %d（4xx 不重试）", resp.StatusCode))
@@ -116,19 +119,40 @@ func deliverWebhook(db *gorm.DB, d *Delivery, cfg imConfig, outbox *Outbox) {
 	}
 }
 
+// saveDeliveryState 用显式字段 map 落库，保证 next_retry_at / sent_at 这类可空时间
+// 按当前状态明确写为 NULL 或新值，不受结构体保存默认行为影响。
+func saveDeliveryState(db *gorm.DB, d *Delivery) error {
+	var nextRetry, sentAt interface{}
+	if d.NextRetryAt != nil {
+		nextRetry = *d.NextRetryAt
+	}
+	if d.SentAt != nil {
+		sentAt = *d.SentAt
+	}
+	return db.Model(&Delivery{}).Where("id = ?", d.ID).Updates(map[string]interface{}{
+		"status":        d.Status,
+		"attempts":      d.Attempts,
+		"next_retry_at": nextRetry,
+		"last_error":    d.LastError,
+		"sent_at":       sentAt,
+	}).Error
+}
+
 // scheduleRetry 按 attempts 递增退避（2min、4min…）；到上限转永久失败。
+// Attempts 表示本次/下一次尝试的序号（首次为 1）；达到 maxDeliveryAttempts 后
+// 再失败即永久失败，因此总尝试次数为 maxDeliveryAttempts（首次 + 2 次重试）。
 func scheduleRetry(db *gorm.DB, d *Delivery, cause error) {
-	d.Attempts++
-	next := time.Now().Add(time.Duration(d.Attempts) * time.Minute)
 	if d.Attempts >= maxDeliveryAttempts {
 		d.Status = StatusFailed
 		d.NextRetryAt = nil
 	} else {
+		d.Attempts++
+		next := time.Now().Add(time.Duration(1<<uint(d.Attempts-1)) * time.Minute)
 		d.Status = StatusPending
 		d.NextRetryAt = &next
 	}
 	d.LastError = cause.Error()
-	if err := db.Save(d).Error; err != nil {
+	if err := saveDeliveryState(db, d); err != nil {
 		logger.Error("notify: 写重试状态失败: %v", err)
 	}
 }
@@ -137,7 +161,29 @@ func markDeliveryFailed(db *gorm.DB, d *Delivery, msg string) {
 	d.Status = StatusFailed
 	d.NextRetryAt = nil
 	d.LastError = msg
-	db.Save(d)
+	if err := saveDeliveryState(db, d); err != nil {
+		logger.Error("notify: 写投递失败状态失败: %v", err)
+	}
+}
+
+func markDeliverySkipped(db *gorm.DB, d *Delivery, msg string) {
+	d.Status = StatusSkipped
+	d.NextRetryAt = nil
+	d.LastError = msg
+	if err := saveDeliveryState(db, d); err != nil {
+		logger.Error("notify: 写投递跳过状态失败: %v", err)
+	}
+}
+
+// prefEnabled 读取用户对某个事件×渠道的偏好；没有记录（或查询失败）按默认开启处理，
+// 与 dispatch 的默认口径保持一致。
+func prefEnabled(db *gorm.DB, userID uint, eventKey, channelType string) bool {
+	var p Prefs
+	err := db.Where("user_id = ? AND event_key = ? AND channel = ?", userID, eventKey, channelType).First(&p).Error
+	if err != nil {
+		return true
+	}
+	return p.Enabled
 }
 
 // RetryDue 重投所有到点的 pending 渠道投递（重启续跑）。返回处理条数。
@@ -145,7 +191,7 @@ func markDeliveryFailed(db *gorm.DB, d *Delivery, msg string) {
 func RetryDue(db *gorm.DB) int {
 	var due []Delivery
 	now := time.Now()
-	if err := db.Where("channel_type <> ? AND status = ? AND attempts < ? AND next_retry_at <= ?",
+	if err := db.Where("channel_type <> ? AND status = ? AND attempts <= ? AND (next_retry_at IS NULL OR next_retry_at <= ?)",
 		ChannelInApp, StatusPending, maxDeliveryAttempts, now).
 		Limit(50).Find(&due).Error; err != nil {
 		return 0
@@ -165,6 +211,10 @@ func RetryDue(db *gorm.DB) int {
 		var ch Channel
 		if err := db.First(&ch, d.ChannelID).Error; err != nil {
 			markDeliveryFailed(db, d, "关联渠道已删除")
+			continue
+		}
+		if !ch.Enabled || !prefEnabled(db, outbox.UserID, outbox.EventKey, ch.Type) {
+			markDeliverySkipped(db, d, "关联渠道已停用或用户已关闭该事件通知")
 			continue
 		}
 		deliverChannel(db, d, ch, secret, &outbox)

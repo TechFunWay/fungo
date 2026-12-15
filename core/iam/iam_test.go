@@ -282,6 +282,20 @@ func TestHTTPRoutes(t *testing.T) {
 	if w := doReq(r, http.MethodPut, "/api/iam/roles/"+itoa(roleID)+"/caps", `{"caps":["bill:unknown"]}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad caps = %d", w.Code)
 	}
+	if w := doReq(r, http.MethodPut, "/api/iam/roles/"+itoa(roleID)+"/caps", `{"caps":null}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("caps null should be rejected with 400, got %d %s", w.Code, w.Body.String())
+	}
+	rolesAfterNull, err := ListRoles(env.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range rolesAfterNull {
+		if role.ID == roleID {
+			if len(role.Caps) != 1 || role.Caps[0] != "bill:view" {
+				t.Fatalf("caps null must not wipe role caps, got %v", role.Caps)
+			}
+		}
+	}
 	doJSON(t, r, http.MethodPut, "/api/iam/roles/"+itoa(roleID)+"/caps", `{"caps":["bill:view","bill:create"]}`)
 	doJSON(t, r, http.MethodPut, "/api/iam/roles/"+itoa(roleID), `{"name":"出纳","description":"收银与记账"}`)
 

@@ -32,6 +32,53 @@ func TestStopIsIdempotent(t *testing.T) {
 	s.Stop()
 }
 
+// Stop 必须等正在执行的 job 结束再返回：服务器关停后续要关库，
+// 任务还在写库时提前返回会造成用已关闭的连接/半截写入。
+func TestStopWaitsForRunningJob(t *testing.T) {
+	mu.Lock()
+	saved := registered
+	registered = nil
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		registered = saved
+		mu.Unlock()
+	})
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	Register(Job{
+		Name: "slow", Interval: time.Hour, RunAtStart: true,
+		Run: func() {
+			close(started)
+			<-release
+		},
+	})
+
+	s := Start()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("job did not start")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		s.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("Stop 在任务仍在执行时提前返回了")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("任务结束后 Stop 未返回")
+	}
+}
+
 func TestRunAtStartAndStop(t *testing.T) {
 	registered = nil // isolate from other registrations
 	var runs int32

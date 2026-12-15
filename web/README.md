@@ -63,6 +63,14 @@
 - `connectSSE({url, headers, credentials, query, onEvent, onState, retry})`：可取消，401/403 不重试，
   网络错误 / 5xx / 流中断按指数退避，默认最多重试 5 次。
 
+### api-base.js —— 组件默认 API 前缀
+
+- `resolveApiBase({baseUrl, global})`：直连部署返回 `/api`；飞牛网关版（`/app/<包名>/`）返回
+  `/app/<包名>/api`。优先从 `baseUrl`（应用里传 `import.meta.env.BASE_URL`）解析网关前缀，
+  构建忘带时按 `__FNOS_GATEWAY__` + `location.pathname` 兜底，口径与 `app-url.js` 一致。
+- `web/vue/` 的 ConfigSettings / UserPermission / OrgPermission / CaptchaField / OtpField
+  默认 `apiBase` 用它生成；复制组件时同时把本文件复制成 `<应用>/web/src/utils/api-base.js`。
+
 ### support-policy.js
 
 - `createSupportPromptPolicy({appID, storage, legacy})`：永久「已支持」与「当前版本已提示」分离；

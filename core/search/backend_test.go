@@ -214,12 +214,17 @@ func TestFTS5CreateSQLShape(t *testing.T) {
 		"tokenize='trigram'",
 		"CREATE TRIGGER IF NOT EXISTS memo_items_fts_ai AFTER INSERT ON memo_items",
 		"CREATE TRIGGER IF NOT EXISTS memo_items_fts_ad AFTER DELETE ON memo_items",
+		"CREATE TRIGGER IF NOT EXISTS memo_items_fts_au AFTER UPDATE ON memo_items",
 		"'delete'",
 		"'rebuild'",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("建表 SQL 缺片段 %q，实际：\n%s", want, joined)
 		}
+	}
+	// UPDATE 触发器不能再用 DELETE FROM 虚表（external content 表上会丢旧词或直接报错）。
+	if strings.Contains(joined, "DELETE FROM") {
+		t.Fatalf("UPDATE 触发器不应出现 DELETE FROM 虚表：\n%s", joined)
 	}
 	// 参数不全时必须返回 nil（别让迁移跑到一半建出错表）。
 	if got := FTS5CreateSQL("", "x", []string{"a"}); got != nil {
@@ -324,5 +329,48 @@ func TestFTS5BackendEndToEnd(t *testing.T) {
 	}
 	if resp, err = Query(context.Background(), db, "豆腐", Options{SpaceID: 8}); err != nil || len(resp.Hits) != 1 || resp.Hits[0].ID != "4" {
 		t.Fatalf("fts5 跨空间过滤不对: %+v %v", resp, err)
+	}
+}
+
+// FTS5CreateSQL 的 UPDATE 触发器必须在真 SQLite 上把旧词移出索引、新词写进去，
+// 且 integrity-check 通过。默认构建没编 fts5 时跳过；-tags sqlite_fts5 下实跑。
+func TestFTS5CreateSQLUpdateTriggerSyncsIndex(t *testing.T) {
+	if !hasFTS5(t) {
+		t.Skip("当前构建没编译 fts5（要 -tags sqlite_fts5），跳过触发器实跑")
+	}
+	db := newTestDB(t)
+	for _, stmt := range FTS5CreateSQL("memo_items", "memo_items_fts", []string{"title", "body"}) {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatalf("建 FTS5 索引失败: %v\n%v", err, stmt)
+		}
+	}
+	count := func(match string) int {
+		t.Helper()
+		var n int
+		if err := db.Raw("SELECT count(*) FROM memo_items_fts WHERE memo_items_fts MATCH ?", match).Scan(&n).Error; err != nil {
+			t.Fatalf("MATCH %q 查询失败: %v", match, err)
+		}
+		return n
+	}
+	if got := count("买豆腐"); got != 1 {
+		t.Fatalf("回填后应命中旧标题 1 条，得到 %d", got)
+	}
+	if err := db.Exec("UPDATE memo_items SET title = ?, body = ? WHERE id = 1", "新标题", "新内容").Error; err != nil {
+		t.Fatalf("更新基表失败: %v", err)
+	}
+	if got := count("买豆腐"); got != 0 {
+		t.Fatalf("更新后旧标题不能留在索引里，MATCH 买豆腐=%d", got)
+	}
+	if got := count("菜市场"); got != 0 {
+		t.Fatalf("更新后旧正文不能留在索引里，MATCH 菜市场=%d", got)
+	}
+	if got := count("新标题"); got != 1 {
+		t.Fatalf("更新后新标题应命中 1 条，得到 %d", got)
+	}
+	if got := count("新内容"); got != 1 {
+		t.Fatalf("更新后新正文应命中 1 条，得到 %d", got)
+	}
+	if err := db.Exec("INSERT INTO memo_items_fts(memo_items_fts) VALUES('integrity-check')").Error; err != nil {
+		t.Fatalf("更新后 FTS5 索引完整性校验失败: %v", err)
 	}
 }

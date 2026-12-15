@@ -42,6 +42,8 @@ func newMaintenanceEnv(t *testing.T) (*gorm.DB, *gin.Engine) {
 	api.Use(Middleware(db, Options{}))
 	api.GET("/bills", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
 	api.GET("/health", func(c *gin.Context) { c.String(http.StatusOK, "healthy") })
+	api.GET("/auth/login", func(c *gin.Context) { c.String(http.StatusOK, "login") })
+	api.GET("/authz/templates", func(c *gin.Context) { c.String(http.StatusOK, "templates") })
 	return db, r
 }
 
@@ -71,6 +73,13 @@ func TestGateBlocksAndAllows(t *testing.T) {
 	}
 	if w := do(r, http.MethodGet, "/api/health", ""); w.Code != http.StatusOK || w.Body.String() != "healthy" {
 		t.Fatalf("health allowlist = %d %q", w.Code, w.Body.String())
+	}
+	// 放行前缀按路径段匹配：/api/auth 放行 /api/auth/login，不能放行 /api/authz/...。
+	if w := do(r, http.MethodGet, "/api/auth/login", ""); w.Code != http.StatusOK {
+		t.Fatalf("auth allowlist = %d %q", w.Code, w.Body.String())
+	}
+	if w := do(r, http.MethodGet, "/api/authz/templates", ""); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/api/authz/templates 不得被 /api/auth 前缀放行：%d %q", w.Code, w.Body.String())
 	}
 	if w := do(r, http.MethodGet, "/api/bills", ""); w.Header().Get("Retry-After") != "60" {
 		t.Fatalf("missing Retry-After: %v", w.Header())
@@ -118,5 +127,28 @@ func TestStatusAndAdminRoutes(t *testing.T) {
 	}
 	if enabled, _, _ := Status(db); enabled {
 		t.Fatal("status still enabled after PUT")
+	}
+}
+
+func TestPathAllowedUsesSegmentBoundary(t *testing.T) {
+	allowed := []string{"/api/auth", "/api/configs/public", "/api/health/"}
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/api/auth", true},
+		{"/api/auth/login", true},
+		{"/api/authz/templates", false},
+		{"/api/authx", false},
+		{"/api/configs/public", true},
+		{"/api/configs/public-extra", false},
+		{"/api/health", true},
+		{"/api/health/live", true},
+		{"/api/healthz", false},
+	}
+	for _, tc := range cases {
+		if got := pathAllowed(tc.path, allowed); got != tc.want {
+			t.Fatalf("pathAllowed(%q) = %v, want %v", tc.path, got, tc.want)
+		}
 	}
 }

@@ -33,6 +33,9 @@ const (
 
 	// fetchCacheTTL 发行版信息的缓存时长。自动检查每天至多外呼几次即可。
 	fetchCacheTTL = time.Hour
+	// fetchFailureTTL 失败结果的缓存时长：渠道不可达时避免每个请求都重新
+	// 串行等待多个 8 秒超时；仍能在短时间后自动重试恢复。
+	fetchFailureTTL = 5 * time.Minute
 )
 
 // checkClient 只用于查询发行版元数据，超时要短：GitHub 不可达时不能拖慢接口。
@@ -220,41 +223,71 @@ var (
 	fetchCache    *Release
 	fetchCacheAt  time.Time
 	fetchCacheErr error
+	fetchInflight chan struct{}
 )
 
 // FetchLatest 查询最新发行版，带 1 小时缓存；force 时绕过缓存重新外呼。
 // 依次尝试自定义渠道与内置渠道，全部失败才返回错误。
+// 网络请求在互斥锁之外进行；同一时刻只发起一次外呼，并发调用者等待并复用结果。
 func FetchLatest(lookup ConfigLookup, force bool) (*Release, error) {
 	fetchMu.Lock()
-	defer fetchMu.Unlock()
-	if !force && fetchCache != nil && time.Since(fetchCacheAt) < fetchCacheTTL {
-		return fetchCache, fetchCacheErr
+	if !force && !fetchCacheAt.IsZero() {
+		ttl := fetchCacheTTL
+		if fetchCacheErr != nil {
+			ttl = fetchFailureTTL
+		}
+		if time.Since(fetchCacheAt) < ttl {
+			rel, err := fetchCache, fetchCacheErr
+			fetchMu.Unlock()
+			return rel, err
+		}
 	}
+	if inflight := fetchInflight; inflight != nil {
+		fetchMu.Unlock()
+		<-inflight
+		fetchMu.Lock()
+		rel, err := fetchCache, fetchCacheErr
+		fetchMu.Unlock()
+		return rel, err
+	}
+	done := make(chan struct{})
+	fetchInflight = done
+	fetchMu.Unlock()
 
+	rel, err := fetchLatestUncached(lookup)
+
+	fetchMu.Lock()
+	fetchCache, fetchCacheErr, fetchCacheAt = rel, err, time.Now()
+	fetchInflight = nil
+	close(done)
+	fetchMu.Unlock()
+	return rel, err
+}
+
+// fetchLatestUncached 在锁外执行实际渠道查询；失败也返回聚合错误。
+func fetchLatestUncached(lookup ConfigLookup) (*Release, error) {
 	var errs []string
 	try := func(rel *Release, err error) bool {
 		if err != nil {
 			errs = append(errs, err.Error())
 			return false
 		}
-		fetchCache, fetchCacheAt, fetchCacheErr = rel, time.Now(), nil
 		return true
 	}
-
 	// 自定义渠道（UPDATE_SOURCES）最优先：自建发布通道与测试环境用。
 	for _, u := range customSources() {
-		if try(fetchChannel(checkClient, u, "custom")) {
-			return fetchCache, nil
+		rel, err := fetchChannel(checkClient, u, "custom")
+		if try(rel, err) {
+			return rel, nil
 		}
 	}
 	for _, name := range channelOrder(lookup) {
-		if try(fetchChannelByName(name)) {
-			return fetchCache, nil
+		rel, err := fetchChannelByName(name)
+		if try(rel, err) {
+			return rel, nil
 		}
 	}
-
-	fetchCache, fetchCacheErr = nil, fmt.Errorf("发行版渠道全部不可达: %s", strings.Join(errs, "；"))
-	return nil, fetchCacheErr
+	return nil, fmt.Errorf("发行版渠道全部不可达: %s", strings.Join(errs, "；"))
 }
 
 // PickFPKAsset 从发行版附件里挑出当前平台架构的 fpk 安装包。
@@ -266,6 +299,7 @@ func InvalidateFetchCache() {
 	defer fetchMu.Unlock()
 	fetchCache = nil
 	fetchCacheErr = nil
+	fetchCacheAt = time.Time{}
 }
 
 func PickFPKAsset(assets []Asset) (*Asset, error) {

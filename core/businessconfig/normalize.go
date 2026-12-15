@@ -296,8 +296,7 @@ func validateNumberLiteral(lit string, opts Options) error {
 		if *opts.Precision < 0 || *opts.Precision > 12 {
 			return fmt.Errorf("number 精度只支持 0–12 位小数")
 		}
-		shift := math.Pow(10, float64(*opts.Precision))
-		if math.Trunc(f*shift) != f*shift {
+		if decimalPlacesExceed(lit, *opts.Precision) {
 			if *opts.Precision == 0 {
 				return fmt.Errorf("number 值必须是整数")
 			}
@@ -305,6 +304,44 @@ func validateNumberLiteral(lit string, opts Options) error {
 		}
 	}
 	return nil
+}
+
+// decimalPlacesExceed 按十进制字面量判断小数位数是否超过 precision。
+// 不用浮点乘 10^precision 取整：0.29*100、1.15*100 等在 float64 下会略小于整数，
+// 把合法小数误判为超精度。这里解析数字字面量的整数/小数/指数部分，并去掉
+// 末尾无意义的 0（例如 1.50 在 precision=1 下合法），全程只用字符串与整数运算。
+func decimalPlacesExceed(lit string, precision int) bool {
+	s := strings.TrimSpace(lit)
+	if s == "" {
+		return false
+	}
+	if s[0] == '+' || s[0] == '-' {
+		s = s[1:]
+	}
+	exp := 0
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		if v, err := strconv.Atoi(s[i+1:]); err == nil {
+			exp = v
+		}
+		s = s[:i]
+	}
+	intPart, fracPart := s, ""
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		intPart, fracPart = s[:i], s[i+1:]
+	}
+	digits := strings.TrimLeft(intPart+fracPart, "0")
+	if digits == "" {
+		return false
+	}
+	scale := len(fracPart) - exp
+	for len(digits) > 0 && digits[len(digits)-1] == '0' {
+		digits = digits[:len(digits)-1]
+		scale--
+	}
+	if scale <= 0 {
+		return false
+	}
+	return scale > precision
 }
 
 // isJSONNumberLiteral 用 json.Number 走一遍 ParseFloat 判是否合法数字字面量。

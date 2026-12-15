@@ -158,6 +158,69 @@ func TestMigrateSyncsDisplayMetadata(t *testing.T) {
 	}
 }
 
+// Migrate 必须同步代码侧的 Enabled/Options/System/Type，否则升级后管理页、
+// 业务 helper 和 PUT 校验会看到两套不一致的元数据；同类型时管理员改过的值不能被覆盖。
+func TestMigrateSyncsCodeOwnedMetadata(t *testing.T) {
+	resetRegistryForTest(t)
+	RegisterDefaults(Def{
+		Key: "meta_num", Name: "数值", Type: TypeNumber, Group: "g",
+		Default: "3", Enabled: true, System: false, Sort: 1,
+		Options: Options{Unit: "元"},
+	})
+	db := newTestDB(t)
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&Entity{}).Where("`key` = ?", "meta_num").Update("value", "3.5").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 代码侧修改元数据：停用、标系统项、更新 options。
+	registryMu.Lock()
+	defs["meta_num"] = Def{
+		Key: "meta_num", Name: "数值", Type: TypeNumber, Group: "g",
+		Default: "3", Enabled: false, System: true, Sort: 1,
+		Options: Options{Unit: "元", Min: ptrFloat(0), Max: ptrFloat(9)},
+	}
+	registryMu.Unlock()
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	var row Entity
+	if err := db.Where("`key` = ?", "meta_num").First(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.Enabled {
+		t.Fatalf("Enabled 未同步为 false: %+v", row)
+	}
+	if !row.System {
+		t.Fatalf("System 未同步为 true: %+v", row)
+	}
+	if !strings.Contains(row.Options, `"unit":"元"`) || !strings.Contains(row.Options, `"min":0`) {
+		t.Fatalf("Options 未同步: %q", row.Options)
+	}
+	if row.Value != "3.5" {
+		t.Fatalf("同类型时管理员值被覆盖: %q", row.Value)
+	}
+
+	// 代码侧更换类型：旧值无法按新类型解析时回落新默认值，并同步 Type。
+	registryMu.Lock()
+	defs["meta_num"] = Def{
+		Key: "meta_num", Name: "开关", Type: TypeSwitch, Group: "g",
+		Default: "true", Enabled: true, Sort: 1,
+	}
+	registryMu.Unlock()
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("`key` = ?", "meta_num").First(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.Type != string(TypeSwitch) || row.Value != "true" {
+		t.Fatalf("Type/Value 未按新类型同步: type=%q value=%q", row.Type, row.Value)
+	}
+}
+
 // Migrate 对每种类型都能补种（走一遍 NormalizeInput，注册期写错 default 立即暴露）。
 func TestMigrateSeedsAllTypes(t *testing.T) {
 	resetRegistryForTest(t)

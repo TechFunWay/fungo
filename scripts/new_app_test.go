@@ -148,7 +148,9 @@ func runNewApp(t *testing.T, name, display, port string, description ...string) 
 	args := []string{newAppScript(t), name, display, port, output}
 	args = append(args, description...)
 	cmd := exec.Command("bash", args...)
-	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_GO_LOG="+goLog)
+	// 生成模板从 v0.0.7 的 core/ 布局起步；发布前默认 LIB_VERSION 仍钉旧版，测试里按“已发版”场景显式给版本，
+	// 默认旧版本号的拦截行为由 TestNewAppScaffoldRejectsIncompatibleLibVersion 单独覆盖。
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_GO_LOG="+goLog, "LIB_VERSION=v0.0.7")
 	if message, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("脚手架执行失败: %v\n%s", err, message)
 	}
@@ -303,7 +305,7 @@ func scaffoldEnv(t *testing.T) []string {
 	}
 	writeExecutable(t, filepath.Join(bin, "go"), "#!/bin/sh\nexit 0\n")
 	writeExecutable(t, filepath.Join(bin, "gofmt"), "#!/bin/sh\nexit 0\n")
-	return append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "LIB_VERSION=v0.0.7")
 }
 
 func readFile(t *testing.T, path string) string {
@@ -313,4 +315,183 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// 平台入口脚本在仓库 scripts/platform/ 与发布包根目录（与二进制同目录）两种布局下都必须能找到二进制。
+func TestNewAppPlatformScriptsFindBinaryInBothLayouts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("脚手架依赖 bash")
+	}
+	result := runNewApp(t, "platform-demo", "平台入口测试", "8924")
+
+	repoLayout := result.output
+	repoBin := filepath.Join(repoLayout, "tmp", "platform-demo")
+	writeExecutable(t, repoBin, "#!/bin/sh\necho called:$*\n")
+	cmd := exec.Command("bash", "scripts/platform/status.sh")
+	cmd.Dir = repoLayout
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "called:status") {
+		t.Fatalf("仓库 scripts/platform 布局应找到 tmp/platform-demo: err=%v out=%s", err, out)
+	}
+
+	releaseDir := filepath.Join(t.TempDir(), "release-root")
+	if err := os.MkdirAll(releaseDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(repoLayout, "scripts", "platform"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		raw, err := os.ReadFile(filepath.Join(repoLayout, "scripts", "platform", entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(releaseDir, entry.Name())
+		if err := os.WriteFile(path, raw, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeExecutable(t, filepath.Join(releaseDir, "platform-demo"), "#!/bin/sh\necho called:$*\n")
+	cmd = exec.Command("bash", "setup.sh")
+	cmd.Dir = releaseDir
+	out, err = cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "called:setup") {
+		t.Fatalf("发布包平铺布局应找到 ./platform-demo: err=%v out=%s", err, out)
+	}
+}
+
+// 默认 LIB_VERSION 落后于模板（v0.0.6 vs core/ 布局）时必须尽早失败、不创建目录；
+// 显式给 APPFORGE_LOCAL 时允许用本地底座源码生成。
+func TestNewAppScaffoldRejectsIncompatibleLibVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("脚手架依赖 bash")
+	}
+	out := filepath.Join(t.TempDir(), "must-not-exist")
+	cmd := exec.Command("bash", newAppScript(t), "old-lib", "旧底座测试", "8925", out)
+	cmd.Env = append(scaffoldEnv(t), "LIB_VERSION=v0.0.6")
+	message, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("旧版本号应被拒绝，实际成功: %s", message)
+	}
+	if !strings.Contains(string(message), "APPFORGE_LOCAL") {
+		t.Fatalf("报错应提示 APPFORGE_LOCAL 或发版后更新: %s", message)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("版本门禁失败时不应创建输出目录: %v", statErr)
+	}
+
+	local := t.TempDir()
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, kv := range scaffoldEnv(t) {
+		if strings.HasPrefix(kv, "LIB_VERSION=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	localOut := filepath.Join(t.TempDir(), "local-app")
+	cmd = exec.Command("bash", newAppScript(t), "local-lib", "本地底座测试", "8926", localOut)
+	cmd.Env = append(env, "APPFORGE_LOCAL="+local)
+	if message, err = cmd.CombinedOutput(); err != nil {
+		t.Fatalf("APPFORGE_LOCAL 应允许旧 LIB_VERSION 生成: %v\n%s", err, message)
+	}
+	goMod := readFile(t, filepath.Join(localOut, "server", "go.mod"))
+	if !strings.Contains(goMod, "replace github.com/TechFunWay/fungo => "+local) {
+		t.Fatalf("APPFORGE_LOCAL 应写入本地 replace:\n%s", goMod)
+	}
+}
+
+// 提取生成脚本里的函数体，供不依赖真实工具链的单元执行。
+func extractShellFunction(t *testing.T, source, header string) string {
+	t.Helper()
+	start := strings.Index(source, header)
+	if start < 0 {
+		t.Fatalf("找不到函数 %q", header)
+	}
+	end := strings.Index(source[start:], "\n}\n")
+	if end < 0 {
+		t.Fatalf("函数 %q 未闭合", header)
+	}
+	return source[start : start+end+3]
+}
+
+// SHA256SUMS 在三个发行脚本里都必须在追加产物后重算，且覆盖 release 目录内全部产物（排除自身）。
+func TestNewAppReleaseScriptsRefreshChecksums(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("脚手架依赖 bash")
+	}
+	result := runNewApp(t, "checksum-demo", "校验和测试", "8927")
+	scripts := map[string]string{
+		"build-all.sh":          "update_sha256sums \"$BUILD_DIR\"",
+		"build-fnpack.sh":       "update_sha256sums \"$BUILD_DIR\"",
+		"build-docker-multi.sh": "update_sha256sums \"$OUTPUT_DIR\"",
+	}
+	for name, call := range scripts {
+		body := readFile(t, filepath.Join(result.output, "scripts", name))
+		if strings.Contains(body, "shasum -a 256 *.tar.gz") {
+			t.Fatalf("%s 不应在产物未齐时一次性生成 SHA256SUMS", name)
+		}
+		if !strings.Contains(body, "update_sha256sums() {") || !strings.Contains(body, call) {
+			t.Fatalf("%s 缺少 update_sha256sums 定义或调用 %q", name, call)
+		}
+	}
+
+	buildAll := readFile(t, filepath.Join(result.output, "scripts", "build-all.sh"))
+	fn := extractShellFunction(t, buildAll, "update_sha256sums() {")
+	dir := t.TempDir()
+	for _, name := range []string{"a.tar.gz", "b.fpk", "docker.oci.tar"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := filepath.Join(t.TempDir(), "run-checksums.sh")
+	if err := os.WriteFile(script, []byte("set -euo pipefail\n"+fn+"\nupdate_sha256sums \"$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("bash", script, dir).CombinedOutput(); err != nil {
+		t.Fatalf("update_sha256sums 执行失败: %v %s", err, out)
+	}
+	sums := readFile(t, filepath.Join(dir, "SHA256SUMS"))
+	for _, name := range []string{"a.tar.gz", "b.fpk", "docker.oci.tar"} {
+		if !strings.Contains(sums, name) {
+			t.Fatalf("SHA256SUMS 缺少 %s:\n%s", name, sums)
+		}
+	}
+	if strings.Contains(sums, "SHA256SUMS") {
+		t.Fatalf("SHA256SUMS 不应哈希自身:\n%s", sums)
+	}
+	if lines := strings.Count(strings.TrimSpace(sums), "\n") + 1; lines != 3 {
+		t.Fatalf("SHA256SUMS 应有 3 行，实际 %d:\n%s", lines, sums)
+	}
+}
+
+// 未导入证书时默认拒绝产出未签名 fpk；只有显式 FNPACK_ALLOW_UNSIGNED=1 才走 --nosign 调试包。
+func TestNewAppFnpackRequiresSignatureByDefault(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("脚手架依赖 bash")
+	}
+	result := runNewApp(t, "sign-demo", "签名门禁测试", "8928")
+	fn := extractShellFunction(t, readFile(t, filepath.Join(result.output, "scripts", "build-fnpack.sh")), "fnpack_build() {")
+	bin := t.TempDir()
+	writeExecutable(t, filepath.Join(bin, "fnpack"), "#!/bin/sh\ncase \"$1\" in\n  cert)\n    if [ \"$2\" = \"--help\" ]; then exit 0; fi\n    if [ \"$2\" = \"status\" ]; then echo 'Developer certificate is not configured.'; exit 0; fi\n    ;;\n  build)\n    echo \"fnpack-build:$*\"\n    exit 0\n    ;;\nesac\nexit 0\n")
+	baseEnv := append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	run := func(extra ...string) (string, error) {
+		script := filepath.Join(t.TempDir(), "run-fnpack.sh")
+		content := "set -euo pipefail\n" + fn + "\nfnpack_build\n"
+		if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", script)
+		cmd.Env = append(append([]string{}, baseEnv...), extra...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	out, err := run()
+	if err == nil || !strings.Contains(out, "拒绝产出未签名包") || strings.Contains(out, "fnpack-build:") {
+		t.Fatalf("缺证书默认应失败且不产包: err=%v out=%s", err, out)
+	}
+	out, err = run("FNPACK_ALLOW_UNSIGNED=1")
+	if err != nil || !strings.Contains(out, "fnpack-build:build --nosign") {
+		t.Fatalf("显式允许后应产出 --nosign 调试包: err=%v out=%s", err, out)
+	}
 }

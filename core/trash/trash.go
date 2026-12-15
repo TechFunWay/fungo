@@ -298,24 +298,50 @@ func Empty(db *gorm.DB, kind string, owner interface{}) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	q := db.Unscoped().Model(k.Model()).Where("deleted_at IS NOT NULL")
-	if k.OwnerField != "" && owner != nil {
-		q = q.Where(columnOf(db, k.OwnerField)+" = ?", owner)
+	var total int64
+	for {
+		q := db.Unscoped().Model(k.Model()).Where("deleted_at IS NOT NULL")
+		if k.OwnerField != "" && owner != nil {
+			q = q.Where(columnOf(db, k.OwnerField)+" = ?", owner)
+		}
+		var ids []uint
+		if err := q.Order("deleted_at ASC").Limit(cleanupBatch).Pluck("id", &ids).Error; err != nil {
+			return total, err
+		}
+		if len(ids) == 0 {
+			return total, nil
+		}
+		res := db.Unscoped().Where("id IN ? AND deleted_at IS NOT NULL", ids).Delete(k.Model())
+		if res.Error != nil {
+			return total, res.Error
+		}
+		if res.RowsAffected == 0 {
+			// 记录可能在查询与删除之间全部被恢复；直接结束，避免死循环。
+			return total, nil
+		}
+		total += res.RowsAffected
+		if res.RowsAffected == int64(len(ids)) {
+			for _, id := range ids {
+				runAfterPurge(db, k, id)
+			}
+			continue
+		}
+		// 部分记录被并发恢复：只对确实已经不在库里的 id 执行 AfterPurge。
+		var remaining []uint
+		if err := db.Unscoped().Model(k.Model()).Where("id IN ?", ids).Pluck("id", &remaining).Error; err != nil {
+			logger.Warn("trash: 核对清空结果失败 %s: %v", k.Name, err)
+			continue
+		}
+		remainSet := make(map[uint]struct{}, len(remaining))
+		for _, id := range remaining {
+			remainSet[id] = struct{}{}
+		}
+		for _, id := range ids {
+			if _, stillThere := remainSet[id]; !stillThere {
+				runAfterPurge(db, k, id)
+			}
+		}
 	}
-	var ids []uint
-	if err := q.Order("deleted_at ASC").Pluck("id", &ids).Error; err != nil {
-		return 0, err
-	}
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	if err := db.Unscoped().Where("id IN ?", ids).Delete(k.Model()).Error; err != nil {
-		return 0, err
-	}
-	for _, id := range ids {
-		runAfterPurge(db, k, id)
-	}
-	return int64(len(ids)), nil
 }
 
 // RetentionDays 读保留天数；读不到或非法时回落到默认 30 天。
@@ -352,6 +378,9 @@ func CleanupExpired(db *gorm.DB) int64 {
 			res := db.Unscoped().Where("id = ? AND deleted_at IS NOT NULL", id).Delete(k.Model())
 			if res.Error != nil {
 				logger.Error("trash: 清理 %s#%d 失败: %v", k.Name, id, res.Error)
+				continue
+			}
+			if res.RowsAffected == 0 {
 				continue
 			}
 			runAfterPurge(db, k, id)

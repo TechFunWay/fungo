@@ -2,6 +2,7 @@ package importer
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -151,5 +152,59 @@ func TestParseDateSerialAndCustomValidate(t *testing.T) {
 	}
 	if len(res.Errors) != 1 || res.Errors[0].Column != "手机号" {
 		t.Fatalf("custom validate errors = %#v", res.Errors)
+	}
+}
+
+// Field.Validate 的语义是「类型校验之后执行」：int/float/bool/date 也必须调用，
+// 且拿到的是类型规范化后的值。
+func TestParseCustomValidateRunsForAllTypes(t *testing.T) {
+	rows := [][]string{
+		{"年龄", "已婚", "生日", "金额"},
+		{"1,200", "是", "2026年1月2日", "12.5"},
+		{"50", "否", "2026-01-03", "3"},
+	}
+	schema := Schema{Fields: []Field{
+		{Key: "age", Label: "年龄", Type: TypeInt, Validate: func(s string) error {
+			if s != "50" {
+				return errors.New("年龄只能是 50")
+			}
+			return nil
+		}},
+		{Key: "married", Label: "已婚", Type: TypeBool, Validate: func(s string) error {
+			if s != "true" {
+				return errors.New("必须是 true")
+			}
+			return nil
+		}},
+		{Key: "birthday", Label: "生日", Type: TypeDate, Validate: func(s string) error {
+			if s != "2026-01-02" {
+				return errors.New("生日只能是 2026-01-02")
+			}
+			return nil
+		}},
+		{Key: "amount", Label: "金额", Type: TypeFloat, Validate: func(s string) error {
+			if s != "12.5" {
+				return errors.New("金额只能是 12.5")
+			}
+			return nil
+		}},
+	}}
+	res, err := Parse(rows, schema, Options{})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(res.Errors) != 4 {
+		t.Fatalf("errors = %#v", res.Errors)
+	}
+	want := map[string]bool{"2:年龄": true, "3:已婚": true, "3:生日": true, "3:金额": true}
+	for _, e := range res.Errors {
+		key := strconv.Itoa(e.Row) + ":" + e.Column
+		if !want[key] {
+			t.Fatalf("意外错误: %#v", e)
+		}
+		delete(want, key)
+	}
+	if len(want) != 0 {
+		t.Fatalf("缺少这些字段的错误: %v", want)
 	}
 }

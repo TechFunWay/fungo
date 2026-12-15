@@ -11,8 +11,10 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"github.com/TechFunWay/fungo/core/auth"
 	"github.com/TechFunWay/fungo/core/authz"
 	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/middleware"
 	"github.com/TechFunWay/fungo/core/sysconfig"
 )
 
@@ -197,5 +199,111 @@ func TestHandleListFiltersAndReadsHiddenConfig(t *testing.T) {
 	children := payload.Data.Items[0].Children
 	if len(children) != 1 || children[0].ID != "order.list" {
 		t.Fatalf("子节点 = %+v", children)
+	}
+}
+
+// 标准 server 的 /api/menus 只挂 RequireAuth（不写 authz 上下文）：
+// 没有手动 PutCaps 时应按用户全局角色的矩阵默认/超管能力过滤，而不是全隐藏。
+func TestHandleListFallsBackToUserRole(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	seedMenus()
+	matrix, err := authz.New(authz.Options{
+		Modules: []authz.Module{
+			{Module: "order", Label: "工单", Actions: []authz.Action{
+				{Key: "order:view", Act: "view", Label: "查看"},
+				{Key: "order:manage", Act: "manage", Label: "管理"},
+			}},
+			{Module: "report", Label: "报表", Actions: []authz.Action{
+				{Key: "report:view", Act: "view", Label: "查看"},
+			}},
+		},
+		RoleDefaults: map[string][]string{"user": {"order:view"}},
+		SuperRoles:   []string{"admin"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authz.SetDefault(matrix)
+	t.Cleanup(func() { authz.SetDefault(nil) })
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&database.SystemConfig{}, &database.User{}); err != nil {
+		t.Fatal(err)
+	}
+	user := database.User{Username: "user1", Password: "x", Role: "user", Status: 1, AuthVersion: 1}
+	admin := database.User{Username: "admin1", Password: "x", Role: "admin", Status: 1, AuthVersion: 1}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	const secret = "menu-test-secret"
+	userToken, err := auth.GenerateToken(user.ID, user.Username, user.Role, user.AuthVersion, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminToken, err := auth.GenerateToken(admin.ID, admin.Username, admin.Role, admin.AuthVersion, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	api := router.Group("/api")
+	// 真实装配：标准 server 的 authGroup 只挂 RequireAuth，它只写 userID/username/role。
+	api.Use(middleware.RequireAuth(secret, db))
+	RegisterRoutes(api, db)
+
+	list := func(token string) []View {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/api/menus", nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		router.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+		}
+		var payload struct {
+			Data struct {
+				Items []View `json:"items"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("解析响应: %v", err)
+		}
+		return payload.Data.Items
+	}
+
+	items := list(userToken)
+	if len(items) != 1 || items[0].ID != "order" {
+		t.Fatalf("普通用户应按角色默认只看到 order 根，得到 %v", ids(items))
+	}
+	if len(items[0].Children) != 1 || items[0].Children[0].ID != "order.list" {
+		t.Fatalf("普通用户 order 子节点应只有 order.list，得到 %v", ids(items[0].Children))
+	}
+	all := list(adminToken)
+	if len(all) != 2 || all[0].ID != "report" || all[1].ID != "order" {
+		t.Fatalf("超管应看到全部菜单，得到 %v", ids(all))
+	}
+}
+
+// 菜单注册成环时 Build 不能无限递归崩溃：成环节点按不可见处理。
+func TestBuildHandlesCycleWithoutRecursingForever(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	Register(
+		Node{ID: "a", Parent: "b", Label: "甲"},
+		Node{ID: "b", Parent: "a", Label: "乙"},
+		Node{ID: "ok", Label: "正常", Cap: "order:view"},
+	)
+	tree := Build(BuildOptions{Caps: []string{"order:view"}, FilterByCaps: true})
+	if got := ids(tree); len(got) != 1 || got[0] != "ok" {
+		t.Fatalf("成环节点应被隐藏，只剩正常节点，得到 %v", got)
+	}
+	if err := Validate(newMatrix(t)); err == nil {
+		t.Fatal("Validate 仍应报告成环")
 	}
 }

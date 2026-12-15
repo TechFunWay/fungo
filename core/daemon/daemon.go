@@ -409,8 +409,8 @@ func processMatches(pid int, exe string) bool {
 // 最后才在不带路径的 comm 场景下做完整 basename 相等比较。
 // 绝不能用 strings.Contains，否则一个叫 not-<应用> 的进程会被误判成自己人。
 func sameExecutable(got, want string) bool {
-	got = strings.TrimSpace(got)
-	want = strings.TrimSpace(want)
+	got = trimDeletedExecutableSuffix(got)
+	want = trimDeletedExecutableSuffix(want)
 	if got == "" || want == "" {
 		return false
 	}
@@ -440,6 +440,14 @@ func sameExecutable(got, want string) bool {
 		return got == filepath.Base(want)
 	}
 	return false
+}
+
+// trimDeletedExecutableSuffix 去掉 Linux /proc/<pid>/exe 在可执行文件被替换或
+// 删除后追加的 " (deleted)" 后缀：自更新先换二进制再 restart 时，旧进程仍应被
+// 认成自家进程，否则 Stop 会误判为过期 PID 并拒绝停止。
+func trimDeletedExecutableSuffix(path string) string {
+	path = strings.TrimSpace(path)
+	return strings.TrimSuffix(path, " (deleted)")
 }
 
 // OpenBrowser 打开访问地址：Windows 用 rundll32、macOS 用 open、其他平台用 xdg-open。

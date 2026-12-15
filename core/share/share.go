@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TechFunWay/fungo/core/database"
@@ -74,6 +75,54 @@ type CreateOptions struct {
 // ErrInvalidToken 统一表示令牌不可用（不存在/过期/撤销/超次），
 // 不向调用方区分原因，避免公开页面泄露令牌状态。
 var ErrInvalidToken = errors.New("分享链接无效或已过期")
+
+// 资源归属校验错误。
+var (
+	// ErrResourceAuthorizerMissing 表示该资源类型没有登记归属校验，HTTP 创建接口一律拒绝。
+	ErrResourceAuthorizerMissing = errors.New("该资源类型未注册分享归属校验")
+	// ErrResourceForbidden 表示当前用户无权为该资源创建分享令牌。
+	ErrResourceForbidden = errors.New("无权为该资源创建分享令牌")
+)
+
+// ResourceAuthorizer 校验 resourceID 是否属于 ownerID；返回 nil 表示允许创建分享。
+// 业务模块在 init() 里按自己的资源类型登记。
+type ResourceAuthorizer func(db *gorm.DB, ownerID, resourceID uint) error
+
+var (
+	authorizerMu        sync.RWMutex
+	resourceAuthorizers = map[string]ResourceAuthorizer{}
+)
+
+// RegisterResourceAuthorizer 登记某类资源的归属校验函数。
+// HTTP 创建接口在处理请求前强制调用已登记的校验；未登记的类型失败关闭。
+func RegisterResourceAuthorizer(resourceType string, fn ResourceAuthorizer) {
+	resourceType = strings.TrimSpace(resourceType)
+	if resourceType == "" {
+		panic("share.RegisterResourceAuthorizer: resourceType 不能为空")
+	}
+	if fn == nil {
+		panic("share.RegisterResourceAuthorizer: authorizer 不能为空")
+	}
+	authorizerMu.Lock()
+	defer authorizerMu.Unlock()
+	if _, exists := resourceAuthorizers[resourceType]; exists {
+		panic("share.RegisterResourceAuthorizer: 资源类型重复登记 " + resourceType)
+	}
+	resourceAuthorizers[resourceType] = fn
+}
+
+func authorizeResource(db *gorm.DB, ownerID uint, resourceType string, resourceID uint) error {
+	authorizerMu.RLock()
+	fn, ok := resourceAuthorizers[resourceType]
+	authorizerMu.RUnlock()
+	if !ok {
+		return fmt.Errorf("%w：%s", ErrResourceAuthorizerMissing, resourceType)
+	}
+	if err := fn(db, ownerID, resourceID); err != nil {
+		return fmt.Errorf("%w：%v", ErrResourceForbidden, err)
+	}
+	return nil
+}
 
 // Create 生成令牌并落库，返回明文与记录；明文只在这里出现一次。
 func Create(db *gorm.DB, ownerID uint, resourceType string, resourceID uint, scope string, opts CreateOptions) (string, *Token, error) {
@@ -234,6 +283,7 @@ func init() {
 }
 
 // RegisterRoutes 提供令牌管理面：创建、列出、撤销；校验在业务公开接口里调 Resolve。
+// 创建前会按资源类型调用 RegisterResourceAuthorizer 登记的归属校验，未登记的类型拒绝创建。
 func RegisterRoutes(auth *gin.RouterGroup, db *gorm.DB) {
 	auth.POST("/shares", handleCreate(db))
 	auth.GET("/shares", handleList(db))
@@ -256,11 +306,34 @@ func handleCreate(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "请求体不对")
 			return
 		}
+		resourceType := strings.TrimSpace(req.ResourceType)
+		if resourceType == "" || req.ResourceID == 0 || strings.TrimSpace(req.Scope) == "" {
+			response.ErrorBadRequest(c, "resource_type、resource_id、scope 必填")
+			return
+		}
 		var expires time.Duration
+		if req.ExpiresHours < 0 {
+			response.ErrorBadRequest(c, "有效期不能为负")
+			return
+		}
+		const maxExpiresHours = int64(1<<63-1) / int64(time.Hour)
+		if int64(req.ExpiresHours) > maxExpiresHours {
+			response.ErrorBadRequest(c, "有效期过大")
+			return
+		}
 		if req.ExpiresHours > 0 {
 			expires = time.Duration(req.ExpiresHours) * time.Hour
 		}
-		plain, row, err := Create(db, c.GetUint("userID"), req.ResourceType, req.ResourceID, req.Scope,
+		uid := c.GetUint("userID")
+		if err := authorizeResource(db, uid, resourceType, req.ResourceID); err != nil {
+			if errors.Is(err, ErrResourceAuthorizerMissing) {
+				response.ErrorForbidden(c, "该资源类型未配置分享校验，禁止创建")
+			} else {
+				response.ErrorForbidden(c, "无权为该资源创建分享令牌")
+			}
+			return
+		}
+		plain, row, err := Create(db, uid, resourceType, req.ResourceID, req.Scope,
 			CreateOptions{SpaceID: req.SpaceID, ExpiresIn: expires, MaxUses: req.MaxUses})
 		if err != nil {
 			response.ErrorBadRequest(c, err.Error())

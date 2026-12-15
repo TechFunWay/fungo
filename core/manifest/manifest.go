@@ -83,7 +83,7 @@ const (
 
 var (
 	nameRE    = regexp.MustCompile(`^[a-z][a-z0-9-]{1,38}$`)
-	versionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$`)
+	versionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
 )
 
 // Parse 解析并校验清单 JSON。未知字段直接报错——防止字段名拼错后
@@ -158,6 +158,8 @@ func (m *Manifest) Validate() error {
 	}
 	if !versionRE.MatchString(m.Version) {
 		errs = append(errs, "version 必须是不带 v 前缀的语义化版本号（如 0.1.0）")
+	} else if _, err := version.Compare(m.Version, "0.0.0"); err != nil {
+		errs = append(errs, "version 不是合法的语义化版本号（SemVer 2.0.0）")
 	}
 	if strings.TrimSpace(m.Desc) == "" {
 		errs = append(errs, "desc 必填")
@@ -168,10 +170,43 @@ func (m *Manifest) Validate() error {
 	if m.PkgName != "" && !strings.HasPrefix(m.PkgName, pkgPrefix) {
 		errs = append(errs, "pkgName 若显式指定必须以 techfunway- 开头（家族包名规范）")
 	}
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{"displayName", m.DisplayName},
+		{"desc", m.Desc},
+		{"pkgName", m.PkgName},
+		{"gatewayPrefix", m.GatewayPrefix},
+		{"dockerImage", m.DockerImage},
+		{"updateRepo", m.UpdateRepo},
+		{"intro", m.Intro},
+		{"author", m.Author},
+		{"website", m.Website},
+		{"maintainer", m.Maintainer},
+		{"distributor", m.Distributor},
+		{"osMinVersion", m.OSMinVersion},
+		{"platform", m.Platform},
+	} {
+		if hasControlChars(field.value) {
+			errs = append(errs, field.name+" 不能包含换行或控制字符")
+		}
+	}
 	if len(errs) > 0 {
 		return errors.New("应用清单校验失败:\n- " + strings.Join(errs, "\n- "))
 	}
 	return nil
+}
+
+// hasControlChars 判断字符串是否含换行、制表等控制字符：清单字段会被原样写进
+// fnpack/manifest 的逐行 key = value 格式与 shell 模板，控制字符会破坏结构。
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // Pkg 返回包名 / 进程名（进 app.json.appname、fnpack.appname、容器名）。

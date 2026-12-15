@@ -57,7 +57,7 @@ func TestVerifyAndResetPasswordGating(t *testing.T) {
 		{"短密码优先于错误答案报错", "alice", [3]string{"x", "y", "z"}, "123", "密码长度不能少于6位"},
 		{"答案全错", "alice", [3]string{"x", "y", "z"}, "Fresh-Pass-9", "安全问题验证失败"},
 		{"答案错一个", "alice", [3]string{"a1 secret", "WRONG", "a3 secret"}, "Fresh-Pass-9", "安全问题验证失败"},
-		{"答案对但用户不存在", "ghost", goodAnswers, "Fresh-Pass-9", "用户不存在"},
+		{"答案对但用户不存在", "ghost", goodAnswers, "Fresh-Pass-9", "安全问题验证失败"},
 	}
 
 	for _, tc := range cases {
@@ -97,8 +97,8 @@ func TestVerifyAndResetPasswordNotConfigured(t *testing.T) {
 	before := loadUser(t, db, "alice")
 
 	err := VerifyAndResetPassword(db, "alice", "a1", "a2", "a3", "", "", "", "Fresh-Pass-9")
-	if err == nil || err.Error() != "未设置安全问题" {
-		t.Fatalf("got %v, want 未设置安全问题", err)
+	if err == nil || err.Error() != "安全问题验证失败" {
+		t.Fatalf("got %v, want 安全问题验证失败", err)
 	}
 	if n := countQuestionRows(t, db, u.ID); n != 0 {
 		t.Fatalf("不得被凭空创建安全问题行, got %d", n)

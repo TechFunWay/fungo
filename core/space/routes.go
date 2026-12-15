@@ -177,30 +177,16 @@ func handleUpdateMember(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "请求体不对")
 			return
 		}
-		// 管理者的权限止于普通成员：不能改管理员、不能把别人提成管理者/管理员，
-		// 也不能改「成员单独权限」（那是组织管理员的授权面）。
-		if c.GetString(CtxOrgRole) == RoleManager {
-			if req.Role != nil && (*req.Role == RoleAdmin || *req.Role == RoleManager) {
-				response.ErrorForbidden(c, "管理者不能变更成员角色")
-				return
-			}
-			if req.Permissions != nil {
-				response.ErrorForbidden(c, "管理者不能修改成员单独权限")
-				return
-			}
-			var target SpaceMember
-			if err := db.Where("id = ? AND space_id = ?", memberID, SpaceID(c)).First(&target).Error; err == nil && target.Role == RoleAdmin {
-				response.ErrorForbidden(c, "管理者不能修改组织管理员")
-				return
-			}
-		}
 		patch := MemberPatch{Role: req.Role, DepartmentID: req.DepartmentID, PositionID: req.PositionID,
 			Permissions: req.Permissions, Nickname: req.Nickname,
 			AvatarPath: req.AvatarPath, Phone: req.Phone}
 		if req.Birthday != nil {
 			patch.Birthday = &req.Birthday.Time
 		}
-		member, err := UpdateMember(db, SpaceID(c), memberID, patch)
+		// 管理者的权限止于普通成员：不能改自己、其他管理者/管理员，也不能改角色
+		// 或「成员单独权限」。校验在 service 事务内按操作者身份执行，避免预检后
+		// 目标角色并发的越权窗口。
+		member, err := updateMemberAs(db, SpaceID(c), memberID, patch, c.GetString(CtxOrgRole), c.GetUint("userID"))
 		if err != nil {
 			mapSpaceError(c, err)
 			return
@@ -219,16 +205,7 @@ func handleRemoveMember(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "成员 ID 不对")
 			return
 		}
-		// 管理者只能移出普通成员；动其他管理者或管理员必须由组织管理员操作。
-		if c.GetString(CtxOrgRole) == RoleManager {
-			var target SpaceMember
-			if err := db.Where("id = ? AND space_id = ?", memberID, SpaceID(c)).First(&target).Error; err == nil &&
-				target.Role != RoleMember && target.Role != RoleRestricted {
-				response.ErrorForbidden(c, "管理者只能移出普通成员")
-				return
-			}
-		}
-		if err := RemoveMember(db, SpaceID(c), memberID); err != nil {
+		if err := removeMemberAs(db, SpaceID(c), memberID, c.GetString(CtxOrgRole), c.GetUint("userID")); err != nil {
 			mapSpaceError(c, err)
 			return
 		}
@@ -285,6 +262,8 @@ func mapSpaceError(c *gin.Context, err error) {
 		response.Error(c, http.StatusConflict, CodeAlreadyInSpace, ErrAlreadyInSpace.Error())
 	case errors.Is(err, ErrAlreadyInHome):
 		response.Error(c, http.StatusConflict, CodeSingleFamilySpace, ErrAlreadyInHome.Error())
+	case errors.Is(err, ErrManagerForbidden):
+		response.ErrorForbidden(c, ErrManagerForbidden.Error())
 	case errors.Is(err, ErrInvalidRole):
 		response.ErrorBadRequest(c, err.Error())
 	case errors.Is(err, gorm.ErrRecordNotFound):

@@ -163,6 +163,36 @@ func TestGuardPassesFrameworkPaths(t *testing.T) {
 	}
 }
 
+// 启停端点豁免必须只认实际路由模式：业务路径里带 /modules/:id/disable 不能逃脱禁用守卫。
+func TestDisableGuardExemptsOnlyRealToggleRoutes(t *testing.T) {
+	Register(App{Name: "guarddemo", DisplayName: "守卫演示", RoutePrefix: "/guarddemo"})
+	newModulesEnv(t, func(*gorm.DB) (map[string]bool, error) {
+		return map[string]bool{"guarddemo": true}, nil
+	})
+	gin.SetMode(gin.TestMode)
+	g := gin.New()
+	api := g.Group("/api")
+	api.Use(DisableGuard())
+	api.POST("/guarddemo/modules/:id/disable", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+	api.POST("/guarddemo/admin/modules/:id/disable", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+	api.POST("/modules/:id/enable", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+
+	do := func(path string) (int, string) {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, nil))
+		return w.Code, w.Body.String()
+	}
+	if code, body := do("/api/guarddemo/modules/x/disable"); code != http.StatusNotFound || !containsCode1004(body) {
+		t.Fatalf("普通业务路径被误放行：%d %s", code, body)
+	}
+	if code, body := do("/api/modules/guarddemo/enable"); code != http.StatusOK {
+		t.Fatalf("全局启停端点应放行：%d %s", code, body)
+	}
+	if code, body := do("/api/guarddemo/admin/modules/x/disable"); code != http.StatusOK {
+		t.Fatalf("空间管理启停端点应放行：%d %s", code, body)
+	}
+}
+
 func envGuardOnlyCheck(t *testing.T, path string) (int, string) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)

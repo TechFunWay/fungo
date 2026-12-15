@@ -29,19 +29,22 @@ const (
 
 // Item 是一条审核记录。
 type Item struct {
-	ID           uint       `gorm:"primarykey" json:"id"`
-	SpaceID      uint       `gorm:"index" json:"space_id"`
-	Module       string     `gorm:"size:40;not null;index" json:"module"`
-	ResourceType string     `gorm:"size:60;not null;index" json:"resource_type"`
-	ResourceID   uint       `gorm:"not null;index" json:"resource_id"`
-	Status       string     `gorm:"size:20;not null;index" json:"status"`
-	SubmittedBy  uint       `gorm:"index;not null" json:"submitted_by"`
-	ReviewedBy   uint       `gorm:"index" json:"reviewed_by"`
-	Note         string     `gorm:"type:text" json:"note"`
-	Reason       string     `gorm:"type:text" json:"reason"`
-	DecidedAt    *time.Time `json:"decided_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	ID           uint   `gorm:"primarykey" json:"id"`
+	SpaceID      uint   `gorm:"index" json:"space_id"`
+	Module       string `gorm:"size:40;not null;index" json:"module"`
+	ResourceType string `gorm:"size:60;not null;index" json:"resource_type"`
+	ResourceID   uint   `gorm:"not null;index" json:"resource_id"`
+	Status       string `gorm:"size:20;not null;index" json:"status"`
+	// PendingKey 只在 pending 状态下有值，用于数据库唯一索引兜住并发重复提交；
+	// 通过/驳回/撤回时清空为 NULL（三家数据库的唯一索引都允许多个 NULL）。
+	PendingKey  *string    `gorm:"size:160;uniqueIndex:idx_review_pending" json:"-"`
+	SubmittedBy uint       `gorm:"index;not null" json:"submitted_by"`
+	ReviewedBy  uint       `gorm:"index" json:"reviewed_by"`
+	Note        string     `gorm:"type:text" json:"note"`
+	Reason      string     `gorm:"type:text" json:"reason"`
+	DecidedAt   *time.Time `json:"decided_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
 // TableName 固定表名；Item 直接落库会被 GORM 推导成 items。
@@ -49,6 +52,8 @@ func (Item) TableName() string { return "review_items" }
 
 // ErrInvalidTransition 表示当前状态不允许这次流转。
 var ErrInvalidTransition = errors.New("当前审核状态不允许该操作")
+
+var errPendingExists = errors.New("该资源已有待审核记录")
 
 // Filter 是列表查询条件。
 type Filter struct {
@@ -77,22 +82,41 @@ func Submit(db *gorm.DB, submitterID, spaceID uint, module, resourceType string,
 	if resourceID == 0 {
 		return nil, fmt.Errorf("资源 ID 不能为空")
 	}
-	var pending int64
-	if err := db.Model(&Item{}).
-		Where(map[string]interface{}{
-			"module": module, "resource_type": resourceType,
-			"resource_id": resourceID, "status": StatusPending,
-		}).Count(&pending).Error; err != nil {
-		return nil, err
+	// 用长度前缀避免模块/资源类型里含分隔符时不同资源拼出同一个 key。
+	key := fmt.Sprintf("%d:%s:%d:%s:%d", len(module), module, len(resourceType), resourceType, resourceID)
+	pendingWhere := map[string]interface{}{
+		"module": module, "resource_type": resourceType,
+		"resource_id": resourceID, "status": StatusPending,
 	}
-	if pending > 0 {
-		return nil, fmt.Errorf("该资源已有待审核记录")
-	}
-	row := &Item{
-		SpaceID: spaceID, Module: module, ResourceType: resourceType, ResourceID: resourceID,
-		Status: StatusPending, SubmittedBy: submitterID, Note: strings.TrimSpace(note),
-	}
-	if err := db.Create(row).Error; err != nil {
+	var row *Item
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var pending int64
+		if err := tx.Model(&Item{}).Where(pendingWhere).Count(&pending).Error; err != nil {
+			return err
+		}
+		if pending > 0 {
+			return errPendingExists
+		}
+		item := &Item{
+			SpaceID: spaceID, Module: module, ResourceType: resourceType, ResourceID: resourceID,
+			Status: StatusPending, PendingKey: &key,
+			SubmittedBy: submitterID, Note: strings.TrimSpace(note),
+		}
+		if err := tx.Create(item).Error; err != nil {
+			return err
+		}
+		row = item
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, errPendingExists) {
+			return nil, errPendingExists
+		}
+		// 并发插入撞唯一索引时，补查一次待审核记录，给调用方一致的业务错误。
+		var pending int64
+		if countErr := db.Model(&Item{}).Where(pendingWhere).Count(&pending).Error; countErr == nil && pending > 0 {
+			return nil, errPendingExists
+		}
 		return nil, fmt.Errorf("提交审核失败: %w", err)
 	}
 	return row, nil
@@ -116,7 +140,7 @@ func Decide(db *gorm.DB, reviewerID, itemID uint, approve bool, reason string) (
 		Where("id = ? AND status = ?", itemID, StatusPending).
 		Updates(map[string]interface{}{
 			"status": status, "reviewed_by": reviewerID,
-			"reason": reason, "decided_at": now,
+			"reason": reason, "decided_at": now, "pending_key": nil,
 		})
 	if res.Error != nil {
 		return nil, res.Error
@@ -136,7 +160,7 @@ func Cancel(db *gorm.DB, submitterID, itemID uint) (*Item, error) {
 	now := time.Now()
 	res := db.Model(&Item{}).
 		Where("id = ? AND submitted_by = ? AND status = ?", itemID, submitterID, StatusPending).
-		Updates(map[string]interface{}{"status": StatusCanceled, "decided_at": now})
+		Updates(map[string]interface{}{"status": StatusCanceled, "decided_at": now, "pending_key": nil})
 	if res.Error != nil {
 		return nil, res.Error
 	}

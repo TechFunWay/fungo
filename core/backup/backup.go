@@ -32,7 +32,41 @@ import (
 const dirName = "backups"
 
 // backup_YYYYMMDD_HHMMSS.db；同秒多次备份时追加 -N 序号（见 Create）。
-var namePattern = regexp.MustCompile(`^backup_\d{8}_\d{6}(?:-\d+)?\.db$`)
+// 时间戳与序号用捕获组，排序时按“时间戳 + 数值序号”比较，不能直接按文件名字符串比
+// （'.' > '-'，纯字符串会把 -1 的新备份排到无序号旧备份前面，Prune 会删错）。
+var namePattern = regexp.MustCompile(`^backup_(\d{8}_\d{6})(?:-(\d+))?\.db$`)
+
+// parseArchiveNameOrder 返回合法归档名里的时间戳与数值序号（无 -N 视为 0）。
+// 调用方保证 name 已通过 pattern 匹配；不匹配时返回零值兜底。
+func parseArchiveNameOrder(pattern *regexp.Regexp, name string) (stamp string, seq int) {
+	matches := pattern.FindStringSubmatch(name)
+	if len(matches) < 3 {
+		return "", 0
+	}
+	if matches[2] != "" {
+		if n, err := strconv.Atoi(matches[2]); err == nil {
+			seq = n
+		}
+	}
+	return matches[1], seq
+}
+
+// newerArchiveName 比较两个同规则命名的归档：时间戳更大者更新；同秒时数值序号更大者更新。
+func newerArchiveName(pattern *regexp.Regexp, a, b string) bool {
+	ta, sa := parseArchiveNameOrder(pattern, a)
+	tb, sb := parseArchiveNameOrder(pattern, b)
+	if ta != tb {
+		return ta > tb
+	}
+	if sa != sb {
+		return sa > sb
+	}
+	return a > b
+}
+
+func newerBackupName(a, b string) bool { return newerArchiveName(namePattern, a, b) }
+
+func newerBundleName(a, b string) bool { return newerArchiveName(bundleNamePattern, a, b) }
 
 var (
 	dbRef   *gorm.DB
@@ -105,7 +139,7 @@ func List(dataDir string) ([]Item, error) {
 			CreatedAt: info.ModTime(),
 		})
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Name > items[j].Name })
+	sort.Slice(items, func(i, j int) bool { return newerBackupName(items[i].Name, items[j].Name) })
 	return items, nil
 }
 
@@ -210,14 +244,17 @@ func fatalExit() {
 }
 
 // restoreFileMove 记录一次旧文件停放；回滚时按相反顺序恢复原路径。
+// 它同时是单库恢复事务日志的条目（JSON 落盘，崩溃后续命用）。
 type restoreFileMove struct {
-	active string
-	parked string
+	Active string `json:"active"`
+	Parked string `json:"parked"`
 }
 
 // replaceDatabaseFile 在主库同目录建立唯一事务目录，新库完整落盘后，依次把
 // 旧 WAL、旧 SHM、旧主库移出活动路径，最后才 rename 新主库到 target。
 // 提交前任何错误都逆序回滚；回滚失败会报告所有错误并保留事务目录供人工恢复。
+// 事务日志（journal.json）在每次 rename 前落盘，进程若在换库途中被强杀，
+// 下次启动由 RecoverInterruptedSingleRestore 按日志回滚或清理。
 // 提交成功后旧 sidecar 已不在 SQLite 活动文件名上，清理事务目录不会污染新库。
 func replaceDatabaseFile(src, target string, rename func(oldPath, newPath string) error) error {
 	parent := filepath.Dir(target)
@@ -231,15 +268,38 @@ func replaceDatabaseFile(src, target string, rename func(oldPath, newPath string
 		return fmt.Errorf("创建旧库停放目录失败: %w", err)
 	}
 	newMain := filepath.Join(txnDir, "new.db")
+	journal := &restoreJournal{
+		Version: restoreJournalVersion,
+		Phase:   restorePhaseSwapping,
+		Target:  target,
+		NewMain: newMain,
+	}
 
 	var moves []restoreFileMove
 	abort := func(cause error) error {
 		var rollbackErrs []error
 		for i := len(moves) - 1; i >= 0; i-- {
 			move := moves[i]
-			if err := rename(move.parked, move.active); err != nil {
+			if _, statErr := os.Lstat(move.Parked); statErr != nil {
+				if os.IsNotExist(statErr) {
+					continue // 停放未真正落地（例如 rename 失败），原路径未动
+				}
+				rollbackErrs = append(rollbackErrs, fmt.Errorf("检查停放旧文件 %s: %w", move.Parked, statErr))
+				continue
+			}
+			// 已提交后又失败时活动路径上可能是新数据，先移除再恢复旧文件。
+			if _, statErr := os.Lstat(move.Active); statErr == nil {
+				if rmErr := os.Remove(move.Active); rmErr != nil {
+					rollbackErrs = append(rollbackErrs, fmt.Errorf("移除新数据 %s: %w", move.Active, rmErr))
+					continue
+				}
+			} else if !os.IsNotExist(statErr) {
+				rollbackErrs = append(rollbackErrs, fmt.Errorf("检查活动路径 %s: %w", move.Active, statErr))
+				continue
+			}
+			if err := rename(move.Parked, move.Active); err != nil {
 				rollbackErrs = append(rollbackErrs,
-					fmt.Errorf("恢复 %s 到 %s: %w", move.parked, move.active, err))
+					fmt.Errorf("恢复 %s 到 %s: %w", move.Parked, move.Active, err))
 			}
 		}
 		if len(rollbackErrs) > 0 {
@@ -256,16 +316,36 @@ func replaceDatabaseFile(src, target string, rename func(oldPath, newPath string
 	if err := copyFile(src, newMain); err != nil {
 		return abort(fmt.Errorf("复制备份文件失败: %w", err))
 	}
+	if err := writeRestoreJournal(txnDir, journal); err != nil {
+		return abort(fmt.Errorf("写入恢复事务日志失败: %w", err))
+	}
 
 	park := func(active string, optional bool) error {
+		if optional {
+			if _, statErr := os.Lstat(active); statErr != nil {
+				if os.IsNotExist(statErr) {
+					return nil
+				}
+				return statErr
+			}
+		}
 		parked := filepath.Join(oldDir, filepath.Base(active))
+		// 先落“即将停放”的意图：两步之间被强杀时，日志已经说明旧文件可能
+		// 离开了原路径，启动恢复据此把停放文件放回；没搬过的跳过。
+		journal.Moves = append(journal.Moves, restoreFileMove{Active: active, Parked: parked})
+		if err := writeRestoreJournal(txnDir, journal); err != nil {
+			journal.Moves = journal.Moves[:len(journal.Moves)-1]
+			return fmt.Errorf("写入恢复事务日志失败: %w", err)
+		}
 		if err := rename(active, parked); err != nil {
 			if optional && os.IsNotExist(err) {
+				journal.Moves = journal.Moves[:len(journal.Moves)-1]
+				_ = writeRestoreJournal(txnDir, journal)
 				return nil
 			}
 			return err
 		}
-		moves = append(moves, restoreFileMove{active: active, parked: parked})
+		moves = append(moves, restoreFileMove{Active: active, Parked: parked})
 		return nil
 	}
 
@@ -278,12 +358,23 @@ func replaceDatabaseFile(src, target string, rename func(oldPath, newPath string
 	if err := park(target, false); err != nil {
 		return abort(fmt.Errorf("移动旧主库失败: %w", err))
 	}
+	journal.Phase = restorePhaseInstalling
+	if err := writeRestoreJournal(txnDir, journal); err != nil {
+		return abort(fmt.Errorf("写入恢复事务日志失败: %w", err))
+	}
 	if err := rename(newMain, target); err != nil {
 		return abort(fmt.Errorf("提交新主库失败: %w", err))
 	}
+	journal.Phase = restorePhaseCommitted
+	if err := writeRestoreJournal(txnDir, journal); err != nil {
+		// 提交标记没落盘就不能当成功返回：按回滚处理，避免下次启动误回滚
+		// 或留下无法判断的现场。
+		return abort(fmt.Errorf("提交恢复事务日志失败: %w", err))
+	}
 
 	if err := os.RemoveAll(txnDir); err != nil {
-		// 新主库和 sidecar 活动路径已经处于一致状态；此处仅遗留非活动旧文件。
+		// 已写 committed 日志：新主库与 sidecar 活动路径一致，旧文件只是回收残留，
+		// 下次启动由 RecoverInterruptedSingleRestore 按 committed 阶段清理。
 		logger.Error("恢复提交成功，但清理事务目录 %s 失败: %v", txnDir, err)
 	}
 	return nil

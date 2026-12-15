@@ -215,6 +215,162 @@ func TestWebhook5xxRetriesAndRecovers(t *testing.T) {
 	}
 }
 
+func TestRetryPendingNullNextRetryAfterRestart(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	env := newNotifyEnv(t)
+	enc := mustSealIM(t, env.db, imConfig{URL: srv.URL})
+	ch := Channel{UserID: 7, Type: ChannelWebhook, Name: "hook", ConfigEnc: enc, Enabled: true}
+	if err := env.db.Create(&ch).Error; err != nil {
+		t.Fatal(err)
+	}
+	ob := Outbox{SpaceID: 1, UserID: 7, EventKey: "chore.overdue", Title: "t", Body: "b", Seq: 1}
+	if err := env.db.Create(&ob).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 模拟首次投递落库后进程崩溃：pending 且 next_retry_at 为 NULL。
+	d := Delivery{OutboxID: ob.ID, UserID: 7, ChannelID: ch.ID, ChannelType: ChannelWebhook,
+		Status: StatusPending, Attempts: 1}
+	if err := env.db.Create(&d).Error; err != nil {
+		t.Fatal(err)
+	}
+	if n := RetryDue(env.db); n != 1 {
+		t.Fatalf("RetryDue processed %d, want 1", n)
+	}
+	var got Delivery
+	if err := env.db.First(&got, d.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusSent || got.SentAt == nil {
+		t.Fatalf("pending NULL next_retry_at should be retried: %+v", got)
+	}
+}
+
+func TestRetryRespectsPrefsAndChannelEnabled(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	newDelivery := func(t *testing.T, env *notifyEnv, ch Channel, eventKey string) Delivery {
+		t.Helper()
+		ob := Outbox{SpaceID: 1, UserID: 7, EventKey: eventKey, Title: "t", Body: "b", Seq: 1}
+		if err := env.db.Create(&ob).Error; err != nil {
+			t.Fatal(err)
+		}
+		past := time.Now().Add(-time.Minute)
+		d := Delivery{OutboxID: ob.ID, UserID: 7, ChannelID: ch.ID, ChannelType: ch.Type,
+			Status: StatusPending, Attempts: 2, NextRetryAt: &past}
+		if err := env.db.Create(&d).Error; err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+
+	t.Run("pref off", func(t *testing.T) {
+		env := newNotifyEnv(t)
+		enc := mustSealIM(t, env.db, imConfig{URL: srv.URL})
+		ch := Channel{UserID: 7, Type: ChannelWebhook, Name: "hook", ConfigEnc: enc, Enabled: true}
+		if err := env.db.Create(&ch).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := env.db.Create(&Prefs{UserID: 7, EventKey: "chore.overdue", Channel: ChannelWebhook, Enabled: false}).Error; err != nil {
+			t.Fatal(err)
+		}
+		d := newDelivery(t, env, ch, "chore.overdue")
+		if n := RetryDue(env.db); n != 0 {
+			t.Fatalf("RetryDue processed %d, want 0", n)
+		}
+		var got Delivery
+		env.db.First(&got, d.ID)
+		if got.Status != StatusSkipped || got.NextRetryAt != nil {
+			t.Fatalf("pref off should skip retry: %+v", got)
+		}
+	})
+
+	t.Run("channel disabled", func(t *testing.T) {
+		env := newNotifyEnv(t)
+		enc := mustSealIM(t, env.db, imConfig{URL: srv.URL})
+		ch := Channel{UserID: 7, Type: ChannelWebhook, Name: "hook", ConfigEnc: enc, Enabled: true}
+		if err := env.db.Create(&ch).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := env.db.Model(&Channel{}).Where("id = ?", ch.ID).Update("enabled", false).Error; err != nil {
+			t.Fatal(err)
+		}
+		d := newDelivery(t, env, ch, "points.reward.approved")
+		if n := RetryDue(env.db); n != 0 {
+			t.Fatalf("RetryDue processed %d, want 0", n)
+		}
+		var got Delivery
+		env.db.First(&got, d.ID)
+		if got.Status != StatusSkipped {
+			t.Fatalf("disabled channel should skip retry: %+v", got)
+		}
+	})
+	if calls.Load() != 0 {
+		t.Fatalf("skipped deliveries must not call webhook, calls=%d", calls.Load())
+	}
+}
+
+func TestWebhookRetriesMaxThreeAttempts(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	env := newNotifyEnv(t)
+	enc := mustSealIM(t, env.db, imConfig{URL: srv.URL})
+	ch := Channel{UserID: 7, Type: ChannelWebhook, ConfigEnc: enc, Enabled: true}
+	if err := env.db.Create(&ch).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Send(env.db, 1, 7, "chore.overdue", "t", "b", "", SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var d Delivery
+	if err := env.db.Where("channel_type = ?", ChannelWebhook).First(&d).Error; err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 || d.Status != StatusPending {
+		t.Fatalf("first attempt = %d, delivery=%+v", calls.Load(), d)
+	}
+	for attempt := 2; attempt <= 3; attempt++ {
+		past := time.Now().Add(-time.Minute)
+		d.NextRetryAt = &past
+		if err := env.db.Save(&d).Error; err != nil {
+			t.Fatal(err)
+		}
+		if n := RetryDue(env.db); n != 1 {
+			t.Fatalf("attempt %d: RetryDue processed %d, want 1", attempt, n)
+		}
+		if calls.Load() != int64(attempt) {
+			t.Fatalf("attempt %d: calls=%d", attempt, calls.Load())
+		}
+		var checked Delivery
+		if err := env.db.First(&checked, d.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		d = checked
+		if attempt < 3 && d.Status != StatusPending {
+			t.Fatalf("attempt %d should stay pending: %+v", attempt, d)
+		}
+	}
+	if d.Status != StatusFailed || d.Attempts != 3 || d.NextRetryAt != nil {
+		t.Fatalf("after max attempts: %+v", d)
+	}
+	if n := RetryDue(env.db); n != 0 {
+		t.Fatalf("failed delivery must not be retried again: %d", n)
+	}
+}
+
 func TestChannelConfigEncryptedAtRest(t *testing.T) {
 	env := newNotifyEnv(t)
 	code, body := env.do(t, http.MethodPost, "/api/notifications/channels",

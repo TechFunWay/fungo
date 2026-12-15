@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TechFunWay/fungo/core/authz"
@@ -143,19 +144,27 @@ type OrgEffective struct {
 	Caps         []string `json:"caps"`
 }
 
-var orgMatrix *authz.Matrix
+var (
+	orgMatrixMu sync.RWMutex
+	orgMatrix   *authz.Matrix
+)
 
 // Configure 绑定组织权限解析用的能力矩阵，同时登记为进程默认矩阵。
 // 应用通常只调用一次 iam.Configure 或本函数，二者共享同一份矩阵。
 func Configure(m *authz.Matrix) {
+	orgMatrixMu.Lock()
 	orgMatrix = m
+	orgMatrixMu.Unlock()
 	authz.SetDefault(m)
 }
 
 // Matrix 返回组织权限矩阵：优先本包显式配置，其次进程默认矩阵。
 func Matrix() *authz.Matrix {
-	if orgMatrix != nil {
-		return orgMatrix
+	orgMatrixMu.RLock()
+	m := orgMatrix
+	orgMatrixMu.RUnlock()
+	if m != nil {
+		return m
 	}
 	return authz.Default()
 }
@@ -299,9 +308,9 @@ func ResolveOrgCaps(db *gorm.DB, spaceID, userID uint, globalRole string, global
 	if globalSuper || globalRole == "admin" {
 		eff.Source = SourceSuper
 		eff.Caps = m.Keys()
-		if eff.Role == "" {
-			eff.Role = RoleAdmin
-		}
+		// 超级管理员在作用域里恒为组织管理员：即使他是该组织的普通成员/
+		// 管理者（甚至是受限成员），也不能因此被 RequireOrgAdmin 挡住。
+		eff.Role = RoleAdmin
 		return eff, nil
 	}
 	if !hasMember {

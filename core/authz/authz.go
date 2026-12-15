@@ -251,7 +251,8 @@ func (m *Matrix) Normalize(in []string) ([]string, error) {
 
 // ParseOverride 解析成员上存的勾选列。空串/脏数据 → explicit=false（跟随角色默认）。
 func (m *Matrix) ParseOverride(raw string) (keys []string, explicit bool) {
-	if strings.TrimSpace(raw) == "" {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
 		return nil, false
 	}
 	var parsed []string

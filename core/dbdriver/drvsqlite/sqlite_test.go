@@ -28,6 +28,55 @@ func openTestDB(t *testing.T) *gorm.DB {
 
 // 快照与检查点是备份链路的地基，必须能跑通（收进驱动层之后一旦接错，
 // 表现是"备份成功但文件是空的"，那种问题要到恢复那天才暴露）。
+// Open 写入 DSN 的 PRAGMA 必须真的在每条连接上生效。
+// 这里钉住历史上踩过的坑：_pragma=... 是别的 sqlite 驱动的语法，mattn/go-sqlite3
+// 会静默忽略，导致 WAL 没开、foreign_keys 没开还查不出来。
+func TestOpenAppliesConnectionPRAGMAs(t *testing.T) {
+	db := openTestDB(t)
+
+	var journalMode string
+	if err := db.Raw("PRAGMA journal_mode").Scan(&journalMode).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(journalMode, "wal") {
+		t.Fatalf("journal_mode = %q, want wal", journalMode)
+	}
+
+	var foreignKeys int
+	if err := db.Raw("PRAGMA foreign_keys").Scan(&foreignKeys).Error; err != nil {
+		t.Fatal(err)
+	}
+	if foreignKeys != 1 {
+		t.Fatalf("foreign_keys = %d, want 1", foreignKeys)
+	}
+
+	var busyTimeout int
+	if err := db.Raw("PRAGMA busy_timeout").Scan(&busyTimeout).Error; err != nil {
+		t.Fatal(err)
+	}
+	if busyTimeout != 5000 {
+		t.Fatalf("busy_timeout = %d, want 5000", busyTimeout)
+	}
+
+	var synchronous int
+	if err := db.Raw("PRAGMA synchronous").Scan(&synchronous).Error; err != nil {
+		t.Fatal(err)
+	}
+	if synchronous != 1 { // NORMAL
+		t.Fatalf("synchronous = %d, want 1 (NORMAL)", synchronous)
+	}
+
+	if err := db.Exec("CREATE TABLE fk_parent (id INTEGER PRIMARY KEY)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TABLE fk_child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES fk_parent(id))").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO fk_child (id, parent_id) VALUES (1, 999)").Error; err == nil {
+		t.Fatal("foreign_keys 已开启时，引用不存在父行的插入必须被拒绝")
+	}
+}
+
 func TestSnapshotAndCheckpoint(t *testing.T) {
 	db := openTestDB(t)
 	if err := db.Exec("INSERT INTO t_items (name) VALUES (?)", "甲").Error; err != nil {

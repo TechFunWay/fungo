@@ -140,7 +140,7 @@ func Middleware(db *gorm.DB, opts Options) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		hash := requestHash(c.Request.Method, c.FullPath(), body)
+		hash := requestHash(c.Request.Method, c.Request.URL.EscapedPath(), c.Request.URL.RawQuery, body)
 
 		rec, replay, err := claim(db, userID, key, c.Request.Method, c.FullPath(), hash, opts)
 		if err != nil {
@@ -242,11 +242,13 @@ func readBody(c *gin.Context, max int64) ([]byte, error) {
 	return body, nil
 }
 
-func requestHash(method, path string, body []byte) string {
+func requestHash(method, path, query string, body []byte) string {
 	h := sha256.New()
 	h.Write([]byte(method))
 	h.Write([]byte{'\n'})
 	h.Write([]byte(path))
+	h.Write([]byte{'\n'})
+	h.Write([]byte(query))
 	h.Write([]byte{'\n'})
 	h.Write(body)
 	return hex.EncodeToString(h.Sum(nil))

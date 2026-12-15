@@ -87,6 +87,111 @@ func TestAllProfileBlocksScripts(t *testing.T) {
 	}
 }
 
+// DetectContentType 对 HTML/XML 会带 "; charset=utf-8" 参数，校验必须先解析媒体类型，
+// 不能拿整串跟 "text/html" 精确比较（否则网页/SVG 拦截永远不生效）。
+func TestAcceptFileRejectsHTMLWithCharsetParams(t *testing.T) {
+	cases := []struct {
+		profile Profile
+		name    string
+		ct      string
+	}{
+		{ProfileDocument, "notes.txt", "text/html; charset=utf-8"},
+		{ProfileDocument, "report.pdf", "text/html; charset=utf-8"},
+		{ProfileDocument, "report.pdf", "image/svg+xml"},
+		{ProfileDocument, "report.pdf", "text/xml; charset=utf-8"},
+		{ProfileAll, "notes.txt", "text/html; charset=utf-8"},
+		{ProfileAll, "notes.txt", "application/xhtml+xml; charset=utf-8"},
+	}
+	for _, tc := range cases {
+		if _, err := acceptFile(tc.profile, tc.name, tc.ct); err == nil {
+			t.Fatalf("profile=%s %s (%s) 必须被拒绝", tc.profile, tc.name, tc.ct)
+		}
+	}
+	if ext, err := acceptFile(ProfileDocument, "notes.txt", "text/plain; charset=utf-8"); err != nil || ext != ".txt" {
+		t.Fatalf("普通文本应放行: ext=%q err=%v", ext, err)
+	}
+}
+
+func testFileHeader(t *testing.T, filename string, content []byte) *multipart.FileHeader {
+	t.Helper()
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	part, err := w.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	form, err := multipart.NewReader(&buf, w.Boundary()).ReadForm(1 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return form.File["file"][0]
+}
+
+// 私有目录（附件）不会被 ServeUpload 静态服务；普通上传路径照旧可读。
+func TestServeUploadHidesPrivateDir(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	saved, err := SaveFileTo(dir, PrivateDir, testFileHeader(t, "secret.jpg", []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F'}), Options{Profile: ProfileImage})
+	if err != nil {
+		t.Fatalf("SaveFileTo: %v", err)
+	}
+	if !strings.HasPrefix(saved.Path, "/uploads/"+PrivateDir+"/") {
+		t.Fatalf("私有文件路径应带私有子目录: %s", saved.Path)
+	}
+	full := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(saved.Path, "/uploads/")))
+	if _, err := os.Stat(full); err != nil {
+		t.Fatalf("私有文件未落盘: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "public.txt"), []byte("public"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(full, filepath.Join(dir, "alias.jpg")); err != nil {
+		t.Logf("跳过软链检查: %v", err)
+	}
+
+	router := gin.New()
+	router.GET("/uploads/*filepath", ServeUpload(dir))
+	for _, path := range []string{
+		saved.Path,
+		"/uploads/_PRIVATE/" + strings.TrimPrefix(saved.Path, "/uploads/"+PrivateDir+"/"),
+		"/uploads/alias.jpg",
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s 不应被静态服务，status=%d", path, w.Code)
+		}
+		if strings.Contains(w.Body.String(), "JFIF") {
+			t.Fatalf("%s 泄露了私有文件内容", path)
+		}
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/uploads/public.txt", nil))
+	if w.Code != http.StatusOK || w.Body.String() != "public" {
+		t.Fatalf("普通上传文件应继续可读: status=%d body=%q", w.Code, w.Body.String())
+	}
+}
+
+func TestCleanSubdirRejectsTraversal(t *testing.T) {
+	for _, bad := range []string{"../x", "/abs", "a/../../b", "C:/x", "a\\..\\..\\b"} {
+		if _, err := cleanSubdir(bad); err == nil {
+			t.Fatalf("cleanSubdir(%q) 应拒绝", bad)
+		}
+	}
+	for raw, want := range map[string]string{"": "", "_private": "_private", "a/b": "a/b"} {
+		got, err := cleanSubdir(raw)
+		if err != nil || got != want {
+			t.Fatalf("cleanSubdir(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+}
+
 func multipartBody(t *testing.T, filename string, content []byte) (*bytes.Buffer, string) {
 	t.Helper()
 	var b bytes.Buffer

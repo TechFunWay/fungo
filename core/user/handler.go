@@ -74,6 +74,10 @@ func handleRegister(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 				response.Error(c, http.StatusConflict, response.CodeUserExists, err.Error())
 			case errors.Is(err, ErrPasswordTooShort), errors.Is(err, ErrPasswordTooLong):
 				response.ErrorBadRequest(c, err.Error())
+			case errors.Is(err, ErrUsernameLength), errors.Is(err, ErrUsernameCharset):
+				response.ErrorBadRequest(c, err.Error())
+			case errors.Is(err, ErrSetupInProgress):
+				response.Error(c, http.StatusConflict, response.CodeConflict, err.Error())
 			default:
 				response.ErrorInternal(c, "注册失败")
 			}
@@ -252,6 +256,14 @@ func handleFnOSLogin(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 			return
 		}
 		if err != nil {
+			if errors.Is(err, ErrUsernameLength) || errors.Is(err, ErrUsernameCharset) {
+				response.ErrorBadRequest(c, err.Error())
+				return
+			}
+			if errors.Is(err, ErrSetupInProgress) {
+				response.Error(c, http.StatusConflict, response.CodeConflict, err.Error())
+				return
+			}
 			response.Error(c, http.StatusUnauthorized, response.CodeInvalidCredentials, "飞牛一键登录失败")
 			return
 		}
@@ -287,13 +299,26 @@ func handleFnOSBind(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 			return
 		}
 		defer releaseFnOSTicketLease(ticket)
-		result, err := BindFnOSAccount(db, identity, req.Username, req.Password, req.Mode, getJWTSecret(db))
+		result, err := BindFnOSAccountWithGuard(db, identity, req.Username, req.Password, req.Mode, getJWTSecret(db), c.ClientIP())
 		if err != nil {
+			var locked *LoginLockedError
+			if errors.As(err, &locked) {
+				retry := int(locked.RetryAfter.Seconds())
+				if retry < 1 {
+					retry = 1
+				}
+				c.Header("Retry-After", strconv.Itoa(retry))
+				audit.Log(db, c, "fnos_bind_locked", "user", 0, "飞牛绑定校验失败次数过多，已临时锁定")
+				response.Error(c, http.StatusTooManyRequests, response.CodeTooManyRequests, locked.Error())
+				return
+			}
 			switch {
 			case errors.Is(err, ErrRegisterDisabled):
 				response.Error(c, http.StatusForbidden, response.CodeRegisterDisabled, err.Error())
 			case errors.Is(err, ErrUserExists), errors.Is(err, ErrFnOSAlreadyBound):
 				response.Error(c, http.StatusConflict, response.CodeUserExists, err.Error())
+			case errors.Is(err, ErrSetupInProgress):
+				response.Error(c, http.StatusConflict, response.CodeConflict, err.Error())
 			case errors.Is(err, ErrPasswordTooShort), errors.Is(err, ErrPasswordTooLong):
 				response.ErrorBadRequest(c, err.Error())
 			default:

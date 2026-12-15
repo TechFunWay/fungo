@@ -133,6 +133,7 @@ function clear() {
 }
 .af-input-affix :deep(svg) { width: 16px; height: 16px; }
 .af-input-clear {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -145,6 +146,8 @@ function clear() {
   color: var(--af-muted, #94a3b8);
   cursor: pointer;
 }
+/* 纯图标按钮视觉 22px，用伪元素把可点热区外扩到 40px（mobile-ui 硬下限）。 */
+.af-input-clear::after { content: ""; position: absolute; inset: -9px; }
 .af-input-clear:hover { background: rgba(100, 116, 139, 0.12); }
 .af-input-clear svg { width: 13px; height: 13px; }
 </style>

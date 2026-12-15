@@ -25,6 +25,22 @@ test("can / canAll / canAny 按能力键判断，空键放行", () => {
   assert.equal(canAny(caps, ["order:delete"]), false);
 });
 
+test("canAll / canAny 传单个字符串按一个能力键判断，非法类型默认拒绝", () => {
+  const caps = ["order:view", "order:create"];
+  assert.equal(canAny(caps, "order:view"), true);
+  assert.equal(canAny(caps, "order:delete"), false);
+  assert.equal(canAll(caps, "order:view"), true);
+  assert.equal(canAll(caps, "order:delete"), false);
+  // undefined/null 仍当空能力列表（与空数组一致：可选动作放行）
+  assert.equal(canAll(caps, undefined), true);
+  assert.equal(canAny(caps, null), true);
+  // 非法类型不能 fail-open
+  for (const bad of [{ key: "order:view" }, 123, true]) {
+    assert.equal(canAll(caps, bad), false, JSON.stringify(bad));
+    assert.equal(canAny(caps, bad), false, JSON.stringify(bad));
+  }
+});
+
 test("normalizeMenus 兼容 items 包装、丢弃残缺节点并按 sort/id 排序", () => {
   const tree = normalizeMenus({
     items: [

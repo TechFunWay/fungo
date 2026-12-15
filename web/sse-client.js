@@ -2,6 +2,26 @@
 
 const abortError = () => new DOMException("The operation was aborted", "AbortError");
 
+// 标记「消费端回调 onEvent 自己抛出的错误」：这不是网络中断，connectSSE 不能重连重放事件。
+const CONSUMER_ERROR = Symbol("sse-consumer-error");
+const markConsumerError = (error) => {
+  if (error && (typeof error === "object" || typeof error === "function")) {
+    try {
+      error[CONSUMER_ERROR] = true;
+      return error;
+    } catch (_) {
+      // 冻结对象等不可写场景退回包装。
+    }
+  }
+  const wrapped = new Error(error === undefined ? "SSE onEvent failed" : String(error));
+  wrapped[CONSUMER_ERROR] = true;
+  wrapped.cause = error;
+  return wrapped;
+};
+
+/** 判断错误是否来自 onEvent 消费回调（非网络/协议错误）。 */
+export const isConsumerError = (error) => !!(error && error[CONSUMER_ERROR]);
+
 const parseLine = (line, frame) => {
   if (line === "") {
     if (frame.data.length > 0) frame.frames.push({
@@ -46,7 +66,11 @@ export const parseSSEStream = async (stream, onEvent, { signal } = {}) => {
     parseLine(line, frame);
     if (frame.frames.length > before) {
       const event = frame.frames.shift();
-      await onEvent?.(event);
+      try {
+        await onEvent?.(event);
+      } catch (error) {
+        throw markConsumerError(error);
+      }
     }
   };
   const consumeBuffer = async (final = false) => {
@@ -104,9 +128,13 @@ export const parseSSEStream = async (stream, onEvent, { signal } = {}) => {
       buffer += text;
       await consumeBuffer(false);
     }
+  } catch (error) {
+    // 出错时取消底层流，避免连接继续占用；正常读完（done）不走这里。
+    try { await reader.cancel(error); } catch (_) { /* 已取消/已关闭 */ }
+    throw error;
   } finally {
     signal?.removeEventListener("abort", onAbort);
-    reader.releaseLock();
+    try { reader.releaseLock(); } catch (_) { /* 已释放 */ }
   }
 };
 
@@ -163,9 +191,11 @@ export const connectSSE = ({
         if (!response.ok) {
           if (response.status === 401 || response.status === 403) {
             finished = true;
+            try { await response.body?.cancel?.(); } catch (_) { /* ignore */ }
             onState?.("closed", new Error("HTTP " + response.status));
             return;
           }
+          try { await response.body?.cancel?.(); } catch (_) { /* ignore */ }
           throw new Error("HTTP " + response.status);
         }
         openedAt = Date.now();
@@ -175,6 +205,11 @@ export const connectSSE = ({
         throw new Error("SSE stream ended");
       } catch (error) {
         if (stopped || controller.signal.aborted) return;
+        if (isConsumerError(error)) {
+          finished = true;
+          onState?.("closed", error);
+          return;
+        }
         if (openedAt > 0 && Date.now() - openedAt >= resetAfter) retries = 0;
         if (retries >= maxRetries) {
           finished = true;

@@ -17,6 +17,8 @@
     // 默认同源 fetch + Cookie，解 {code,message,data} 信封；
     // JWT 应用传 request 覆盖鉴权头即可：
     <UserPermissionView :request="myRequest" />
+    // 默认 apiBase 由 ../utils/api-base.js 按 import.meta.env.BASE_URL 推导；复制本页时一并复制
+    // web/api-base.js 到 web/src/utils/api-base.js。
 
   依赖：
   - 只依赖 vue 与上面列出的同目录组件；
@@ -210,7 +212,7 @@
       <template #footer>
         <div class="af-iam-scope af-iam-actions">
           <button type="button" class="af-btn" @click="userCapsModal.open = false">取消</button>
-          <button type="button" class="af-btn af-btn--primary" :disabled="userCapsModal.saving || userCapsModal.loading" @click="saveUserCaps">
+          <button type="button" class="af-btn af-btn--primary" :disabled="userCapsModal.saving || userCapsModal.loading || !userCapsModal.loaded" @click="saveUserCaps">
             {{ userCapsModal.saving ? '保存中…' : '保存' }}
           </button>
         </div>
@@ -265,6 +267,7 @@ import FormField from './FormField.vue'
 import Modal from './Modal.vue'
 import CapsMatrix from './CapsMatrix.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
+import { resolveApiBase } from '../utils/api-base.js'
 
 /** 业务行允许额外字段：DataTable 的 rows 类型是 Record<string, unknown>。 */
 interface UserRow {
@@ -306,7 +309,7 @@ const props = withDefaults(defineProps<{
   /** 自定义请求函数：入参 path + init，返回已解包的 data。JWT 应用在这里加鉴权头。 */
   request?: (path: string, init?: RequestInit) => Promise<unknown>
 }>(), {
-  apiBase: '/api',
+  apiBase: resolveApiBase({ baseUrl: import.meta.env.BASE_URL }),
   title: '用户与权限',
   description: '管理账号、岗位（角色）与权限；岗位可多个，权限取并集。',
   request: undefined,
@@ -321,6 +324,10 @@ const userPage = ref(1)
 const userPageSize = ref(20)
 const userSearch = ref('')
 const usersLoading = ref(false)
+/** 用户列表请求序号：搜索/翻页并发时只认最后一次响应，避免旧数据覆盖新条件。 */
+let usersSeq = 0
+/** 单独权限详情请求序号：连续打开不同用户时丢弃过期响应。 */
+let userCapsSeq = 0
 
 const roles = ref<RoleRow[]>([])
 const rolesLoading = ref(false)
@@ -375,6 +382,8 @@ const userCapsModal = reactive({
   custom: false,
   selected: [] as string[],
   loading: false,
+  /** 详情加载成功前不允许保存，防止加载失败时把已有单独权限当成「跟随岗位」清空。 */
+  loaded: false,
   saving: false,
   error: '',
 })
@@ -435,6 +444,7 @@ async function loadRoles() {
 }
 
 async function loadUsers() {
+  const seq = ++usersSeq
   usersLoading.value = true
   try {
     const query = new URLSearchParams({
@@ -443,12 +453,14 @@ async function loadUsers() {
     })
     if (userSearch.value.trim()) query.set('search', userSearch.value.trim())
     const data = await api<{ items: UserRow[]; total: number }>('/iam/users?' + query.toString())
+    if (seq !== usersSeq) return
     users.value = data?.items || []
     userTotal.value = data?.total || 0
   } catch (err) {
+    if (seq !== usersSeq) return
     showNotice('error', '读取用户失败：' + errorText(err))
   } finally {
-    usersLoading.value = false
+    if (seq === usersSeq) usersLoading.value = false
   }
 }
 
@@ -591,19 +603,23 @@ async function saveAssign() {
 }
 
 async function openUserCaps(row: UserRow) {
+  const seq = ++userCapsSeq
   Object.assign(userCapsModal, {
     open: true, user: row, custom: false, selected: [] as string[],
-    loading: true, saving: false, error: '',
+    loading: true, loaded: false, saving: false, error: '',
   })
   try {
     const data = await api<{ caps_override: string[] | null; effective: { caps: string[] } }>('/iam/users/' + row.id)
+    if (seq !== userCapsSeq) return
     const override = data?.caps_override
     userCapsModal.custom = Array.isArray(override)
     userCapsModal.selected = Array.isArray(override) ? override : (data?.effective?.caps || [])
+    userCapsModal.loaded = true
   } catch (err) {
+    if (seq !== userCapsSeq) return
     userCapsModal.error = errorText(err)
   } finally {
-    userCapsModal.loading = false
+    if (seq === userCapsSeq) userCapsModal.loading = false
   }
 }
 
@@ -617,7 +633,7 @@ function capLabel(key: string) {
 }
 
 async function saveUserCaps() {
-  if (!userCapsModal.user) return
+  if (!userCapsModal.user || !userCapsModal.loaded) return
   userCapsModal.saving = true
   userCapsModal.error = ''
   try {

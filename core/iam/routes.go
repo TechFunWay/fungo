@@ -139,6 +139,10 @@ func handleSetRoleCaps(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "请求体不对：caps 必填（空权限传 []）")
 			return
 		}
+		if strings.TrimSpace(string(req.Caps)) == "null" {
+			response.ErrorBadRequest(c, "caps 不能是 null：空权限请传 []")
+			return
+		}
 		var caps []string
 		if err := json.Unmarshal(req.Caps, &caps); err != nil {
 			response.ErrorBadRequest(c, "caps 必须是字符串数组")

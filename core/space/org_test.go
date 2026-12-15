@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -654,4 +655,168 @@ func TestListOrgsVisibility(t *testing.T) {
 	if got := list("dave", "?all=1"); len(got) != 0 {
 		t.Fatalf("不是成员的组织不应出现在普通用户列表，得到 %d 个", len(got))
 	}
+}
+
+// 管理者只能操作普通成员且不能操作自己：改其他管理者/自己部门岗位/角色/权限都 403。
+func TestManagerCannotModifyPeersOrSelf(t *testing.T) {
+	env := newOrgEnv(t)
+	bob := env.add(t, "bob", RoleManager)
+	dave := env.add(t, "dave", RoleManager)
+	carol := env.add(t, "carol", RoleMember)
+	dept, err := CreateDepartment(env.db, env.space.ID, 0, "车间", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos, err := CreatePosition(env.db, env.space.ID, 0, "leader", "组长", []string{"chore:delete"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	api := r.Group("/api")
+	api.Use(func(c *gin.Context) {
+		name := c.GetHeader("X-Test-User")
+		id, ok := env.users[name]
+		if !ok {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		c.Set("userID", id)
+		role := "user"
+		if name == "alice" {
+			role = "admin"
+		}
+		c.Set("role", role)
+		c.Next()
+	})
+	RegisterOrgRoutes(api, api, env.db)
+	base := "/api/orgs/" + strconv.FormatUint(uint64(env.space.ID), 10)
+	call := func(user, method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-Test-User", user)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	memberPath := func(m *SpaceMember) string {
+		return base + "/members/" + strconv.FormatUint(uint64(m.ID), 10)
+	}
+
+	// 改同级管理者为普通成员：403
+	if w := call("bob", http.MethodPatch, memberPath(dave), `{"role":"member"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("manager demote peer manager = %d %s, want 403", w.Code, w.Body.String())
+	}
+	// 改自己岗位以提权：403，且岗位不变
+	if w := call("bob", http.MethodPatch, memberPath(bob), fmt.Sprintf(`{"position_id":%d}`, pos.ID)); w.Code != http.StatusForbidden {
+		t.Fatalf("manager self position = %d %s, want 403", w.Code, w.Body.String())
+	}
+	// 改自己部门：403
+	if w := call("bob", http.MethodPatch, memberPath(bob), fmt.Sprintf(`{"department_id":%d}`, dept.ID)); w.Code != http.StatusForbidden {
+		t.Fatalf("manager self department = %d %s, want 403", w.Code, w.Body.String())
+	}
+	// 改自己角色/权限/资料：403
+	if w := call("bob", http.MethodPatch, memberPath(bob), `{"role":"member"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("manager self role = %d, want 403", w.Code)
+	}
+	if w := call("bob", http.MethodPatch, memberPath(bob), `{"permissions":"[\"chore:view\"]"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("manager self permissions = %d, want 403", w.Code)
+	}
+	if w := call("bob", http.MethodPatch, memberPath(bob), `{"nickname":"me"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("manager self profile = %d, want 403", w.Code)
+	}
+	// 移出同级管理者/自己：403
+	if w := call("bob", http.MethodDelete, memberPath(dave), ""); w.Code != http.StatusForbidden {
+		t.Fatalf("manager remove peer manager = %d, want 403", w.Code)
+	}
+	if w := call("bob", http.MethodDelete, memberPath(bob), ""); w.Code != http.StatusForbidden {
+		t.Fatalf("manager remove self = %d, want 403", w.Code)
+	}
+	// 管理普通成员仍应成功（改资料 + 分配部门岗位）
+	okBody := fmt.Sprintf(`{"nickname":"carol2","department_id":%d,"position_id":%d}`, dept.ID, pos.ID)
+	if w := call("bob", http.MethodPatch, memberPath(carol), okBody); w.Code != http.StatusOK {
+		t.Fatalf("manager update ordinary member = %d %s, want 200", w.Code, w.Body.String())
+	}
+	// 验证越权请求没有落库
+	var bobRow, daveRow SpaceMember
+	if err := env.db.First(&bobRow, bob.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.First(&daveRow, dave.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if bobRow.PositionID != 0 || bobRow.DepartmentID != 0 || bobRow.Role != RoleManager || bobRow.Nickname != "" {
+		t.Fatalf("manager self fields changed after denied requests: %+v", bobRow)
+	}
+	if daveRow.Role != RoleManager {
+		t.Fatalf("peer manager role changed: %s", daveRow.Role)
+	}
+}
+
+// 全局超管以普通成员身份加入组织时，解析结果仍应是组织管理员，能过 RequireOrgAdmin。
+func TestGlobalSuperMemberStillOrgAdmin(t *testing.T) {
+	env := newOrgEnv(t)
+	sp, err := CreateSpace(env.db, env.users["erin"], "乙组织", TypeOrganization)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddMember(env.db, sp.ID, env.users["alice"], RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	eff, err := ResolveOrgCaps(env.db, sp.ID, env.users["alice"], "admin", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eff.Role != RoleAdmin || eff.Source != SourceSuper {
+		t.Fatalf("global super as member should resolve to org admin: %+v", eff)
+	}
+	if len(eff.Caps) != len(Matrix().Keys()) {
+		t.Fatalf("global super should have all caps: %+v", eff.Caps)
+	}
+	// 真实作用域守卫链路：OrgScope + RequireOrgAdmin
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	api := r.Group("/api")
+	api.Use(func(c *gin.Context) {
+		c.Set("userID", env.users["alice"])
+		c.Set("role", "admin")
+		c.Next()
+	})
+	api.GET("/orgs/:spaceId/admin", OrgScope(env.db), RequireOrgAdmin(), func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/orgs/"+strconv.FormatUint(uint64(sp.ID), 10)+"/admin", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("global super member should pass RequireOrgAdmin, got %d %s", w.Code, w.Body.String())
+	}
+}
+
+// orgMatrix 的并发 Configure/Matrix 在 -race 下必须干净。
+func TestConfigureConcurrentMatrixRead(t *testing.T) {
+	env := newOrgEnv(t)
+	m := Matrix()
+	if m == nil {
+		t.Fatal("matrix should be configured")
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				Configure(m)
+				if Matrix() == nil {
+					t.Error("Matrix returned nil")
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	_ = env
 }

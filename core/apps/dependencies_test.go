@@ -80,6 +80,9 @@ func TestCheckReportsAssemblyErrors(t *testing.T) {
 		{"成环", []App{{Name: "a", Requires: []string{"b"}}, {Name: "b", Requires: []string{"a"}}}, "成环"},
 		{"路由前缀冲突", []App{{Name: "a", RoutePrefix: "/x"}, {Name: "b", RoutePrefix: "/x"}}, "路由前缀冲突"},
 		{"事件主题不合规", []App{{Name: "a", Events: []EventSpec{{Topic: "bare"}}}}, "模块.实体.动作"},
+		{"事件主题两段", []App{{Name: "a", Events: []EventSpec{{Topic: "chores.created"}}}}, "模块.实体.动作"},
+		{"事件主题空段", []App{{Name: "a", Events: []EventSpec{{Topic: "chores..created"}}}}, "模块.实体.动作"},
+		{"事件主题大写", []App{{Name: "a", Events: []EventSpec{{Topic: "Chores.task.created"}}}}, "模块.实体.动作"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

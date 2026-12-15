@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/TechFunWay/fungo/core/audit"
+	"github.com/TechFunWay/fungo/core/logger"
 	"github.com/TechFunWay/fungo/core/response"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -137,65 +138,74 @@ func buildGroups(items []view) []groupView {
 // 这样新升级的场景管理页也能立即看到并调整。
 func handleList(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		rows, err := listEntities(db)
+		resp, err := buildListResponse(db)
 		if err != nil {
-			response.ErrorInternal(c, "读取业务配置失败")
+			response.ErrorInternal(c, err.Error())
 			return
 		}
-		byKey := make(map[string]*Entity, len(rows))
-		for i := range rows {
-			byKey[rows[i].Key] = &rows[i]
-		}
-		defs := DefSnapshot()
-		items := make([]view, 0, len(defs))
-		for _, d := range defs {
-			row := byKey[d.Key]
-			if row == nil {
-				// 已注册但库里没有（Migrate 尚未跑到 / 老库升级中）——回落到 Def 视图。
-				v, verr := viewFromDef(d)
-				if verr != nil {
-					response.ErrorInternal(c, "业务配置默认值无效："+d.Key)
-					return
-				}
-				items = append(items, v)
-				continue
-			}
-			delete(byKey, d.Key)
-			v, verr := viewFromEntity(row, d)
-			if verr != nil {
-				response.ErrorInternal(c, "业务配置数据无效："+row.Key)
-				return
-			}
-			items = append(items, v)
-		}
-		// 库里存在但已注册表里没有的历史 key（老配置被代码移除但值还在）——
-		// 保留返回、Enabled=false，避免用户看不见又改不掉；管理页会显示「已下线」。
-		for _, orphan := range rows {
-			if _, ok := byKey[orphan.Key]; !ok {
-				continue
-			}
-			// 未注册 = 已下线：Enabled 强制 false，业务代码走 helpers 拿不到它。
-			// 历史脏数据不能整页 500；Value / Options 解析失败时退化成 raw 显示。
-			v := view{
-				ID: orphan.ID, Name: orphan.Name, Key: orphan.Key, Type: orphan.Type,
-				Group: orphan.Group, Description: orphan.Description, Sort: orphan.Sort,
-				System: orphan.System, Enabled: false,
-				ValueRaw: orphan.Value, OptionsRaw: orphan.Options,
-				CreatedAt: orphan.CreatedAt, UpdatedAt: orphan.UpdatedAt,
-			}
-			if parsed, perr := ParseStoredValue(orphan.Type, orphan.Value); perr == nil {
-				v.Value = parsed
-			}
-			if trimSpace(orphan.Options) != "" {
-				var optsView interface{}
-				if err := decodeJSON([]byte(orphan.Options), &optsView); err == nil {
-					v.Options = optsView
-				}
-			}
-			items = append(items, v)
-		}
-		response.Success(c, listResponse{Items: items, Groups: buildGroups(items)})
+		response.Success(c, resp)
 	}
+}
+
+// buildListResponse 组装管理端列表：已注册项优先（未落库用 Def 回落），
+// 库里已下线的孤儿项保留返回但强制 Enabled=false，并对脏数据做降级解析。
+// GET 与 PUT 成功响应必须复用同一套组装逻辑，避免两个接口返回的结构不一致。
+func buildListResponse(db *gorm.DB) (listResponse, error) {
+	rows, err := listEntities(db)
+	if err != nil {
+		return listResponse{}, errors.New("读取业务配置失败")
+	}
+	byKey := make(map[string]*Entity, len(rows))
+	for i := range rows {
+		byKey[rows[i].Key] = &rows[i]
+	}
+	defs := DefSnapshot()
+	items := make([]view, 0, len(defs)+len(rows))
+	for _, d := range defs {
+		row := byKey[d.Key]
+		if row == nil {
+			// 已注册但库里没有（Migrate 尚未跑到 / 老库升级中）——回落到 Def 视图。
+			v, verr := viewFromDef(d)
+			if verr != nil {
+				return listResponse{}, errors.New("业务配置默认值无效：" + d.Key)
+			}
+			items = append(items, v)
+			continue
+		}
+		delete(byKey, d.Key)
+		v, verr := viewFromEntity(row, d)
+		if verr != nil {
+			return listResponse{}, errors.New("业务配置数据无效：" + row.Key)
+		}
+		items = append(items, v)
+	}
+	// 库里存在但已注册表里没有的历史 key（老配置被代码移除但值还在）——
+	// 保留返回、Enabled=false，避免用户看不见又改不掉；管理页会显示「已下线」。
+	for _, orphan := range rows {
+		if _, ok := byKey[orphan.Key]; !ok {
+			continue
+		}
+		// 未注册 = 已下线：Enabled 强制 false，业务代码走 helpers 拿不到它。
+		// 历史脏数据不能整页 500；Value / Options 解析失败时退化成 raw 显示。
+		v := view{
+			ID: orphan.ID, Name: orphan.Name, Key: orphan.Key, Type: orphan.Type,
+			Group: orphan.Group, Description: orphan.Description, Sort: orphan.Sort,
+			System: orphan.System, Enabled: false,
+			ValueRaw: orphan.Value, OptionsRaw: orphan.Options,
+			CreatedAt: orphan.CreatedAt, UpdatedAt: orphan.UpdatedAt,
+		}
+		if parsed, perr := ParseStoredValue(orphan.Type, orphan.Value); perr == nil {
+			v.Value = parsed
+		}
+		if trimSpace(orphan.Options) != "" {
+			var optsView interface{}
+			if err := decodeJSON([]byte(orphan.Options), &optsView); err == nil {
+				v.Options = optsView
+			}
+		}
+		items = append(items, v)
+	}
+	return listResponse{Items: items, Groups: buildGroups(items)}, nil
 }
 
 // updateRequest 是 PUT 的请求体：只允许一批 {key, value}，其他字段一律拒绝。
@@ -296,27 +306,17 @@ func handleBatchUpdate(db *gorm.DB) gin.HandlerFunc {
 		})
 		if err != nil {
 			// 事务失败已整体回滚；具体原因走日志，接口只回中文提示。
+			logger.Error("businessconfig: 更新业务配置失败: %v", err)
 			response.ErrorInternal(c, "更新业务配置失败")
 			return
 		}
 		// 更新成功后返回最新列表，前端省一次 GET。
-		rows, err := listEntities(db)
+		resp, err := buildListResponse(db)
 		if err != nil {
-			response.ErrorInternal(c, "读取业务配置失败")
+			response.ErrorInternal(c, err.Error())
 			return
 		}
-		items := make([]view, 0, len(rows))
-		for i := range rows {
-			r := rows[i]
-			d, _ := GetDef(r.Key)
-			v, verr := viewFromEntity(&r, d)
-			if verr != nil {
-				response.ErrorInternal(c, "业务配置数据无效："+r.Key)
-				return
-			}
-			items = append(items, v)
-		}
-		response.Success(c, listResponse{Items: items, Groups: buildGroups(items)})
+		response.Success(c, resp)
 	}
 }
 

@@ -63,6 +63,11 @@ type githubRelease struct {
 
 // Check 查询最新版本并比较。任何错误都返回 has_update=false 的结果。
 func Check(current string) Info {
+	return CheckWithLookup(current, nil)
+}
+
+// CheckWithLookup 与 Check 相同，但允许传入系统配置读取器以尊重 update_channel。
+func CheckWithLookup(current string, lookup ConfigLookup) Info {
 	// 显式指定单一渠道（测试 / 自建渠道）时保持原行为。
 	if os.Getenv("UPDATE_CHECK_URL") != "" {
 		return checkSingleChannel(CheckURL(), current)
@@ -70,7 +75,7 @@ func Check(current string) Info {
 
 	// 默认走发行版渠道层：Gitee → GitHub（UPDATE_SOURCES 自定义渠道优先），
 	// 由 FetchLatest 做 1 小时缓存，NAS 上 GitHub 不可达时仍能查到 Gitee 上的版本。
-	rel, err := FetchLatest(nil, false)
+	rel, err := FetchLatest(lookup, false)
 	if err != nil || rel == nil || rel.Tag == "" {
 		return Info{Current: current}
 	}
@@ -134,8 +139,13 @@ type Info struct {
 
 // RegisterRoutes 挂载需要登录的版本检查端点。
 func RegisterRoutes(auth *gin.RouterGroup) {
+	RegisterRoutesWithLookup(auth, nil)
+}
+
+// RegisterRoutesWithLookup 挂载版本检查端点，并让 update_channel 系统配置生效。
+func RegisterRoutesWithLookup(auth *gin.RouterGroup, lookup ConfigLookup) {
 	auth.GET("/version/check", func(c *gin.Context) {
-		response.Success(c, Check(version.Version))
+		response.Success(c, CheckWithLookup(version.Version, lookup))
 	})
 }
 

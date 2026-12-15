@@ -82,7 +82,7 @@ curl -s localhost:8080/api/version
 | `core/user` | 账号、注册登录、角色、飞牛身份绑定、安全问题、首屏 `bootstrap` 聚合；**超级管理员唯一槽位、登录失败按账号+IP 锁定（可配置阈值与时长）** |
 | `core/middleware` | 认证（Bearer / X-API-Key / 网关 Cookie）、限流、CORS、静态缓存头、gzip 压缩、基础安全响应头（nosniff / SAMEORIGIN / Referrer-Policy / Permissions-Policy / HTTPS 下 HSTS；CSP 留给应用按自身资源清单加） |
 | `core/security` | 登录保护与安全问题 |
-| `core/captcha` | **图形验证码与 OTP**：图形码 PNG + 一次性校验、邮箱/短信验证码（Sender 接口 + 内置 SMTP）、过期/尝试次数/IP 限次/目标冷却；明文不落库，只存盐 + SHA-256 |
+| `core/captcha` | **图形验证码与 OTP**：图形码 PNG + 一次性校验、邮箱/短信验证码（Sender 接口 + 内置 SMTP）、过期/尝试次数/IP 限次/目标冷却；明文不落库，只存盐 + SHA-256；**`Options.AllowedScenes` 必须显式声明允许场景（默认拒绝）** |
 | `core/idempotency` | **写接口幂等键中间件**：`group.Use(idempotency.Middleware(db, ...))`；同 key 同请求回放首次响应、同 key 异请求 409、只缓存 2xx、处理中僵死自动回收、过期清理；默认只认 `Idempotency-Key` 头，未带键的请求原样放行 |
 | `core/sysconfig` | 运行期配置注册表（system/user 两级作用域、六种类型：文本/开关/整数/单选/多选/JSON、中文分组、internal 键不外泄） |
 | `core/authz` | 能力矩阵与逐格授权（`模块:动作`），角色默认 + 成员显式覆盖两层判定、`Require` / `RequireAll` 中间件、**权限模板**（内置跟随角色 / 零权限 / 全部，自定义可落库与跨空间克隆，`GET /api/authz/templates`） |
@@ -97,7 +97,7 @@ curl -s localhost:8080/api/version
 | `core/stats` | 匿名使用统计与赞赏计数（启动/运行时双开关、业务结果校验、有限退避重试） |
 | `core/upload` | 上传目录与静态服务；`-upload-profile` 三档：`image`（默认，只收图片）/ `document`（文档、表格、压缩包、音视频白名单）/ `all`（除脚本可执行外都收），`-upload-max-mb` 控单文件上限；非图片静态访问强制 `Content-Disposition: attachment` |
 | `core/imagex` | **图片缩放纯工具**：`Resize` / `Thumbnail`，先 `DecodeConfig` 按像素数拦解压炸弹再解码，支持 JPEG/PNG/GIF/WebP 输入、JPEG/PNG 输出，只缩不放；缩略图上传、头像裁剪、导出图统一走它 |
-| `core/attachment` | **通用附件**：`core/upload` 落盘 + 附件登记（归属/原名/大小/MIME）+ 鉴权下载与删除 + 按归属替换/清理；删除只删记录并返回路径，配合 `core/filegc` 延迟删文件。默认「个人附件」语义，团队共享用 `Options.Authorize` |
+| `core/attachment` | **通用附件**：`core/upload` 落盘到静态路由不服务的私有子目录（`uploads/_private`）+ 附件登记（归属/原名/大小/MIME）+ 鉴权下载与删除 + 按归属替换/清理；下载统一走 `/attachments/:id/file`；删除只删记录并返回路径，配合 `core/filegc` 延迟删文件。默认「个人附件」语义，团队共享用 `Options.Authorize` |
 | `core/csvx` | **CSV 读取件**：自动识别 UTF-8 BOM、UTF-16、GB18030/GBK，输出 `[][]string` 直接接 `core/importer`；NUL 字节按二进制拒绝，默认 5 万行上限 |
 | `core/zipx` | **ZIP 导出件**：流式打包（文件不整读进内存）、压缩包内条目名防越界、同名自动改名、文件数/体积上限、`ServeDownload` 一行写响应 |
 | `core/utils` | 分页、CSV/JSON 导出（Excel 安全 BOM、公式注入防护、可信数值单元格与时间戳文件名） |
@@ -114,7 +114,7 @@ curl -s localhost:8080/api/version
 | `core/recurrence` | **周期任务语义层**：interval/weekly/monthly/after_completion 纯函数推算（月末收敛）与每日扫描补算 |
 | `core/lunar` | **农历换算**：公历 ↔ 农历、闰月、农历三十回退到月末、干支生肖年名、整月日历格子、按农历月日推算下次发生日；底层与提醒应用同一份 lunar-go 数据源，调用串行化 |
 | `core/ical` | **iCalendar 订阅出站**：RFC 5545 构建器（转义、75 字节折行）、只读订阅令牌（可吊销） |
-| `core/share` | **公开分享令牌**：32 字节随机令牌只存 SHA256、有效期/限次/撤销、原子使用计数、过期清理；管理面 `POST/GET/DELETE /api/shares`，公开页自行调 `Resolve` 换 `Grant` |
+| `core/share` | **公开分享令牌**：32 字节随机令牌只存 SHA256、有效期/限次/撤销、原子使用计数、过期清理；管理面 `POST/GET/DELETE /api/shares`，HTTP 创建前必须用 `RegisterResourceAuthorizer` 登记资源归属校验（未登记失败关闭）；公开页自行调 `Resolve` 换 `Grant` |
 | `core/review` | **通用审核状态机**：提交 → 待审 → 通过/驳回/撤回；驳回必须填原因，重复待审与非法流转直接拒绝；只提供 Service 函数，谁有审核权由业务决定 |
 | `core/tag` | **通用标签/分类**：标签按用户隔离、名字大小写不敏感去重；对象用 `owner_type + owner_id` 挂标签，提供替换、按对象查标签、按标签反查对象、使用次数统计与颜色；路由挂在认证组 |
 | `core/trash` | **通用回收站**：业务表只需有 `gorm.DeletedAt` + `ID`，在 init 里登记一个 `Kind` 就获得列取/恢复/彻底删除/按保留期自动清理；`OwnerField` 做归属过滤与越权删除拦截，`BeforeRestore`/`AfterPurge` 钩子处理级联；管理面 `GET /api/trash/kinds`、`GET /api/trash`、`POST/DELETE /api/trash/:kind/:id`、`DELETE /api/trash/:kind` |
@@ -142,7 +142,7 @@ curl -s localhost:8080/api/version
 | `web/api-response.js` | 统一响应解包与错误映射：非 2xx、**HTTP 200 但回 HTML（SPA 回落）**、非法 JSON、业务码 1001–1007 全部翻成中文文案 + 动作建议（跳登录 / 提示 / 静默）；后端原始错误只进 `detail`，不直抛 UI |
 | `web/app-url.js` | 网关前缀下的地址拼接 `appHref()`：`window.open("/x")` 在 `@GW@/` base 下会丢前缀（contract 2026-10-11 打印页实测坑）；支持 query/hash、外链不误加、`__FNOS_GATEWAY__` 与显式 base 两种来源 |
 | `web/control-sizes.js` | 手机端紧凑口径的**常量表**（按钮/输入框/卡片/列表行/页头/底栏/徽标 + 输入框 ≥16px、热区 ≥40px、底栏 ≥44px），组件模板与门禁共用同一份数 |
-| `web/vue/` | 20 个 Vue3 SFC **模板**（弹窗/Toast/登录注册/支持作者 + PageHeader / StatCard / EmptyState / FormField / TextField / SelectField / Pagination / DataTable / DateField / TimeField / Drawer / CaptchaField / OtpField + 用户权限管理页 UserPermission）：起仓时复制进应用 `web/src`，不是运行时依赖；统一用 `--af-*` 令牌，表格在手机端自动切卡片 |
+| `web/vue/` | 24 个 Vue3 SFC **模板**（弹窗/Toast/登录注册/支持作者 + PageHeader / StatCard / EmptyState / FormField / TextField / SelectField / Pagination / DataTable / DateField / TimeField / Drawer / CaptchaField / OtpField + 配置/组织/用户权限管理页与 AppNav）：起仓时复制进应用 `web/src`，不是运行时依赖；统一用 `--af-*` 令牌，表格在手机端自动切卡片；带 `apiBase` 默认值的页面需同时复制 `web/api-base.js` 到 `web/src/utils/` |
 | `scripts/check-web-conventions.mjs` | 前端硬约束可执行门禁：原生弹窗、认证表单缺 `type="submit"`、同表单多 submit、输入元素小字号、纯图标按钮热区不足；纯 Node 零依赖，`make web-check WEB_TARGET=../<应用>/web/src` 可对任意应用跑 |
 
 ## 数据库驱动（SQLite / MySQL / PostgreSQL）

@@ -122,6 +122,21 @@ func Enabled(id string) bool {
 func active() []*Feature {
 	mu.RLock()
 	defer mu.RUnlock()
+	blocked := blockedLocked()
+	out := make([]*Feature, 0, len(registry))
+	for id, f := range registry {
+		if blocked[id] {
+			continue
+		}
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// blockedLocked 返回本次装配中不会挂载的件集合（显式停用 + 沿依赖链传递停用）。
+// 调用方必须已持有 mu 读锁。
+func blockedLocked() map[string]bool {
 	blocked := map[string]bool{}
 	for id := range disabled {
 		blocked[id] = true
@@ -142,15 +157,7 @@ func active() []*Feature {
 			}
 		}
 	}
-	out := make([]*Feature, 0, len(registry))
-	for id, f := range registry {
-		if blocked[id] {
-			continue
-		}
-		out = append(out, f)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
+	return blocked
 }
 
 // All 返回启用中的件，按 Needs 拓扑排序（被需要的排在前面）；
@@ -365,19 +372,26 @@ type View struct {
 func Statuses() []View {
 	mu.RLock()
 	defer mu.RUnlock()
+	blocked := blockedLocked()
 	out := make([]View, 0, len(registry))
 	for _, f := range registry {
+		enabled := !blocked[f.ID]
 		note := ""
 		if disabled[f.ID] {
 			note = "已被显式关闭"
-		}
-		for _, need := range f.Needs {
-			if disabled[need] {
-				note = "依赖 " + need + " 已停用，本件一并不装配"
-				break
+		} else if !enabled {
+			for _, need := range f.Needs {
+				if blocked[need] {
+					reason := "已停用"
+					if !disabled[need] {
+						reason = "不可用（依赖被停用）"
+					}
+					note = "依赖 " + need + " " + reason + "，本件一并不装配"
+					break
+				}
 			}
 		}
-		out = append(out, View{ID: f.ID, Name: f.Name, Needs: append([]string(nil), f.Needs...), Enabled: Enabled(f.ID), Note: note})
+		out = append(out, View{ID: f.ID, Name: f.Name, Needs: append([]string(nil), f.Needs...), Enabled: enabled, Note: note})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out

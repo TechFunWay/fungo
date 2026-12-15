@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TechFunWay/fungo/core/database"
+	"github.com/TechFunWay/fungo/core/model"
 
 	"gorm.io/gorm"
 )
@@ -28,8 +29,12 @@ type Token struct {
 	CreatedAt time.Time  `json:"created_at"`
 }
 
+// TableName 固定表名：默认复数会推导成通用名 tokens，容易与应用/其它模块同名表冲突。
+func (Token) TableName() string { return "ical_tokens" }
+
 func init() {
 	database.RegisterModels(&Token{})
+	model.Register(model.Spec{Table: "ical_tokens", Owner: "ical", Bundle: model.BundleAdvisory, Comment: "日历订阅令牌"})
 }
 
 // GenerateToken 生成订阅令牌：明文返回一次，库存 sha256 哈希。

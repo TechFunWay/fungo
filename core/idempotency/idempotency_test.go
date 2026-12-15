@@ -50,6 +50,10 @@ func newIdemEnv(t *testing.T) *idemEnv {
 		n := atomic.AddInt32(&count, 1)
 		c.JSON(http.StatusOK, gin.H{"code": 0, "id": n})
 	})
+	api.POST("/orders/:id", func(c *gin.Context) {
+		n := atomic.AddInt32(&count, 1)
+		c.JSON(http.StatusOK, gin.H{"code": 0, "id": n, "path_id": c.Param("id")})
+	})
 	return &idemEnv{r: g, db: db, count: &count}
 }
 
@@ -140,7 +144,7 @@ func TestStaleProcessingIsRetried(t *testing.T) {
 	body := []byte(`{"amount":7}`)
 	row := Record{
 		UserID: 7, Key: key, Method: http.MethodPost, Path: "/api/orders",
-		RequestHash: requestHash(http.MethodPost, "/api/orders", body),
+		RequestHash: requestHash(http.MethodPost, "/api/orders", "", body),
 		Status:      recordProcessing, UpdatedAt: time.Now().Add(-10 * time.Minute),
 		ExpiresAt: time.Now().Add(time.Hour),
 	}
@@ -149,6 +153,50 @@ func TestStaleProcessingIsRetried(t *testing.T) {
 	}
 	if w := env.do(t, key, string(body)); w.Code != http.StatusOK {
 		t.Fatalf("stale processing should be retried: %d %s", w.Code, w.Body.String())
+	}
+	if got := atomic.LoadInt32(env.count); got != 1 {
+		t.Fatalf("handler ran %d times, want 1", got)
+	}
+}
+
+func TestDifferentPathIDSameKeyConflicts(t *testing.T) {
+	env := newIdemEnv(t)
+	key := "order-key-0007"
+	doPath := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"amount":10}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		env.r.ServeHTTP(w, req)
+		return w
+	}
+	if w := doPath("/api/orders/1"); w.Code != http.StatusOK {
+		t.Fatalf("first path id: %d %s", w.Code, w.Body.String())
+	}
+	if w := doPath("/api/orders/2"); w.Code != http.StatusConflict {
+		t.Fatalf("different path id = %d, want 409 (%s)", w.Code, w.Body.String())
+	}
+	if got := atomic.LoadInt32(env.count); got != 1 {
+		t.Fatalf("handler ran %d times, want 1", got)
+	}
+}
+
+func TestDifferentQuerySameKeyConflicts(t *testing.T) {
+	env := newIdemEnv(t)
+	key := "order-key-0008"
+	doQuery := func(query string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/orders"+query, strings.NewReader(`{"amount":10}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		env.r.ServeHTTP(w, req)
+		return w
+	}
+	if w := doQuery("?dry_run=1"); w.Code != http.StatusOK {
+		t.Fatalf("first query: %d %s", w.Code, w.Body.String())
+	}
+	if w := doQuery("?dry_run=2"); w.Code != http.StatusConflict {
+		t.Fatalf("different query = %d, want 409 (%s)", w.Code, w.Body.String())
 	}
 	if got := atomic.LoadInt32(env.count); got != 1 {
 		t.Fatalf("handler ran %d times, want 1", got)

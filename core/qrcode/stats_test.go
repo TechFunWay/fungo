@@ -195,3 +195,24 @@ func contains(haystack []string, needle string) bool {
 	}
 	return false
 }
+
+// MySQL 8 的 CAST 不支持 INTEGER 目标类型，平均值取整表达式必须按方言切换。
+func TestAvgContentBytesExprPerDialect(t *testing.T) {
+	mysqlExpr := avgContentBytesExpr("mysql")
+	if !strings.Contains(mysqlExpr, "as signed") || strings.Contains(strings.ToLower(mysqlExpr), "as integer") {
+		t.Fatalf("mysql 表达式非法: %s", mysqlExpr)
+	}
+	for _, driver := range []string{"sqlite", "postgres", ""} {
+		expr := avgContentBytesExpr(driver)
+		if !strings.Contains(expr, "as integer") || strings.Contains(strings.ToLower(expr), "as signed") {
+			t.Fatalf("%s 表达式不符合预期: %s", driver, expr)
+		}
+	}
+	// 聚合查询在 SQLite 上仍需可执行（既有接口测试也覆盖实际返回）。
+	db := newQRDB(t)
+	insertStat(t, db, "abc", "", 0)
+	agg, err := loadStatsAggregate(db)
+	if err != nil || agg.Total != 1 || agg.AvgContentBytes != 3 {
+		t.Fatalf("aggregate = %+v, err=%v", agg, err)
+	}
+}

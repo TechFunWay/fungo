@@ -24,6 +24,7 @@
 
   依赖：
   - 只依赖 vue；
+  - 同时把 <底座>/web/app-url.js 复制到 <应用>/web/src/utils/app-url.js（默认链接用它补网关前缀）；
   - CSS 变量：--af-surface --af-text --af-muted --af-border --af-primary --af-page --af-radius。
 
   验收点：
@@ -49,7 +50,7 @@
                 <a
                   class="af-nav__link"
                   :class="{ 'is-active': isActive(child) }"
-                  :href="child.route || '#'"
+                  :href="hrefOf(child)"
                   :aria-current="isActive(child) ? 'page' : undefined"
                 >
                   <slot name="icon" :item="child">
@@ -66,7 +67,7 @@
             <a
               class="af-nav__link"
               :class="{ 'is-active': isActive(item) }"
-              :href="item.route || '#'"
+              :href="hrefOf(item)"
               :aria-current="isActive(item) ? 'page' : undefined"
             >
               <slot name="icon" :item="item">
@@ -82,6 +83,8 @@
 </template>
 
 <script setup lang="ts">
+import { appHref } from '../utils/app-url.js'
+
 export interface MenuNode {
   id: string
   label: string
@@ -110,6 +113,16 @@ function isActive(item: MenuNode) {
   if (!route || !props.current) return false
   const current = String(props.current).split('?')[0].replace(/\/+$/, '')
   return current === route || current.startsWith(route + '/')
+}
+
+/**
+ * 默认 <a> 的 href：路由是应用内根路径（如 /chores），网关版必须补 /app/<包名>/ 前缀；
+ * 显式传 #link 插槽时由应用自己的 RouterLink 处理，不经过这里。
+ */
+function hrefOf(item: MenuNode) {
+  if (!item.route) return '#'
+  const baseUrl = import.meta.env.BASE_URL
+  return appHref(item.route, baseUrl && baseUrl !== '/' ? { base: baseUrl } : {})
 }
 </script>
 

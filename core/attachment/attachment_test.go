@@ -3,6 +3,7 @@ package attachment
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -18,6 +19,8 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/TechFunWay/fungo/core/upload"
 )
 
 func newAttachmentEnv(t *testing.T) (*gorm.DB, string) {
@@ -135,6 +138,87 @@ func TestReplaceAndLimits(t *testing.T) {
 	}
 	if rows, _ := List(db, "contract", 9); len(rows) != 0 {
 		t.Fatalf("rows left = %+v", rows)
+	}
+}
+
+// Replace 必须校验路径对应的真实文件：不存在、是目录、超大都要拒绝；
+// 新加入的文件要带上真实大小与嗅探 MIME。
+func TestReplaceValidatesFilesAndSniffsMIME(t *testing.T) {
+	db, dir := newAttachmentEnv(t)
+	opts := Options{UploadDir: dir, MaxSize: 16}
+	base, err := Save(db, opts, 1, "contract", 5, fileHeader(t, "a.txt", []byte("abc")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Replace(db, opts, 1, "contract", 5, []Input{{Path: "/uploads/missing.txt"}}); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("不存在的文件应拒绝: %v", err)
+	}
+	if rows, _ := List(db, "contract", 5); len(rows) != 1 || rows[0].Path != base.Path {
+		t.Fatalf("校验失败时应回滚保留原记录: %+v", rows)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "other.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := Replace(db, opts, 1, "contract", 5, []Input{{Path: "/uploads/other.txt", Name: "other.txt"}})
+	if err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	if len(removed) != 1 || removed[0] != base.Path {
+		t.Fatalf("removed = %v", removed)
+	}
+	rows, _ := List(db, "contract", 5)
+	if len(rows) != 1 || rows[0].Path != "/uploads/other.txt" || rows[0].Size != 5 || !strings.HasPrefix(rows[0].Mime, "text/plain") {
+		t.Fatalf("新行的大小/MIME 不对: %+v", rows)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "adir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Replace(db, opts, 1, "contract", 5, []Input{{Path: "/uploads/adir"}}); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("目录应拒绝: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "big.txt"), bytes.Repeat([]byte("x"), 32), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Replace(db, opts, 1, "contract", 5, []Input{{Path: "/uploads/big.txt"}}); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("超过 MaxSize 的文件应拒绝: %v", err)
+	}
+}
+
+// 附件落私有子目录：静态 /uploads 匿名访问 404，鉴权下载路由照常可用。
+func TestPrivateAttachmentNotServedByStaticUploads(t *testing.T) {
+	db, dir := newAttachmentEnv(t)
+	opts := Options{UploadDir: dir}
+	row, err := Save(db, opts, 7, "bill", 42, fileHeader(t, "小票.txt", []byte("hello")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(row.Path, "/uploads/"+upload.PrivateDir+"/") {
+		t.Fatalf("附件路径应在私有子目录下: %s", row.Path)
+	}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/uploads/*filepath", upload.ServeUpload(dir))
+	api := r.Group("/api")
+	api.Use(func(c *gin.Context) {
+		if raw := c.GetHeader("X-User-ID"); raw != "" {
+			id, _ := strconv.ParseUint(raw, 10, 32)
+			c.Set("userID", uint(id))
+		}
+		c.Next()
+	})
+	RegisterRoutes(api, db, opts)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, row.Path, nil))
+	if w.Code != http.StatusNotFound || w.Body.String() != "" {
+		t.Fatalf("匿名静态访问私有附件应 404: status=%d body=%q", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/attachments/"+strconv.FormatUint(uint64(row.ID), 10)+"/file", nil)
+	req.Header.Set("X-User-ID", "7")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Body.String() != "hello" {
+		t.Fatalf("鉴权下载应仍可用: status=%d body=%q", w.Code, w.Body.String())
 	}
 }
 

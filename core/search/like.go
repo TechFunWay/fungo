@@ -46,8 +46,18 @@ var identPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
 // isIdent 判断字符串能否安全地当 SQL 标识符使用。
 func isIdent(s string) bool { return identPattern.MatchString(s) }
 
-// quoteIdent 给标识符加双引号。调用前必须已经过 isIdent 校验。
-func quoteIdent(s string) string { return "\"" + s + "\"" }
+// quoteIdentFor 按方言给标识符加引号：MySQL 默认 sql_mode 下双引号是字符串字面量，
+// 必须用反引号；SQLite/PostgreSQL 用双引号。调用前必须已经过 isIdent 校验。
+func quoteIdentFor(driver, s string) string {
+	if driver == "mysql" {
+		return "`" + s + "`"
+	}
+	return `"` + s + `"`
+}
+
+// quoteIdent 给标识符加双引号（SQLite/PostgreSQL 口径；FTS5 只跑 SQLite）。
+// 调用前必须已经过 isIdent 校验。
+func quoteIdent(s string) string { return quoteIdentFor("", s) }
 
 // EscapeLike 转义 LIKE 模式里的特殊字符，配合 SQL 的 ESCAPE 子句使用。
 //
@@ -287,15 +297,16 @@ func (t *TableSearcher) Search(ctx context.Context, q Request) ([]Hit, error) {
 
 // buildWhere 生成候选检索条件：每个词一组「任一检索列 LIKE」的 OR，词之间 AND。
 //
-// 返回 SQL 片段与参数绑定用的实参——标识符已过白名单，值全部走 ?。
-func buildWhere(columns []Column, tokens []string, suffix string) (string, []interface{}) {
+// 返回 SQL 片段与参数绑定用的实参——标识符按方言加引号且已过白名单，值全部走 ?。
+func buildWhere(columns []Column, tokens []string, driver string) (string, []interface{}) {
+	suffix := likeClauseSuffixFor(driver)
 	groups := make([]string, 0, len(tokens))
 	args := make([]interface{}, 0, len(tokens)*len(columns))
 	for _, tk := range tokens {
 		ors := make([]string, 0, len(columns))
 		pattern := "%" + EscapeLike(tk) + "%"
 		for _, c := range columns {
-			ors = append(ors, quoteIdent(c.Name)+suffix)
+			ors = append(ors, quoteIdentFor(driver, c.Name)+suffix)
 			args = append(args, pattern)
 		}
 		groups = append(groups, "("+strings.Join(ors, " OR ")+")")
@@ -303,7 +314,7 @@ func buildWhere(columns []Column, tokens []string, suffix string) (string, []int
 	return strings.Join(groups, " AND "), args
 }
 
-// likeClauseSuffixFor 返回带 ESCAPE 的 LIKE 片段尾巴。
+// likeClauseSuffixFor 返回带 ESCAPE 的 LIKE/ILIKE 片段尾巴。
 //
 // 转义符仍是反斜杠（与 EscapeLike 同源），但 MySQL 的字符串字面量里反斜杠
 // 本身是转义符：ESCAPE '\' 会把结尾引号吃掉，整条语句语法错误。MySQL 必须
@@ -313,26 +324,33 @@ func likeClauseSuffixFor(driver string) string {
 	if driver == "mysql" {
 		return ` LIKE ? ESCAPE '\\'`
 	}
+	if driver == "postgres" {
+		// PostgreSQL 的 LIKE 区分大小写，而内存打分与 SQLite/MySQL 默认都按不区分大小写，
+		// 统一用 ILIKE 保持一致。
+		return ` ILIKE ? ESCAPE '\'`
+	}
 	return ` LIKE ? ESCAPE '\'`
 }
 
 // selectColumns 拼出候选查询要捞的列（主键 + 全部检索列），去重保序并起好别名。
-func selectColumns(table, id string, columns []Column) []string {
+func selectColumns(table, id string, columns []Column, driver string) []string {
 	wanted := make([]string, 0, len(columns)+1)
-	wanted = append(wanted, qualified(table, id)+" AS id")
+	wanted = append(wanted, qualified(table, id, driver)+" AS id")
 	seen := map[string]bool{id: true}
 	for _, c := range columns {
 		if seen[c.Name] {
 			continue
 		}
 		seen[c.Name] = true
-		wanted = append(wanted, qualified(table, c.Name)+" AS "+quoteIdent(c.Name))
+		wanted = append(wanted, qualified(table, c.Name, driver)+" AS "+quoteIdentFor(driver, c.Name))
 	}
 	return wanted
 }
 
-// qualified 拼 表名.列名（两者都已过白名单校验）。
-func qualified(table, column string) string { return quoteIdent(table) + "." + quoteIdent(column) }
+// qualified 拼 表名.列名（两者都已过白名单校验），引号按方言。
+func qualified(table, column, driver string) string {
+	return quoteIdentFor(driver, table) + "." + quoteIdentFor(driver, column)
+}
 
 // likeBackend 是默认后端：LIKE + ESCAPE 转义 + 参数绑定。
 //
@@ -363,7 +381,7 @@ func (likeBackend) Search(ctx context.Context, q Request, t *TableSearcher, tabl
 	if db.Dialector != nil {
 		driver = db.Dialector.Name()
 	}
-	where, args := buildWhere(t.spec.Columns, tokens, likeClauseSuffixFor(driver))
+	where, args := buildWhere(t.spec.Columns, tokens, driver)
 	order := t.spec.ID
 	if t.spec.OrderBy != "" {
 		order = t.spec.OrderBy
@@ -373,9 +391,9 @@ func (likeBackend) Search(ctx context.Context, q Request, t *TableSearcher, tabl
 		tx = t.spec.Visible(tx, q)
 	}
 	var rows []map[string]interface{}
-	res := tx.Select(selectColumns(table, t.spec.ID, t.spec.Columns)).
+	res := tx.Select(selectColumns(table, t.spec.ID, t.spec.Columns, driver)).
 		Where(where, args...).
-		Order(qualified(table, order) + " DESC").
+		Order(qualified(table, order, driver) + " DESC").
 		Limit(t.spec.CandidateLimit).
 		Find(&rows)
 	if res.Error != nil {
@@ -403,17 +421,19 @@ func scoreRows(spec Spec, rows []map[string]interface{}, rawTokens []string) []H
 		}
 		var score float64
 		for _, c := range spec.Columns {
-			value := FieldString(row[c.Name], c.MaxRunes)
-			if value == "" {
+			// 打分必须用完整原值：先按 MaxRunes 截断再匹配会让超长字段里靠后的关键词
+			// 被 SQL 命中却在内存打分得 0 分而被丢弃。
+			full := FieldString(row[c.Name], 0)
+			if full == "" {
 				continue
 			}
 			if c.Name == spec.Title {
-				hit.Title = value
+				hit.Title = clipField(full, c.MaxRunes)
 			}
 			if spec.Subtitle != "" && c.Name == spec.Subtitle {
-				hit.Subtitle = value
+				hit.Subtitle = clipField(full, c.MaxRunes)
 			}
-			score += scoreField(value, tokens) * c.Weight
+			score += scoreField(full, tokens) * c.Weight
 		}
 		if score <= 0 {
 			continue // 没有任何列真正含词（NULL/大小写之外的意外），不进结果
@@ -501,6 +521,11 @@ func FieldString(v interface{}, maxRunes int) string {
 		s = fmt.Sprint(value)
 	}
 	s = collapseSpaces(s)
+	return clipField(s, maxRunes)
+}
+
+// clipField 按 rune 上限截断展示值（0 不截断），超长时补省略号提示前端。
+func clipField(s string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return s
 	}

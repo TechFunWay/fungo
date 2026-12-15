@@ -30,9 +30,6 @@ import (
 // Log writes an audit entry. It never blocks the request on failure — a write
 // error is logged but not returned, since auditing must not break the action.
 func Log(db *gorm.DB, c *gin.Context, action, targetType string, targetID uint, detail string) {
-	// Avoid a second generic entry from MutationLogger when a handler provides
-	// a more descriptive, domain-specific audit record.
-	c.Set("audit_logged", true)
 	entry := database.AuditLog{
 		UserID:     c.GetUint("userID"),
 		Username:   c.GetString("username"),
@@ -44,9 +41,16 @@ func Log(db *gorm.DB, c *gin.Context, action, targetType string, targetID uint, 
 		CreatedAt:  time.Now(),
 	}
 	if err := db.Create(&entry).Error; err != nil {
+		// 写库失败时仍落文件审计（带错误信息），但不设置 audit_logged，
+		// 让 MutationLogger 还能补一条通用审计，避免审计盲区。
+		logger.Audit("user=%d(%s) action=%s target=%s/%d ip=%s detail=%s db_write_failed: %v",
+			entry.UserID, entry.Username, action, targetType, targetID, entry.IP, detail, err)
 		logger.Error("audit: failed to write entry for action %q: %v", action, err)
 		return
 	}
+	// Avoid a second generic entry from MutationLogger when a handler provides
+	// a more descriptive, domain-specific audit record.
+	c.Set("audit_logged", true)
 	logger.Audit("user=%d(%s) action=%s target=%s/%d ip=%s detail=%s",
 		entry.UserID, entry.Username, action, targetType, targetID, entry.IP, detail)
 }

@@ -75,7 +75,7 @@ const (
 
 // bundleNamePattern 与单库备份的 namePattern 同构：同目录、同时间戳命名规则，
 // 只是扩展名换成 .zip，因此不会互相混进对方的列表。
-var bundleNamePattern = regexp.MustCompile(`^bundle_\d{8}_\d{6}(?:-\d+)?\.zip$`)
+var bundleNamePattern = regexp.MustCompile(`^bundle_(\d{8}_\d{6})(?:-(\d+))?\.zip$`)
 
 // bundleTreeNamePattern 限制目录名/表名只是一个安全的单段名字，杜绝 ../ 与绝对路径。
 var bundleTreeNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
@@ -1271,7 +1271,7 @@ func ListBundles(dataDir string) ([]BundleItem, error) {
 		}
 		items = append(items, item)
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Name > items[j].Name })
+	sort.Slice(items, func(i, j int) bool { return newerBundleName(items[i].Name, items[j].Name) })
 	return items, nil
 }
 

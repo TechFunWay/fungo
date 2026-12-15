@@ -8,6 +8,7 @@
 //   <button v-if="authz.can('order:create')">新建</button>
 //
 // 注意：v-can 只是界面收口，真正的越权拦截在后端 authz.Require；不要用前端判断替代接口守卫。
+import { effectScope, watchEffect } from "vue";
 import { can, canAll, canAny } from "./menu.js";
 
 /**
@@ -30,6 +31,8 @@ export function createCan(getCaps) {
  */
 export function installCan(app, getCaps) {
   const api = createCan(getCaps);
+  const scopes = new WeakMap();
+  const bindings = new WeakMap();
   const apply = (el, binding) => {
     const visible = api.can(binding.value);
     el.style.display = visible ? "" : "none";
@@ -38,10 +41,28 @@ export function installCan(app, getCaps) {
   };
   app.directive("can", {
     mounted(el, binding) {
-      apply(el, binding);
+      bindings.set(el, binding);
+      // watchEffect 读取 getCaps()，把能力集合的响应式依赖收集进来：异步加载/变更后自动刷新。
+      const scope = effectScope();
+      scopes.set(el, scope);
+      scope.run(() => {
+        watchEffect(() => {
+          const latest = bindings.get(el);
+          if (latest) apply(el, latest);
+        });
+      });
     },
     updated(el, binding) {
+      bindings.set(el, binding);
       apply(el, binding);
+    },
+    unmounted(el) {
+      const scope = scopes.get(el);
+      if (scope) {
+        scope.stop();
+        scopes.delete(el);
+      }
+      bindings.delete(el);
     },
   });
   return api;

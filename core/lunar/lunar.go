@@ -78,8 +78,22 @@ func NextOccurrence(anchor Date, from time.Time, loc *time.Location, interval in
 		interval = 1
 	}
 	startLunarYear := FromTime(from.In(loc)).Year
-	for step := 0; step <= 200; step += interval {
-		lunarYear := startLunarYear + step
+	// 相位必须按锚点农历年（anchor.Year + k*interval）对齐，而不是从 from 所在年份起算：
+	// 否则同一条「每 N 年」规则会随查询时间不同落到不同的年份序列上。
+	firstYear := startLunarYear
+	if interval > 1 && anchor.Year > 0 {
+		firstYear = anchor.Year
+		if firstYear < startLunarYear {
+			delta := startLunarYear - firstYear
+			steps := delta / interval
+			if delta%interval != 0 {
+				steps++
+			}
+			firstYear += steps * interval
+		}
+	}
+	for attempt := 0; attempt <= 200; attempt++ {
+		lunarYear := firstYear + attempt*interval
 		gregorian, err := ToSolar(lunarYear, anchor.Month, anchor.Day, loc)
 		if err != nil {
 			return time.Time{}, err
@@ -103,8 +117,8 @@ func NextMonthlyOccurrence(lunarDay int, from time.Time, loc *time.Location, int
 		interval = 1
 	}
 	start := FromTime(from.In(loc))
-	// Negative months denote leap months; walking ±1 through the signed
-	// month number skips in and out of leap months naturally.
+	// Negative months denote leap months; nextLunarMonth walks the real lunar
+	// month sequence (regular month -> its following leap month -> next month).
 	for i := 0; i < 400; i++ {
 		gregorian, err := ToSolar(start.Year, start.Month, lunarDay, loc)
 		if err == nil {
@@ -116,7 +130,11 @@ func NextMonthlyOccurrence(lunarDay int, from time.Time, loc *time.Location, int
 		}
 		year, month := start.Year, start.Month
 		for step := 0; step < interval; step++ {
-			year, month = nextLunarMonth(year, month)
+			var err error
+			year, month, err = nextLunarMonth(year, month)
+			if err != nil {
+				return time.Time{}, err
+			}
 		}
 		start = Date{Year: year, Month: month, Day: 1}
 	}
@@ -124,16 +142,39 @@ func NextMonthlyOccurrence(lunarDay int, from time.Time, loc *time.Location, int
 }
 
 // nextLunarMonth returns the lunar year/month following the given signed
-// month, crossing the lunar year boundary (month 12 → next year 1).
-func nextLunarMonth(year, month int) (int, int) {
+// month, crossing the lunar year boundary (month 12 → next year 1) and
+// visiting the leap month (negative) right after its same-numbered regular month.
+func nextLunarMonth(year, month int) (int, int, error) {
 	abs := month
 	if abs < 0 {
 		abs = -abs
 	}
-	if abs >= 12 {
-		return year + 1, 1
+	if month > 0 {
+		leap, err := leapMonthOfYear(year)
+		if err != nil {
+			return 0, 0, err
+		}
+		if leap == abs {
+			return year, -abs, nil
+		}
 	}
-	return year, abs + 1
+	if abs >= 12 {
+		return year + 1, 1, nil
+	}
+	return year, abs + 1, nil
+}
+
+// leapMonthOfYear returns the leap month number of a lunar year (0 if none),
+// guarding panics for years/months the library does not know.
+func leapMonthOfYear(year int) (leap int, err error) {
+	libMu.Lock()
+	defer libMu.Unlock()
+	defer func() {
+		if recover() != nil {
+			leap, err = 0, occurrenceError("lunar year not in range")
+		}
+	}()
+	return calendar.NewLunarYear(year).GetLeapMonth(), nil
 }
 
 type occurrenceError string

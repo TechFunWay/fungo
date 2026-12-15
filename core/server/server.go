@@ -49,21 +49,6 @@ func Start() {
 		os.Exit(0)
 	}
 
-	if cfg.ResetAdminPassword {
-		db, err := database.OpenWith(cfg.DBDriver, cfg.DBPath, cfg.DBDSN)
-		if err != nil {
-			fmt.Printf("Failed to connect database: %v\n", err)
-			os.Exit(1)
-		}
-		defer database.CloseDB(db)
-
-		if err := user.ResetAdminPassword(db); err != nil {
-			fmt.Printf("Failed to reset admin password: %v\n", err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
-
 	if cfg.LogMode == "release" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -77,9 +62,25 @@ func Start() {
 	// 打开数据库之前先把上次被强杀留下的换库现场归位：目标路径上此刻可能缺库，
 	// 一旦先 OpenWith，SQLite 会在原路径新建空库并拿到连接；随后回滚把旧库
 	// rename 回来，这条连接仍指向被替换掉的 inode，后续写入会落进已删除的文件。
-	if err := feature.RunBeforeDatabase(&feature.Context{DataDir: cfg.DataDir,
-		DisableStats: cfg.DisableStats, DeviceType: cfg.DeviceType}); err != nil {
-		fmt.Printf("Failed to recover before opening database: %v\n", err)
+	// -reset-admin-password 也必须走这一步，并且它的连接在返回前显式关闭。
+	if err := runPreDatabaseStep(cfg, feature.RunBeforeDatabase, func() error {
+		return resetAdminPassword(cfg)
+	}); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	if cfg.ResetAdminPassword {
+		return
+	}
+
+	// 可插拔件（按需装配）：先校验注册表，再让各件登记自己的表；模块装配关系也在
+	// 打开数据库/挂路由之前一次性校验，问题一次报全并直接终止启动。
+	//
+	// 为什么 core/server 不再直接 import 备份/时间线/搜索/通知：那样"按需"是假的——
+	// 应用只要起服务就被拖着链接全部件（实测 34 件里 29 件进了最小示例，27MB）。
+	// 现在装什么完全取决于应用 import 了哪些件；想要全家桶就空白导入 core/preset/standard。
+	if err := checkAssembly(); err != nil {
+		fmt.Println(err)
 		os.Exit(1)
 	}
 
@@ -90,15 +91,6 @@ func Start() {
 	}
 	defer database.CloseDB(db)
 
-	// 可插拔件（按需装配）：先校验注册表，再让各件登记自己的表。
-	//
-	// 为什么 core/server 不再直接 import 备份/时间线/搜索/通知：那样"按需"是假的——
-	// 应用只要起服务就被拖着链接全部件（实测 34 件里 29 件进了最小示例，27MB）。
-	// 现在装什么完全取决于应用 import 了哪些件；想要全家桶就空白导入 core/preset/standard。
-	if err := feature.Check(); err != nil {
-		fmt.Println("Failed to validate features:", err)
-		os.Exit(1)
-	}
 	feature.RunModels()
 
 	// 结构变更前的准备（目前是用备件事件钩子抢在改表之前拍快照）。
@@ -178,6 +170,8 @@ func Start() {
 
 	// Start background jobs registered by the framework or apps.
 	sched := scheduler.Start()
+	// defer 是 LIFO：sched.Stop 先于 feature.RunShutdown 与 database.CloseDB 执行，
+	// 且 Stop 会等待正在执行的任务退出，避免任务在已关闭的数据库上继续写入。
 	defer sched.Stop()
 
 	logger.Info("========================================")
@@ -258,6 +252,52 @@ func Start() {
 	apps.ShutdownAll()
 
 	logger.Info("Server exited")
+}
+
+// appsCheck 是模块装配校验的注入点，便于单测覆盖启动校验失败路径。
+var appsCheck = apps.Check
+
+// checkAssembly 校验可插拔件与模块的装配关系；任何问题都必须在建表、挂路由前终止启动。
+func checkAssembly() error {
+	if err := feature.Check(); err != nil {
+		return fmt.Errorf("Failed to validate features: %w", err)
+	}
+	if err := appsCheck(); err != nil {
+		return fmt.Errorf("Failed to validate modules: %w", err)
+	}
+	return nil
+}
+
+// runPreDatabaseStep 在打开数据库之前执行需要磁盘现场的准备工作：先归位上次被强杀
+// 留下的换库现场，再按需执行重置管理员密码（它的实现同样必须在本步之后才开库）。
+func runPreDatabaseStep(cfg config.Config, before func(*feature.Context) error, reset func() error) error {
+	if err := before(&feature.Context{DataDir: cfg.DataDir,
+		DisableStats: cfg.DisableStats, DeviceType: cfg.DeviceType}); err != nil {
+		return fmt.Errorf("Failed to recover before opening database: %w", err)
+	}
+	if cfg.ResetAdminPassword {
+		return reset()
+	}
+	return nil
+}
+
+// resetAdminPassword 打开数据库、重置管理员密码，并在返回前显式关闭连接。
+func resetAdminPassword(cfg config.Config) error {
+	return resetAdminPasswordWith(func() (*gorm.DB, error) {
+		return database.OpenWith(cfg.DBDriver, cfg.DBPath, cfg.DBDSN)
+	})
+}
+
+func resetAdminPasswordWith(open func() (*gorm.DB, error)) error {
+	db, err := open()
+	if err != nil {
+		return fmt.Errorf("Failed to connect database: %w", err)
+	}
+	defer database.CloseDB(db)
+	if err := user.ResetAdminPassword(db); err != nil {
+		return fmt.Errorf("Failed to reset admin password: %w", err)
+	}
+	return nil
 }
 
 // newDirectHandler keeps the configured TCP port useful in fnOS mode while

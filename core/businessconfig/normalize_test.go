@@ -48,6 +48,12 @@ func TestNormalizeInputTypes(t *testing.T) {
 		{name: "number precision 整数", key: "n1", typ: "number", options: json.RawMessage(`{"precision":0}`), value: json.RawMessage(`1.5`), wantErr: "必须是整数"},
 		{name: "number precision 小数位", key: "n1", typ: "number", options: json.RawMessage(`{"precision":1}`), value: json.RawMessage(`1.25`), wantErr: "小数位不能超过 1 位"},
 		{name: "number 范围内合法", key: "n1", typ: "number", options: json.RawMessage(`{"min":1,"max":10,"precision":1}`), value: json.RawMessage(`5.5`), wantValue: "5.5"},
+		// 浮点误差回归：0.29*100 / 1.15*100 在 float64 下略小于整数，不能误判为超精度。
+		{name: "number 0.29 precision 2", key: "n1", typ: "number", options: json.RawMessage(`{"precision":2}`), value: json.RawMessage(`0.29`), wantValue: "0.29"},
+		{name: "number 1.15 precision 2", key: "n1", typ: "number", options: json.RawMessage(`{"precision":2}`), value: json.RawMessage(`1.15`), wantValue: "1.15"},
+		{name: "number trailing zero precision 1", key: "n1", typ: "number", options: json.RawMessage(`{"precision":1}`), value: json.RawMessage(`1.50`), wantValue: "1.50"},
+		{name: "number exponent precision 0", key: "n1", typ: "number", options: json.RawMessage(`{"precision":0}`), value: json.RawMessage(`1.5e1`), wantValue: "1.5e1"},
+		{name: "number exponent precision exceeded", key: "n1", typ: "number", options: json.RawMessage(`{"precision":1}`), value: json.RawMessage(`1.25e0`), wantErr: "小数位不能超过 1 位"},
 		{name: "value 为空拒绝", key: "e1", typ: "text", value: json.RawMessage(``), wantErr: "value 不能为空"},
 	}
 	for _, tc := range cases {

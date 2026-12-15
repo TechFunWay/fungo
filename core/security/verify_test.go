@@ -133,13 +133,13 @@ func TestVerifyAnswersFailurePaths(t *testing.T) {
 		{"错第二位", "alice", [3]string{correct[0], "X", correct[2]}, "安全问题验证失败"},
 		{"错第三位", "alice", [3]string{correct[0], correct[1], "X"}, "安全问题验证失败"},
 		{"全错", "alice", [3]string{"X", "Y", "Z"}, "安全问题验证失败"},
-		{"空答案全部", "alice", [3]string{"", "", ""}, "安全问题验证失败"},
-		{"空答案部分", "alice", [3]string{"", correct[1], correct[2]}, "安全问题验证失败"},
+		{"空答案全部", "alice", [3]string{"", "", ""}, "请填写所有安全问题答案"},
+		{"空答案部分", "alice", [3]string{"", correct[1], correct[2]}, "请填写所有安全问题答案"},
 		{"超长垃圾答案", "alice", [3]string{strings.Repeat("x", 500), correct[1], correct[2]}, "安全问题验证失败"},
 		{"SQL注入串不是答案", "alice", [3]string{"' OR '1" + "'='1", correct[1], correct[2]}, "安全问题验证失败"},
-		{"用户不存在", "ghost", correct, "用户不存在"},
-		{"空用户名", "", correct, "用户不存在"},
-		{"未设置安全问题", "noquestions", correct, "未设置安全问题"},
+		{"用户不存在", "ghost", correct, "安全问题验证失败"},
+		{"空用户名", "", correct, "安全问题验证失败"},
+		{"未设置安全问题", "noquestions", correct, "安全问题验证失败"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

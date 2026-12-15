@@ -188,3 +188,68 @@ func TestFnpackStartFailsFast(t *testing.T) {
 		t.Fatalf("未就绪时 status 必须返回非 0:\n%s", out)
 	}
 }
+
+// stop 成功后必须清理 PID 与身份标记文件；PID 文件若残留/被复用，`stop` 不能
+// 把无关进程当成本应用杀掉，`status` 也必须判失败并清理脏 PID 文件。
+func TestFnpackStopCleansPIDFilesAndRejectsForeignPID(t *testing.T) {
+	fake := newFakeFnpack(t, "#!/bin/bash\nexec sleep 30\n")
+	fake.ready.Store(true)
+	if out, err := fake.run(t, "start", "5"); err != nil {
+		t.Fatalf("start 应成功: %v\n%s", err, out)
+	}
+	pidFile := filepath.Join(fake.dir, "var", "app.pid")
+	markerFile := pidFile + ".start"
+	for _, f := range []string{pidFile, markerFile} {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("启动后应写入 %s: %v", f, err)
+		}
+	}
+	if out, err := fake.run(t, "stop", "5"); err != nil {
+		t.Fatalf("stop 应成功: %v\n%s", err, out)
+	}
+	for _, f := range []string{pidFile, markerFile} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("正常停止后应删除 %s: %v", f, err)
+		}
+	}
+
+	// 写入一个无关存活进程的 PID，并伪造过期的身份标记。
+	foreign := exec.Command("sleep", "30")
+	if err := foreign.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = foreign.Process.Kill()
+		_ = foreign.Wait()
+	})
+	if err := os.MkdirAll(filepath.Dir(pidFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", foreign.Process.Pid)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(markerFile, []byte("stale-marker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := fake.run(t, "stop", "5"); err != nil {
+		t.Fatalf("stop 对身份不匹配的 PID 应安全返回成功: %v\n%s", err, out)
+	}
+	if err := exec.Command("kill", "-0", fmt.Sprintf("%d", foreign.Process.Pid)).Run(); err != nil {
+		t.Fatalf("无关进程被误杀: %v", err)
+	}
+	// status 对身份不匹配的 PID 必须判失败并清理 PID 文件。
+	if err := os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", foreign.Process.Pid)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(markerFile, []byte("stale-marker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := fake.run(t, "status", "5"); err == nil {
+		t.Fatalf("身份不匹配的 PID 不应被 status 判为就绪:\n%s", out)
+	}
+	for _, f := range []string{pidFile, markerFile} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("status 失败后应清理脏 PID 文件 %s: %v", f, err)
+		}
+	}
+}

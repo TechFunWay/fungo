@@ -2,10 +2,14 @@ package share
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -130,5 +134,53 @@ func TestListAndCleanup(t *testing.T) {
 	db.Model(&Token{}).Count(&count)
 	if count != 0 {
 		t.Fatalf("rows after cleanup = %d", count)
+	}
+}
+
+func TestShareHTTPRequiresAuthorizerAndValidExpiry(t *testing.T) {
+	db := newShareEnv(t)
+	const resourceType = "share_authorizer_test"
+	RegisterResourceAuthorizer(resourceType, func(db *gorm.DB, ownerID, resourceID uint) error {
+		if ownerID != 7 || resourceID != 99 {
+			return errors.New("not owner")
+		}
+		return nil
+	})
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	api := r.Group("/api")
+	api.Use(func(c *gin.Context) {
+		c.Set("userID", uint(7))
+		c.Next()
+	})
+	RegisterRoutes(api, db)
+	do := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/shares", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	if w := do(`{"resource_type":"` + resourceType + `","resource_id":99,"scope":"view"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"token"`) {
+		t.Fatalf("authorized create = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(`{"resource_type":"` + resourceType + `","resource_id":100,"scope":"view"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("not owner = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(`{"resource_type":"share_unregistered_type","resource_id":99,"scope":"view"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("unregistered type = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(`{"resource_type":"` + resourceType + `","resource_id":99,"scope":"view","expires_hours":-1}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("negative expiry = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(`{"resource_type":"` + resourceType + `","resource_id":99,"scope":"view","expires_hours":3000000}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("overflow expiry = %d %s", w.Code, w.Body.String())
+	}
+	var count int64
+	db.Model(&Token{}).Count(&count)
+	if count != 1 {
+		t.Fatalf("tokens created = %d, want 1", count)
 	}
 }

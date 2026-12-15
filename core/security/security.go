@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/TechFunWay/fungo/core/auth"
@@ -18,6 +19,18 @@ import (
 )
 
 var ErrAnswerTooLong = errors.New("安全问题答案不能超过72字节")
+
+// 找回流程对外统一使用 ErrAnswerMismatch：用户不存在、未设置安全问题、答案错误
+// 三种情况返回完全相同的错误与近似耗时，避免被用来枚举账号。
+var (
+	ErrAnswerMismatch   = errors.New("安全问题验证失败")
+	ErrAnswerRequired   = errors.New("请填写所有安全问题答案")
+	ErrPasswordTooShort = errors.New("密码长度不能少于6位")
+	ErrPasswordTooLong  = errors.New("密码长度不能超过72字节")
+)
+
+// 固定 bcrypt 哈希，用于对不存在用户/未设置问题走近似相同的比较耗时。
+const dummyAnswerHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 
 func SetSecurityQuestions(db *gorm.DB, userID uint, q1, a1, q2, a2, q3, a3 string) error {
 	var sq database.SecurityQuestion
@@ -88,6 +101,16 @@ func GetSecurityQuestionsByUsername(db *gorm.DB, username string) (map[string]in
 	username = database.NormalizeUsername(username)
 	var user database.User
 	if err := db.Where("username = ?", username).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// 用户不存在与「存在但未设置问题」返回同一种空结果，不暴露账号是否存在，
+			// 也不返回内部 user_id（找回流程只用 username 定位）。
+			return map[string]interface{}{
+				"question1":     "",
+				"question2":     "",
+				"question3":     "",
+				"has_questions": false,
+			}, nil
+		}
 		return nil, err
 	}
 
@@ -96,27 +119,37 @@ func GetSecurityQuestionsByUsername(db *gorm.DB, username string) (map[string]in
 		return nil, err
 	}
 
-	questions["user_id"] = user.ID
 	return questions, nil
 }
 
 func VerifyAnswers(db *gorm.DB, username string, a1, a2, a3 string, a1md5, a2md5, a3md5 string) error {
+	if err := validateAnswerInputs(a1, a2, a3, a1md5, a2md5, a3md5); err != nil {
+		return err
+	}
 	username = database.NormalizeUsername(username)
 	var user database.User
 	if err := db.Where("username = ?", username).First(&user).Error; err != nil {
-		return fmt.Errorf("用户不存在")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			dummyVerifyAnswers(a1, a2, a3, a1md5, a2md5, a3md5)
+			return ErrAnswerMismatch
+		}
+		return err
 	}
 
 	var sq database.SecurityQuestion
 	if err := db.Where("user_id = ?", user.ID).First(&sq).Error; err != nil {
-		return fmt.Errorf("未设置安全问题")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			dummyVerifyAnswers(a1, a2, a3, a1md5, a2md5, a3md5)
+			return ErrAnswerMismatch
+		}
+		return err
 	}
 
 	r1 := verifyAnswer(sq.Answer1, a1, a1md5)
 	r2 := verifyAnswer(sq.Answer2, a2, a2md5)
 	r3 := verifyAnswer(sq.Answer3, a3, a3md5)
 	if !r1.OK || !r2.OK || !r3.OK {
-		return fmt.Errorf("安全问题验证失败")
+		return ErrAnswerMismatch
 	}
 	if updates := legacyAnswerUpgrades(sq, r1, r2, r3); len(updates) > 0 {
 		if err := db.Model(&sq).Updates(updates).Error; err != nil {
@@ -125,6 +158,44 @@ func VerifyAnswers(db *gorm.DB, username string, a1, a2, a3 string, a1md5, a2md5
 	}
 
 	return nil
+}
+
+// validateAnswerInputs 要求三道题都至少提供原文或哈希候选之一。
+// 兼容协议只送 answerN_md5、原文留空是允许的，但三者全空视为漏填。
+func validateAnswerInputs(a1, a2, a3, a1md5, a2md5, a3md5 string) error {
+	raws := [3]string{a1, a2, a3}
+	md5s := [3]string{a1md5, a2md5, a3md5}
+	for i := 0; i < 3; i++ {
+		if raws[i] == "" && md5s[i] == "" {
+			return ErrAnswerRequired
+		}
+	}
+	return nil
+}
+
+func answerCandidates(raw, legacyMD5 string) []string {
+	candidates := []string{raw}
+	if raw != "" {
+		sum := sha256.Sum256([]byte(raw))
+		candidates = append(candidates, hex.EncodeToString(sum[:]))
+	}
+	candidates = append(candidates, legacyMD5)
+	return candidates
+}
+
+// dummyVerifyAnswers 对不存在用户/未设置问题执行与真实校验同量级的 bcrypt 比较，
+// 让「账号不存在」与「答案错误」的响应耗时接近。
+func dummyVerifyAnswers(a1, a2, a3, a1md5, a2md5, a3md5 string) {
+	raws := [3]string{a1, a2, a3}
+	md5s := [3]string{a1md5, a2md5, a3md5}
+	for i := 0; i < 3; i++ {
+		for _, candidate := range answerCandidates(raws[i], md5s[i]) {
+			if candidate == "" {
+				continue
+			}
+			_ = auth.VerifyPassword(dummyAnswerHash, candidate)
+		}
+	}
 }
 
 // answerResult 是一次答案校验的结果。
@@ -148,13 +219,7 @@ func verifyAnswer(stored, raw, legacyMD5 string) answerResult {
 	}
 	// 只有存储仍是历史 MD5 格式才需要升级；已是 bcrypt 的一律原样保留。
 	upgrade := raw != "" && auth.IsLegacyHash(stored)
-	candidates := []string{raw}
-	if raw != "" {
-		sum := sha256.Sum256([]byte(raw))
-		candidates = append(candidates, hex.EncodeToString(sum[:]))
-	}
-	candidates = append(candidates, legacyMD5)
-	for _, candidate := range candidates {
+	for _, candidate := range answerCandidates(raw, legacyMD5) {
 		if candidate == "" {
 			continue
 		}
@@ -189,10 +254,10 @@ func legacyAnswerUpgrades(sq database.SecurityQuestion, r1, r2, r3 answerResult)
 func VerifyAndResetPassword(db *gorm.DB, username string, a1, a2, a3 string, a1md5, a2md5, a3md5 string, newPassword string) error {
 	username = database.NormalizeUsername(username)
 	if utf8.RuneCountInString(newPassword) < 6 {
-		return fmt.Errorf("密码长度不能少于6位")
+		return ErrPasswordTooShort
 	}
 	if len(newPassword) > 72 {
-		return fmt.Errorf("密码长度不能超过72字节")
+		return ErrPasswordTooLong
 	}
 	if err := VerifyAnswers(db, username, a1, a2, a3, a1md5, a2md5, a3md5); err != nil {
 		return err
@@ -210,6 +275,8 @@ func VerifyAndResetPassword(db *gorm.DB, username string, a1, a2, a3 string, a1m
 	return db.Model(&user).Updates(map[string]interface{}{
 		"password":     hashedPassword,
 		"auth_version": gorm.Expr("auth_version + 1"),
+		// 找回密码重置与改密同样必须吊销旧 API Key。
+		"api_key": auth.GenerateAPIKey(),
 	}).Error
 }
 
@@ -271,7 +338,7 @@ func handleGetQuestionsByUsername(db *gorm.DB) gin.HandlerFunc {
 
 		questions, err := GetSecurityQuestionsByUsername(db, req.Username)
 		if err != nil {
-			response.Error(c, http.StatusNotFound, response.CodeNotFound, "用户不存在")
+			response.ErrorInternal(c, "获取安全问题失败")
 			return
 		}
 
@@ -283,9 +350,9 @@ func handleVerifyAnswers(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
 			Username   string `json:"username" binding:"required"`
-			Answer1    string `json:"answer1" binding:"required"`
-			Answer2    string `json:"answer2" binding:"required"`
-			Answer3    string `json:"answer3" binding:"required"`
+			Answer1    string `json:"answer1"`
+			Answer2    string `json:"answer2"`
+			Answer3    string `json:"answer3"`
 			Answer1Md5 string `json:"answer1_md5"`
 			Answer2Md5 string `json:"answer2_md5"`
 			Answer3Md5 string `json:"answer3_md5"`
@@ -296,9 +363,22 @@ func handleVerifyAnswers(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 
-		if err := VerifyAnswers(db, req.Username, req.Answer1, req.Answer2, req.Answer3, req.Answer1Md5, req.Answer2Md5, req.Answer3Md5); err != nil {
-			response.ErrorBadRequest(c, err.Error())
+		username := database.NormalizeUsername(req.Username)
+		if err := checkSecurityAnswerAllowed(db, username); err != nil {
+			writeSecurityAnswerError(c, err)
 			return
+		}
+		if err := VerifyAnswers(db, req.Username, req.Answer1, req.Answer2, req.Answer3, req.Answer1Md5, req.Answer2Md5, req.Answer3Md5); err != nil {
+			if errors.Is(err, ErrAnswerMismatch) {
+				if recordErr := recordSecurityAnswerFailure(db, username); recordErr != nil {
+					logger.Error("security: 记录安全问题验证失败次数失败 user=%q: %v", username, recordErr)
+				}
+			}
+			writeSecurityAnswerError(c, err)
+			return
+		}
+		if clearErr := clearSecurityAnswerAttempts(db, username); clearErr != nil {
+			logger.Warn("security: 清空安全问题失败计数失败 user=%q: %v", username, clearErr)
 		}
 
 		response.Success(c, nil)
@@ -309,9 +389,9 @@ func handleVerifyAndReset(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
 			Username    string `json:"username" binding:"required"`
-			Answer1     string `json:"answer1" binding:"required"`
-			Answer2     string `json:"answer2" binding:"required"`
-			Answer3     string `json:"answer3" binding:"required"`
+			Answer1     string `json:"answer1"`
+			Answer2     string `json:"answer2"`
+			Answer3     string `json:"answer3"`
 			Answer1Md5  string `json:"answer1_md5"`
 			Answer2Md5  string `json:"answer2_md5"`
 			Answer3Md5  string `json:"answer3_md5"`
@@ -323,13 +403,47 @@ func handleVerifyAndReset(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 
-		if err := VerifyAndResetPassword(db, req.Username, req.Answer1, req.Answer2, req.Answer3, req.Answer1Md5, req.Answer2Md5, req.Answer3Md5, req.NewPassword); err != nil {
-			response.ErrorBadRequest(c, err.Error())
+		username := database.NormalizeUsername(req.Username)
+		if err := checkSecurityAnswerAllowed(db, username); err != nil {
+			writeSecurityAnswerError(c, err)
 			return
+		}
+		if err := VerifyAndResetPassword(db, req.Username, req.Answer1, req.Answer2, req.Answer3, req.Answer1Md5, req.Answer2Md5, req.Answer3Md5, req.NewPassword); err != nil {
+			if errors.Is(err, ErrAnswerMismatch) {
+				if recordErr := recordSecurityAnswerFailure(db, username); recordErr != nil {
+					logger.Error("security: 记录安全问题验证失败次数失败 user=%q: %v", username, recordErr)
+				}
+			}
+			writeSecurityAnswerError(c, err)
+			return
+		}
+		if clearErr := clearSecurityAnswerAttempts(db, username); clearErr != nil {
+			logger.Warn("security: 清空安全问题失败计数失败 user=%q: %v", username, clearErr)
 		}
 
 		response.Success(c, nil)
 	}
+}
+
+// writeSecurityAnswerError 只把可对用户展示的校验错误映射成 4xx；
+// 数据库/内部错误统一 500，不透传底层详情。
+func writeSecurityAnswerError(c *gin.Context, err error) {
+	var locked *SecurityAnswerLockedError
+	if errors.As(err, &locked) {
+		retry := int(locked.RetryAfter.Seconds())
+		if retry < 1 {
+			retry = 1
+		}
+		c.Header("Retry-After", strconv.Itoa(retry))
+		response.Error(c, http.StatusTooManyRequests, response.CodeTooManyRequests, locked.Error())
+		return
+	}
+	if errors.Is(err, ErrAnswerRequired) || errors.Is(err, ErrAnswerMismatch) ||
+		errors.Is(err, ErrPasswordTooShort) || errors.Is(err, ErrPasswordTooLong) {
+		response.ErrorBadRequest(c, err.Error())
+		return
+	}
+	response.ErrorInternal(c, "操作失败，请稍后重试")
 }
 
 // RegisterRoutes wires security-question endpoints. Managing one's own

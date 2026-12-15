@@ -217,6 +217,7 @@ onBeforeUnmount(() => {
 .af-toast-icon { flex: 0 0 auto; width: 18px; font-weight: 800; text-align: center; }
 .af-toast-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .af-toast-close {
+  position: relative;
   flex: 0 0 auto;
   border: 0;
   background: none;
@@ -228,6 +229,8 @@ onBeforeUnmount(() => {
   padding: 4px;
   margin: -4px;
 }
+/* 16px 字形 + padding 4px 只有约 24px 视觉热区，伪元素外扩到 40px 等效。 */
+.af-toast-close::after { content: ""; position: absolute; inset: -8px; }
 .af-toast--success { border-left-color: var(--af-success); }
 .af-toast--success .af-toast-icon { color: var(--af-success); }
 .af-toast--error { border-left-color: var(--af-error); }

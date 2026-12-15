@@ -174,10 +174,10 @@ func Check() error {
 	}
 
 	// 事件主题归属：订阅/发布别人的主题不报错（那是跨模块协作的正常形态），
-	// 但主题必须至少三段，避免有人写 "chores" 这种无法路由的裸名。
+	// 但主题必须是 module.entity.action 三段且每段非空，和 eventbus 的校验口径一致。
 	for _, a := range registered {
 		for _, e := range a.Events {
-			if len(strings.Split(strings.TrimSpace(e.Topic), ".")) < 2 {
+			if !validEventTopic(e.Topic) {
 				problems = append(problems, fmt.Sprintf("模块 %q 声明的事件主题 %q 不符合 模块.实体.动作 命名", a.Name, e.Topic))
 			}
 		}
@@ -187,6 +187,26 @@ func Check() error {
 		return fmt.Errorf("模块装配校验失败：\n  - %s", strings.Join(problems, "\n  - "))
 	}
 	return nil
+}
+
+// validEventTopic 与 core/eventbus.validateTopic 保持同一口径：
+// 恰好三段、每段非空，且只含小写字母/数字/下划线。
+func validEventTopic(topic string) bool {
+	parts := strings.Split(topic, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		for _, r := range part {
+			if !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '_' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // MissingDependencies 返回某模块当前「未装配或已停用」的依赖清单，供 /api/modules

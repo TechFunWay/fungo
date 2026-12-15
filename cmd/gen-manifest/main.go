@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -104,6 +105,17 @@ func expectedMode(f manifest.RenderedFile) os.FileMode {
 	return 0o644
 }
 
+// modeMatches 比较派生文件当前权限与期望权限。
+// Windows 没有 POSIX 权限位：os.Stat 对可读写常规文件返回 0666（只读返回 0444），
+// os.Chmod 也只能切只读位，无法得到 0644/0755。因此 Windows 上只校验「可写性」一致，
+// 否则 -check 永远失败、-write 每次都会报权限漂移却改不掉。
+func modeMatches(current, want os.FileMode, goos string) bool {
+	if goos == "windows" {
+		return (current&0o200 != 0) == (want&0o200 != 0)
+	}
+	return current == want
+}
+
 // run 执行 write 或 check，返回退出码（0 通过 / 1 有差异）与错误。
 func run(dir string, write bool) (int, error) {
 	tt, err := targets(dir)
@@ -135,7 +147,7 @@ func run(dir string, write bool) (int, error) {
 			currentMode = info.Mode().Perm()
 		}
 		contentSame := exists && string(cur) == string(want)
-		modeSame := exists && currentMode == wantMode
+		modeSame := exists && modeMatches(currentMode, wantMode, runtime.GOOS)
 		if write {
 			if contentSame && modeSame {
 				fmt.Printf("一致  %s\n", name)

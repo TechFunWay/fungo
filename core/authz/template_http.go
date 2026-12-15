@@ -103,6 +103,15 @@ func handleSaveTemplate(m *Matrix, db *gorm.DB) gin.HandlerFunc {
 			}
 			caps = parsed
 		}
+		// caps 必须属于当前矩阵：HTTP 保存的模板立即绑定当前矩阵展示与展开，
+		// 不像内存注册那样要服务多套矩阵；非法能力键落库只会得到一份永远
+		// Valid=false 的不可用模板，这里直接 400 退回让用户改。
+		normalized, err := m.Normalize(caps)
+		if err != nil {
+			response.ErrorBadRequest(c, err.Error())
+			return
+		}
+		caps = normalized
 		if err := SaveTemplate(db, req.Key, req.DisplayName, caps); err != nil {
 			mapTemplateError(c, err, "保存权限模板失败")
 			return

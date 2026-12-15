@@ -122,6 +122,14 @@ func TestDirtyDataFollowsRoleDefault(t *testing.T) {
 	if _, explicit := m.ParseOverride("坏数据{{{"); explicit {
 		t.Fatal("脏数据应视为无显式勾选，跟随角色默认")
 	}
+	// JSON null 不是字符串数组（Unmarshal 到 []string 会静默得到 nil），
+	// 不能被当成显式零权限，否则一条 null 脏数据会把成员锁在门外。
+	if keys, explicit := m.ParseOverride("null"); explicit || keys != nil {
+		t.Fatalf("null 应视为脏数据跟随角色默认，得到 keys=%v explicit=%v", keys, explicit)
+	}
+	if keys, explicit := m.ParseOverride("  null  "); explicit || keys != nil {
+		t.Fatalf("带空白的 null 同样应跟随角色默认，得到 keys=%v explicit=%v", keys, explicit)
+	}
 	keys, explicit := m.ParseOverride(`["item:view","ghost:key"]`)
 	if !explicit || !reflect.DeepEqual(keys, []string{"item:view"}) {
 		t.Fatalf("坏键应被丢弃但保留好键: %v", keys)

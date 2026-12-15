@@ -187,6 +187,102 @@ func TestInitDefaultConfigsRandomSeedsJWTSecret(t *testing.T) {
 	}
 }
 
+// Public 是代码侧属性：已有行要跟随注册定义同步，否则改为私有后老库仍会公开暴露。
+func TestInitDefaultConfigsSyncsPublicFlag(t *testing.T) {
+	def := ConfigDef{
+		Key: "public_flag_sync", Scope: ScopeSystem, Type: TypeString,
+		Default: "v", Public: true, Group: "测试", Label: "公开标记",
+	}
+	RegisterConfig(def)
+	t.Cleanup(func() { delete(configRegistry, def.Key) })
+
+	db := setupTestDB(t)
+	if err := InitDefaultConfigs(db); err != nil {
+		t.Fatal(err)
+	}
+	read := func() database.SystemConfig {
+		t.Helper()
+		var row database.SystemConfig
+		if err := db.Where(map[string]interface{}{"user_id": 0, "key": def.Key}).First(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	if row := read(); !row.Public {
+		t.Fatalf("初始 Public 应为 true: %+v", row)
+	}
+	// 模拟老库 public 列漂移：改回 false 后再跑 InitDefaultConfigs 应恢复为代码定义 true。
+	if err := db.Model(&database.SystemConfig{}).Where(map[string]interface{}{"user_id": 0, "key": def.Key}).
+		Update("public", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := InitDefaultConfigs(db); err != nil {
+		t.Fatal(err)
+	}
+	if row := read(); !row.Public {
+		t.Fatalf("InitDefaultConfigs 应把 Public 同步回 true: %+v", row)
+	}
+
+	// 代码侧改为非公开：同步行标记，并且公开接口必须立即排除。
+	configRegistry[def.Key] = ConfigDef{
+		Key: def.Key, Scope: ScopeSystem, Type: TypeString,
+		Default: "v", Public: false, Group: "测试", Label: "公开标记",
+	}
+	if err := InitDefaultConfigs(db); err != nil {
+		t.Fatal(err)
+	}
+	if row := read(); row.Public {
+		t.Fatalf("代码改为非公开后库中 Public 应同步 false: %+v", row)
+	}
+	publics, err := GetPublicConfigs(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := publics[def.Key]; ok {
+		t.Fatal("非公开配置不应出现在公开接口")
+	}
+}
+
+// 公开接口只取 user_id=0 且注册定义为 Public 的项，并且与数据库 public 列取交集。
+func TestGetPublicConfigsUserIdAndRegistryIntersection(t *testing.T) {
+	def := ConfigDef{
+		Key: "public_intersection", Scope: ScopeSystem, Type: TypeString,
+		Default: "system", Public: true, Group: "测试", Label: "交集测试",
+	}
+	RegisterConfig(def)
+	t.Cleanup(func() { delete(configRegistry, def.Key) })
+	db := setupTestDB(t)
+	if err := InitDefaultConfigs(db); err != nil {
+		t.Fatal(err)
+	}
+	// 用户行同 key 且 public=true 不能覆盖/冒充系统公开配置。
+	if err := db.Create(&database.SystemConfig{UserID: 7, Key: def.Key, Value: "user-leak", Public: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 未注册的 public 行也不能暴露。
+	if err := db.Create(&database.SystemConfig{UserID: 0, Key: "ghost_public", Value: "ghost", Public: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 数据库仍是 public=true，但注册定义已改为非公开：接口取交集后必须排除。
+	configRegistry[def.Key] = ConfigDef{
+		Key: def.Key, Scope: ScopeSystem, Type: TypeString,
+		Default: "system", Public: false, Group: "测试", Label: "交集测试",
+	}
+	publics, err := GetPublicConfigs(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := publics[def.Key]; ok {
+		t.Fatalf("注册定义 Public=false 时不应公开: %v", publics[def.Key])
+	}
+	if _, ok := publics["ghost_public"]; ok {
+		t.Fatal("未注册的 public 行不应公开")
+	}
+	if got := publics["site_description"]; got == "" || got == "user-leak" {
+		t.Fatalf("用户行不应影响系统公开配置: %q", got)
+	}
+}
+
 // TestValidateRejectsInvalidValues covers bool/int/select mismatches.
 func TestValidateRejectsInvalidValues(t *testing.T) {
 	cases := []struct {

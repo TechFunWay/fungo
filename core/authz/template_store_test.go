@@ -361,6 +361,13 @@ func TestTemplateRoutesSaveDelete(t *testing.T) {
 	if c := doTplJSON(t, g, "POST", "/api/authz/templates", gin.H{"key": "Bad Key", "display_name": "坏"}); c.Code != http.StatusBadRequest {
 		t.Fatalf("坏键应 400: %d", c.Code)
 	}
+	// caps 含当前矩阵不认识的能力键 → 400，且不能落库
+	if c := doTplJSON(t, g, "POST", "/api/authz/templates", gin.H{"key": "bad_caps", "display_name": "坏能力", "caps": []string{"item:view", "ghost:key"}}); c.Code != http.StatusBadRequest {
+		t.Fatalf("非法能力键应 400: %d %s", c.Code, c.Body.String())
+	}
+	if _, ok := findTplView(listTplViews(t, g), "bad_caps"); ok {
+		t.Fatal("非法能力键模板不应落库")
+	}
 	// 克隆源是脏数据 → 400
 	if c := doTplJSON(t, g, "POST", "/api/authz/templates", gin.H{"key": "bad_src", "display_name": "坏源", "permissions": "坏数据{{{"}); c.Code != http.StatusBadRequest {
 		t.Fatalf("脏克隆源应 400: %d %s", c.Code, c.Body.String())

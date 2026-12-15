@@ -159,6 +159,9 @@ function onSizeChange(event: Event) {
   color: var(--af-on-primary, #fff);
 }
 .af-page-btn--arrow { display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+.af-page-btn--arrow { position: relative; }
+/* 纯图标翻页按钮视觉 30px，热区外扩到 40px。 */
+.af-page-btn--arrow::after { content: ""; position: absolute; inset: -5px; }
 .af-page-btn--arrow svg { width: 15px; height: 15px; }
 .af-page-ellipsis { padding: 0 2px; color: var(--af-muted, #94a3b8); }
 .af-page-mobile { display: none; font-variant-numeric: tabular-nums; }

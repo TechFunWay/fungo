@@ -119,12 +119,11 @@ func TestRoutesBindingRequired(t *testing.T) {
 
 // TestForgotUsernameRoute 锁定按用户名取问题接口：
 //
-//	存在且已设置 → 200 + 问题 + user_id；存在未设置 → 200 + has_questions=false；
-//	不存在 → 404“用户不存在”。
-//	（两个分支可枚举用户且回传内部 user_id——风险已写入报告，这里锁定现状。）
+//	存在且已设置 → 200 + 问题；存在未设置/不存在 → 200 + has_questions=false，
+//	两者响应形状一致，且任何响应都不再回传内部 user_id。
 func TestForgotUsernameRoute(t *testing.T) {
 	db := newTestDB(t)
-	a := seedUser(t, db, "alice")
+	seedUser(t, db, "alice")
 	seedUser(t, db, "nobody")
 	r := newTestRouter(t, db)
 
@@ -139,12 +138,20 @@ func TestForgotUsernameRoute(t *testing.T) {
 	if data["has_questions"] != false {
 		t.Fatalf("未设置时 has_questions: %v", data["has_questions"])
 	}
-	if got := data["user_id"].(float64); uint(got) != a.ID {
-		t.Fatalf("user_id = %v, want %d", data["user_id"], a.ID)
+	if _, ok := data["user_id"]; ok {
+		t.Fatalf("响应不应泄露内部 user_id: %v", data)
 	}
 
-	if w = doJSON(r.Protected, http.MethodPost, "/api/security/forgot/username", "", jsonBody{"username": "ghost"}); w.Code != http.StatusNotFound || decodeBody(t, w)["message"] != "用户不存在" {
+	w = doJSON(r.Protected, http.MethodPost, "/api/security/forgot/username", "", jsonBody{"username": "ghost"})
+	if w.Code != http.StatusOK {
 		t.Fatalf("ghost: HTTP %d %s", w.Code, w.Body.String())
+	}
+	ghost := decodeBody(t, w)["data"].(map[string]any)
+	if ghost["has_questions"] != false || ghost["question1"] != "" {
+		t.Fatalf("ghost 应与未设置同形: %v", ghost)
+	}
+	if _, ok := ghost["user_id"]; ok {
+		t.Fatalf("ghost 响应不应包含 user_id: %v", ghost)
 	}
 }
 
@@ -264,7 +271,7 @@ func TestBareRouterUnauthedContext(t *testing.T) {
 // TestRouteErrorMapping 锁定依赖故障时的对外映射：
 //
 //	安全问题表缺失 → GET/POST 各自 500 固定文案（不透传底层错误）；
-//	用户表缺失 → forgot/username 一律 404“用户不存在”（DB 错误被吞成 404，现状锁定）。
+//	用户表缺失 → forgot/username 500 固定文案（不再把 DB 错误吞成 404）。
 func TestRouteErrorMapping(t *testing.T) {
 	db := newTestDB(t)
 	a := seedUser(t, db, "alice")
@@ -283,7 +290,7 @@ func TestRouteErrorMapping(t *testing.T) {
 	if err := db.Migrator().DropTable(&database.User{}); err != nil {
 		t.Fatal(err)
 	}
-	if w := doJSON(r.Protected, http.MethodPost, "/api/security/forgot/username", "", jsonBody{"username": "alice"}); w.Code != http.StatusNotFound {
-		t.Fatalf("用户表缺失应映射 404: HTTP %d", w.Code)
+	if w := doJSON(r.Protected, http.MethodPost, "/api/security/forgot/username", "", jsonBody{"username": "alice"}); w.Code != http.StatusInternalServerError {
+		t.Fatalf("用户表缺失应映射 500: HTTP %d", w.Code)
 	}
 }

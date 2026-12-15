@@ -452,3 +452,53 @@ test("底座自带的 Vue 模板自身必须过门禁", () => {
   assert.deepEqual(result.findings.map((finding) => finding.file + ":" + finding.line), [])
   assert.ok(result.files.length >= 6, "应扫到 6 个模板文件")
 })
+
+test("命中：可选链、方括号与 document.defaultView 原生弹窗", () => {
+  const source = [
+    "<script setup>",
+    "window?.alert(1)",
+    "globalThis?.[\"confirm\"](2)",
+    "window[\"prompt\"](3)",
+    "document.defaultView.alert(4)",
+    "obj?.[\"confirm\"](5)",
+    "</script>",
+  ].join("\n")
+  const findings = hitsOf("DialogChain.vue", source)
+  assert.equal(findings.length, 4)
+  assert.deepEqual(findings.map((finding) => finding.line), [2, 3, 4, 5])
+})
+
+test("命中：前一个 submit 自带 v-if 不豁免后一个常驻 submit；v-if/v-else 相邻按钮互斥放过", () => {
+  const buggy = [
+    "<template>",
+    "  <form @submit.prevent=\"onLogin\">",
+    "    <input type=\"password\" />",
+    "    <button v-if=\"a\" type=\"submit\">登录</button>",
+    "    <button type=\"submit\">注册</button>",
+    "  </form>",
+    "</template>",
+  ].join("\n")
+  const findings = hitsOf("FormVifPrev.vue", buggy)
+  assert.deepEqual(findings.map((finding) => finding.rule), ["multiple-submit"])
+  assert.equal(findings[0].line, 5)
+
+  const exclusive = [
+    "<template>",
+    "  <form @submit.prevent=\"onLogin\">",
+    "    <input type=\"password\" />",
+    "    <button v-if=\"a\" type=\"submit\">登录</button>",
+    "    <button v-else type=\"submit\">注册</button>",
+    "  </form>",
+    "</template>",
+  ].join("\n")
+  assert.deepEqual(rulesOf("FormVifElse.vue", exclusive), [])
+})
+
+test("CLI --json 空目标同样退出码 2，不能静默全绿", () => {
+  const script = new URL("./check-web-conventions.mjs", import.meta.url).pathname
+  const empty = fixture("only.png", "")
+  const missing = spawnSync(process.execPath, [script, "--json", "不存在"], { cwd: empty.cwd })
+  assert.equal(missing.status, 2)
+  assert.match(missing.stderr.toString(), /没有可扫描的前端源码/)
+  assert.equal(missing.stdout.toString().includes('"findings":[]'), false)
+})

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -224,6 +226,71 @@ func TestProcessMatchesCurrentExecutable(t *testing.T) {
 	lookalike := filepath.Join(t.TempDir(), "not-"+strings.TrimSuffix(filepath.Base(exe), filepath.Ext(exe)))
 	if processMatches(os.Getpid(), lookalike) {
 		t.Fatalf("substring lookalike %q must not match %q", lookalike, exe)
+	}
+}
+
+// Linux /proc/<pid>/exe 在可执行文件被替换后会带 " (deleted)" 后缀；
+// 自更新换二进制后 stop/restart 必须仍能认出旧进程。
+func TestSameExecutableStripsDeletedSuffix(t *testing.T) {
+	if !sameExecutable("/opt/app/bin/app (deleted)", "/opt/app/bin/app") {
+		t.Fatal("带 (deleted) 后缀的旧可执行路径应匹配当前二进制")
+	}
+	if !sameExecutable("/opt/app/bin/app", "/opt/app/bin/app (deleted)") {
+		t.Fatal("want 侧的 (deleted) 后缀也应被剥离")
+	}
+	if sameExecutable("/opt/app/bin/app (deleted)", "/opt/app/bin/other") {
+		t.Fatal("剥离后缀后不同二进制仍不得匹配")
+	}
+}
+
+// 真实进程验证：运行中的二进制被 rename 替换后，processMatches 仍认自家进程。
+func TestProcessMatchesAfterBinaryReplaced(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("依赖 Linux /proc/<pid>/exe 的 (deleted) 语义")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	appPath := filepath.Join(dir, "app")
+	if err := os.WriteFile(appPath, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(appPath, "-test.run=TestStalePIDHelper", "-test.timeout=60s")
+	cmd.Env = append(os.Environ(), "GO_WANT_DAEMON_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	newPath := filepath.Join(dir, "app.new")
+	if err := os.WriteFile(newPath, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(newPath, appPath); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		raw, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+		if strings.HasSuffix(raw, " (deleted)") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("替换二进制后 /proc/%d/exe 仍是 %q，没测到 (deleted) 场景", pid, raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !processMatches(pid, appPath) {
+		t.Fatalf("二进制被替换后旧进程 PID %d 未被识别为自家进程（自更新 restart 会失败）", pid)
 	}
 }
 

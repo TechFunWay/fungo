@@ -136,6 +136,53 @@ func TestWeComDelivery(t *testing.T) {
 	}
 }
 
+func TestIMBusinessErrorClassification(t *testing.T) {
+	cases := []struct {
+		name        string
+		channelType string
+		body        string
+		wantPending bool
+		wantCode    string
+	}{
+		{"dingtalk sign error", ChannelDingTalk, `{"errcode":310000,"errmsg":"sign not match"}`, false, "310000"},
+		{"feishu sign error", ChannelFeishu, `{"code":19021,"msg":"sign match fail"}`, false, "19021"},
+		{"wecom rate limit", ChannelWeCom, `{"errcode":45009,"errmsg":"api freq out of limit"}`, true, "45009"},
+		{"feishu rate limit", ChannelFeishu, `{"code":99991400,"msg":"too many request"}`, true, "99991400"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			env := newNotifyEnv(t)
+			enc := mustSealIM(t, env.db, imConfig{URL: srv.URL})
+			if err := env.db.Create(&Channel{UserID: 7, Type: tc.channelType, ConfigEnc: enc, Enabled: true}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Send(env.db, 1, 7, "chore.overdue", "t", "b", "", SendOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			var d Delivery
+			if err := env.db.Where("channel_type = ?", tc.channelType).First(&d).Error; err != nil {
+				t.Fatalf("delivery missing: %v", err)
+			}
+			if tc.wantPending {
+				if d.Status != StatusPending || d.NextRetryAt == nil {
+					t.Fatalf("retryable business error should schedule retry: %+v", d)
+				}
+			} else if d.Status != StatusFailed || d.NextRetryAt != nil {
+				t.Fatalf("permanent business error should fail fast: %+v", d)
+			}
+			if !strings.Contains(d.LastError, tc.wantCode) {
+				t.Fatalf("last_error = %q, want code %s", d.LastError, tc.wantCode)
+			}
+		})
+	}
+}
+
 func TestChannelCreateValidation(t *testing.T) {
 	env := newNotifyEnv(t)
 

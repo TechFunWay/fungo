@@ -98,7 +98,7 @@ func TestFieldStringRemainingBranches(t *testing.T) {
 
 // 检索列与主键同名、或重复声明同一列时，SELECT 不能出现重复列。
 func TestSelectColumnsDedupes(t *testing.T) {
-	cols := selectColumns("t", "id", []Column{{Name: "id"}, {Name: "title"}, {Name: "title"}})
+	cols := selectColumns("t", "id", []Column{{Name: "id"}, {Name: "title"}, {Name: "title"}}, "sqlite")
 	if len(cols) != 2 {
 		t.Fatalf("重复列没去重: %+v", cols)
 	}

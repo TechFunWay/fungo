@@ -25,12 +25,16 @@ func init() {
 			if strings.TrimSpace(ctx.DataDir) == "" {
 				return nil
 			}
-			recovered, err := RecoverInterruptedBundleRestore(ctx.DataDir)
+			recoveredSingle, err := RecoverInterruptedSingleRestore(ctx.DataDir)
+			if err != nil {
+				return fmt.Errorf("上一次单库恢复的现场收尾失败: %w", err)
+			}
+			recoveredBundle, err := RecoverInterruptedBundleRestore(ctx.DataDir)
 			if err != nil {
 				return fmt.Errorf("上一次数据包恢复的现场收尾失败: %w", err)
 			}
-			if recovered {
-				logger.Warn("检测到上次数据包恢复被中断，已自动回滚到恢复前的状态")
+			if recoveredSingle || recoveredBundle {
+				logger.Warn("检测到上次恢复被中断，现场已自动归位（回滚到恢复前状态或清理已提交残留）")
 			}
 			return nil
 		},

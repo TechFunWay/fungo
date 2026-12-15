@@ -134,6 +134,77 @@ func TestPruneKeepsNewest(t *testing.T) {
 	}
 }
 
+func TestListAndPruneSortSameSecondSuffixes(t *testing.T) {
+	_, _, dir := setup(t)
+	names := []string{
+		"backup_20260101_120000.db",
+		"backup_20260101_120000-1.db",
+		"backup_20260101_120000-2.db",
+		"backup_20260101_120000-10.db",
+		"backup_20260101_130000.db",
+	}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, dirName, name), []byte("x"), 0o644); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+	items, err := List(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOrder := []string{
+		"backup_20260101_130000.db",
+		"backup_20260101_120000-10.db",
+		"backup_20260101_120000-2.db",
+		"backup_20260101_120000-1.db",
+		"backup_20260101_120000.db",
+	}
+	if len(items) != len(wantOrder) {
+		t.Fatalf("items = %d, want %d", len(items), len(wantOrder))
+	}
+	for i, want := range wantOrder {
+		if items[i].Name != want {
+			t.Fatalf("order[%d] = %s, want %s (all=%v)", i, items[i].Name, want, namesOfItems(items))
+		}
+	}
+	removed, err := Prune(dir, 2)
+	if err != nil || removed != 3 {
+		t.Fatalf("Prune(2) = %d, %v; want 3", removed, err)
+	}
+	kept, err := List(dir)
+	if err != nil || len(kept) != 2 {
+		t.Fatalf("kept = %d, %v", len(kept), err)
+	}
+	if kept[0].Name != "backup_20260101_130000.db" || kept[1].Name != "backup_20260101_120000-10.db" {
+		t.Fatalf("Prune 留下顺序不对: %v", namesOfItems(kept))
+	}
+}
+
+func TestPruneSameSecondKeepOneKeepsNewest(t *testing.T) {
+	_, _, dir := setup(t)
+	for _, name := range []string{"backup_20260101_120000.db", "backup_20260101_120000-1.db"} {
+		if err := os.WriteFile(filepath.Join(dir, dirName, name), []byte("x"), 0o644); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+	removed, err := Prune(dir, 1)
+	if err != nil || removed != 1 {
+		t.Fatalf("Prune(1) = %d, %v; want 1", removed, err)
+	}
+	items, err := List(dir)
+	if err != nil || len(items) != 1 || items[0].Name != "backup_20260101_120000-1.db" {
+		t.Fatalf("keep=1 应留下同秒最新 -1 备份: %v %v", namesOfItems(items), err)
+	}
+}
+
+func namesOfItems(items []Item) []string {
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.Name)
+	}
+	return out
+}
+
 func TestAutoBackupDisabledByConfig(t *testing.T) {
 	r, db, dir := setup(t)
 	if err := sysconfig.UpdateConfig(db, "backup_auto_enabled", "false", 0); err != nil {

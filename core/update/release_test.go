@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/TechFunWay/fungo/core/version"
 )
@@ -235,5 +236,114 @@ func TestFetchLatestAllChannelsFail(t *testing.T) {
 	lookup := func(string) (string, error) { return "github", nil }
 	if _, err := FetchLatest(lookup, true); err == nil {
 		t.Fatal("全部渠道失败应返回错误")
+	}
+}
+
+// 失败结果要有短时缓存，且渠道请求期间不能持有 fetchMu（否则并发请求与缓存操作都会被
+// 最长 8 秒×渠道数的网络等待串行阻塞）。
+func TestFetchLatestCachesFailureAndDoesNotHoldLockDuringNetwork(t *testing.T) {
+	origIdent, origApp := version.Ident, version.AppName
+	t.Cleanup(func() { version.Ident, version.AppName = origIdent, origApp })
+	version.Ident = version.Identity{}
+	version.AppName = "fungo-app"
+	t.Setenv("UPDATE_REPO", "")
+	t.Setenv("UPDATE_CHECK_URL", "")
+	t.Setenv("UPDATE_SOURCES", "")
+	InvalidateFetchCache()
+	t.Cleanup(InvalidateFetchCache)
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	calls := atomic.Int32{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	t.Setenv("UPDATE_SOURCES", srv.URL)
+	lookup := func(string) (string, error) { return "gitee", nil }
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := FetchLatest(lookup, true)
+		result <- err
+	}()
+	<-started
+	// 网络请求进行中时获取缓存锁必须立即返回；旧实现会在 fetchMu 上阻塞。
+	lockReleased := make(chan struct{})
+	go func() {
+		InvalidateFetchCache()
+		close(lockReleased)
+	}()
+	select {
+	case <-lockReleased:
+	case <-time.After(2 * time.Second):
+		t.Fatal("FetchLatest 在等待网络时仍持有 fetchMu")
+	}
+	close(release)
+	if err := <-result; err == nil {
+		t.Fatal("渠道失败应返回错误")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("上游调用次数 = %d, want 1", got)
+	}
+
+	// 失败结果已缓存：紧接着的非 force 调用不再外呼。
+	if _, err := FetchLatest(lookup, false); err == nil {
+		t.Fatal("缓存失败结果应继续返回错误")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("失败缓存未生效：上游调用次数 = %d, want 1", got)
+	}
+	// force 绕过失败缓存重新外呼；此时服务器立刻返回 500。
+	if _, err := FetchLatest(lookup, true); err == nil {
+		t.Fatal("force 重试应返回错误")
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("force 应重新外呼：上游调用次数 = %d, want 2", got)
+	}
+}
+
+// /api/version/check 使用的 Check 逻辑必须尊重 update_channel 固定单一渠道。
+func TestCheckWithLookupHonorsUpdateChannel(t *testing.T) {
+	origIdent, origApp, origClient := version.Ident, version.AppName, checkClient
+	t.Cleanup(func() { version.Ident, version.AppName, checkClient = origIdent, origApp, origClient })
+	t.Setenv("UPDATE_REPO", "")
+	t.Setenv("UPDATE_CHECK_URL", "")
+	t.Setenv("UPDATE_SOURCES", "")
+	version.Ident = version.Identity{Name: "techfunway-widgets", UpdateRepo: "acme/widgets"}
+	version.AppName = "techfunway-widgets"
+
+	var gotURL string
+	checkClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		gotURL = req.URL.String()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"tag_name":"v2.0.0"}`)),
+		}, nil
+	})}
+	InvalidateFetchCache()
+	t.Cleanup(InvalidateFetchCache)
+	lookup := func(key string) (string, error) {
+		if key == "update_channel" {
+			return "github", nil
+		}
+		return "", os.ErrNotExist
+	}
+	info := CheckWithLookup("v1.0.0", lookup)
+	if !info.HasUpdate || info.Latest != "v2.0.0" {
+		t.Fatalf("CheckWithLookup = %+v", info)
+	}
+	if !strings.HasPrefix(gotURL, "https://api.github.com/repos/acme/widgets/releases/latest") {
+		t.Fatalf("update_channel=github 应只请求 github，实际 %q", gotURL)
+	}
+	if strings.Contains(gotURL, "gitee.com") {
+		t.Fatalf("update_channel=github 不应请求 gitee: %q", gotURL)
 	}
 }

@@ -154,9 +154,15 @@ func Migrate(db *gorm.DB) error {
 }
 
 // syncDisplayMetadata 把代码里的展示元数据同步到已存在的行，值一律不动。
-// 只写真正变化的字段：Migrate 每次启动都跑，无差别 Updates 会让 updated_at 天天变。
+// 仅当配置类型变化时，才尝试把旧值按新类型重新规范化（不兼容则回落默认值）；
+// 其余情况下管理员改过的值一律不动。只写真正变化的字段：Migrate 每次启动都跑，
+// 无差别 Updates 会让 updated_at 天天变。
 func syncDisplayMetadata(db *gorm.DB, existing *Entity, d Def) error {
-	updates := make(map[string]interface{}, 4)
+	optsRaw, err := marshalOptions(d.ResolvedOptions())
+	if err != nil {
+		return fmt.Errorf("businessconfig: 配置 %q options 序列化失败: %w", d.Key, err)
+	}
+	updates := make(map[string]interface{}, 8)
 	if existing.Name != d.Name {
 		updates["name"] = d.Name
 	}
@@ -168,6 +174,29 @@ func syncDisplayMetadata(db *gorm.DB, existing *Entity, d Def) error {
 	}
 	if existing.Description != d.Description {
 		updates["description"] = d.Description
+	}
+	if existing.System != d.System {
+		updates["system"] = d.System
+	}
+	if existing.Enabled != d.Enabled {
+		updates["enabled"] = d.Enabled
+	}
+	if existing.Options != optsRaw {
+		updates["options"] = optsRaw
+	}
+	if existing.Type != string(d.Type) {
+		updates["type"] = string(d.Type)
+		// 类型变更时旧值可能无法按新类型解析：能兼容就规范化保留，否则回落新默认值。
+		canonical, verr := NormalizeDefault(d.Key, string(d.Type), []byte(optsRaw), existing.Value)
+		if verr != nil {
+			canonical, verr = NormalizeDefault(d.Key, string(d.Type), []byte(optsRaw), d.DefaultValue())
+			if verr != nil {
+				return fmt.Errorf("businessconfig: 配置 %q 类型变更后默认值非法: %w", d.Key, verr)
+			}
+		}
+		if existing.Value != canonical {
+			updates["value"] = canonical
+		}
 	}
 	if len(updates) == 0 {
 		return nil

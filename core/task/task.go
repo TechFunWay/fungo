@@ -223,28 +223,40 @@ func (m *Manager) Enqueue(userID, spaceID uint, kind, title string, payload inte
 
 // Cancel 取消当前用户的任务：待执行直接标记取消，执行中通知 handler。
 func (m *Manager) Cancel(userID, taskID uint) error {
-	var t Task
-	if err := m.db.Where("id = ? AND user_id = ?", taskID, userID).First(&t).Error; err != nil {
-		return err
-	}
-	switch t.Status {
-	case StatusPending:
-		return m.updateResult(taskID, map[string]interface{}{
-			"status": StatusCanceled, "message": "已取消", "finished_at": time.Now(),
-		})
-	case StatusRunning:
-		m.runMu.Lock()
-		cancel := m.running[taskID]
-		m.runMu.Unlock()
-		if cancel != nil {
-			cancel()
+	for attempt := 0; attempt < 3; attempt++ {
+		var t Task
+		if err := m.db.Where("id = ? AND user_id = ?", taskID, userID).First(&t).Error; err != nil {
+			return err
 		}
-		return m.updateResult(taskID, map[string]interface{}{
-			"status": StatusCanceled, "message": "已取消", "finished_at": time.Now(),
-		})
-	default:
-		return fmt.Errorf("任务已结束，不能取消")
+		switch t.Status {
+		case StatusPending, StatusRunning:
+			// 按读到的原状态做条件更新，避免把并发中刚变成 running 的任务
+			// 直接改 canceled 却没通知 handler context。
+			res := m.db.Model(&Task{}).
+				Where("id = ? AND user_id = ? AND status = ?", taskID, userID, t.Status).
+				Updates(map[string]interface{}{
+					"status": StatusCanceled, "message": "已取消", "finished_at": time.Now(),
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				continue
+			}
+			// worker 在认领前就已把 cancel 注册进 running（见 runOne），
+			// 因此只要这次条件更新命中，就能拿到对应的 cancel 并终止 handler。
+			m.runMu.Lock()
+			cancel := m.running[taskID]
+			m.runMu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			return nil
+		default:
+			return fmt.Errorf("任务已结束，不能取消")
+		}
 	}
+	return fmt.Errorf("任务状态变化过快，请稍后重试")
 }
 
 func (m *Manager) runOne(id uint) {
@@ -255,6 +267,23 @@ func (m *Manager) runOne(id uint) {
 	if t.Status != StatusPending {
 		return
 	}
+	// 先创建 ctx 并登记 cancel，再原子认领状态：保证任何时刻 status=running
+	// 的任务都能被 Cancel 找到 cancel 函数。
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.runMu.Lock()
+	if _, exists := m.running[id]; exists {
+		m.runMu.Unlock()
+		cancel()
+		return
+	}
+	m.running[id] = cancel
+	m.runMu.Unlock()
+	defer func() {
+		cancel()
+		m.runMu.Lock()
+		delete(m.running, id)
+		m.runMu.Unlock()
+	}()
 	// 原子认领，避免取消与 worker 同时改状态。
 	now := time.Now()
 	res := m.db.Model(&Task{}).
@@ -264,6 +293,11 @@ func (m *Manager) runOne(id uint) {
 		return
 	}
 	if err := m.db.First(&t, id).Error; err != nil {
+		return
+	}
+	if ctx.Err() != nil {
+		// 认领前后被取消（或服务正在停止），不再执行 handler。
+		m.finish(id, StatusFailed, "服务停止或已取消，任务未执行")
 		return
 	}
 	handler, ok := lookupHandler(t.Kind)
@@ -276,17 +310,6 @@ func (m *Manager) runOne(id uint) {
 		m.finish(id, StatusFailed, "创建任务目录失败")
 		return
 	}
-	ctx, cancel := context.WithCancel(m.ctx)
-	defer cancel()
-	m.runMu.Lock()
-	m.running[id] = cancel
-	m.runMu.Unlock()
-	defer func() {
-		m.runMu.Lock()
-		delete(m.running, id)
-		m.runMu.Unlock()
-	}()
-
 	run := &Run{Task: &t, DB: m.db, Dir: dir, Payload: []byte(t.Payload), m: m}
 	err := func() (err error) {
 		defer func() {

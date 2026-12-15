@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TechFunWay/fungo/core/model"
+
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -19,6 +21,20 @@ func icalTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("migrate: %v", err)
 	}
 	return db
+}
+
+// 令牌表必须固定命名并登记进 core/model，避免默认复数 tokens 与别的模块撞表。
+func TestTokenTableNameAndModelRegistration(t *testing.T) {
+	if got := (Token{}).TableName(); got != "ical_tokens" {
+		t.Fatalf("TableName = %q, want ical_tokens", got)
+	}
+	spec, ok := model.ByTable("ical_tokens")
+	if !ok || spec.Owner != "ical" || spec.Bundle != model.BundleAdvisory {
+		t.Fatalf("model registry = %+v, ok=%v", spec, ok)
+	}
+	if !icalTestDB(t).Migrator().HasTable("ical_tokens") {
+		t.Fatal("ical_tokens 表未建立")
+	}
 }
 
 func TestRenderStructure(t *testing.T) {

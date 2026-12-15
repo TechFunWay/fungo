@@ -27,7 +27,10 @@ func TestSubscribeAndPublish(t *testing.T) {
 
 func TestTopicValidation(t *testing.T) {
 	bus := New()
-	for _, bad := range []string{"", "chore", "chore.done", "Chore.x.y", "chore.x.y.z"} {
+	for _, bad := range []string{
+		"", "chore", "chore.done", "Chore.x.y", "chore.x.y.z",
+		"chore..done", ".chore.done", "chore.done.", "chore.done ",
+	} {
 		func() {
 			defer func() {
 				if recover() == nil {

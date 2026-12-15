@@ -165,3 +165,26 @@ test("unwrapFetchResponse 从 Response 上读 status / content-type / 正文", a
   assert.equal(resolved.ok, false);
   assert.match(resolved.message, /页面而不是数据/);
 });
+
+test("code 为 null / 空串 / 布尔时不能按 Number 当成功码 0", () => {
+  for (const code of [null, "", false]) {
+    const result = json(200, { code, message: "服务端异常" });
+    assert.equal(result.ok, false, "code=" + JSON.stringify(code));
+    assert.notEqual(result.code, 0);
+  }
+  // 缺 code 的裸对象也不是成功
+  assert.equal(json(200, { data: { id: 1 } }).ok, false);
+  // 合法数字与纯数字字符串仍然可用
+  assert.equal(json(200, { code: 0, data: 1 }).ok, true);
+  assert.equal(json(200, { code: "0", data: 1 }).ok, true);
+});
+
+test("合法 JSON 数据里包含 <html> 片段时仍判成功，不按 HTML 回落处理", () => {
+  const result = json(200, { code: 0, data: { snippet: "<html><body>hi</body></html>" } });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data, { snippet: "<html><body>hi</body></html>" });
+  // 前面带 HTML 注释的页面仍能识别
+  const commented = resolveApiResponse({ status: 200, bodyText: "<!-- guard --><html><body>x</body></html>" });
+  assert.equal(commented.ok, false);
+  assert.match(commented.message, /页面而不是数据/);
+});

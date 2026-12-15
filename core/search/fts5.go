@@ -59,6 +59,14 @@ func FTS5CreateSQL(base, fts string, columns []string) []string {
 	if base == "" || fts == "" || len(columns) == 0 {
 		return nil
 	}
+	if !isIdent(base) || !isIdent(fts) {
+		return nil
+	}
+	for _, c := range columns {
+		if !isIdent(c) {
+			return nil
+		}
+	}
 	const q = "'"
 	colDefs := make([]string, 0, len(columns))
 	colNames := make([]string, 0, len(columns))
@@ -78,8 +86,11 @@ func FTS5CreateSQL(base, fts string, columns []string) []string {
 		fmt.Sprintf("CREATE TRIGGER IF NOT EXISTS %s_ad AFTER DELETE ON %s BEGIN INSERT INTO %s(%s, rowid, %s) VALUES(%sdelete%s, old.id, %s); END;",
 			fts, base, fts, fts, strings.Join(colNames, ", "), q, q, strings.Join(oldVals, ", ")),
 		// UPDATE 必须拆成「删旧行索引 + 插新行索引」两段（external content 表没有自动同步）。
-		fmt.Sprintf("CREATE TRIGGER IF NOT EXISTS %s_au AFTER UPDATE ON %s BEGIN DELETE FROM %s WHERE rowid=old.id; INSERT INTO %s(rowid, %s) VALUES (new.id, %s); END;",
-			fts, base, fts, fts, strings.Join(colNames, ", "), strings.Join(newVals, ", ")),
+		// 删旧行必须用 FTS5 的 'delete' 命令并带上 old 列值：UPDATE 触发器中 content 表
+		// 已经是新值，普通 DELETE FROM 虚表既可能被拒（unsafe use of virtual table），
+		// 也可能按新值操作导致旧词留在倒排索引里。
+		fmt.Sprintf("CREATE TRIGGER IF NOT EXISTS %s_au AFTER UPDATE ON %s BEGIN INSERT INTO %s(%s, rowid, %s) VALUES (%sdelete%s, old.id, %s); INSERT INTO %s(rowid, %s) VALUES (new.id, %s); END;",
+			fts, base, fts, fts, strings.Join(colNames, ", "), q, q, strings.Join(oldVals, ", "), fts, strings.Join(colNames, ", "), strings.Join(newVals, ", ")),
 		fmt.Sprintf("INSERT INTO %s(%s) VALUES(%srebuild%s);", fts, fts, q, q),
 	}
 }
@@ -226,8 +237,10 @@ func (b *fts5Backend) Search(ctx context.Context, q Request, t *TableSearcher, t
 		base = t.spec.Visible(base, q)
 	}
 	var data []map[string]interface{}
-	res := base.Select(selectColumns(table, t.spec.ID, t.spec.Columns)).
-		Where(qualified(table, t.spec.ID)+" IN ?", ids).
+	// FTS5 只跑 SQLite，标识符用 SQLite 的双引号口径。
+	const driver = "sqlite"
+	res := base.Select(selectColumns(table, t.spec.ID, t.spec.Columns, driver)).
+		Where(qualified(table, t.spec.ID, driver)+" IN ?", ids).
 		Find(&data)
 	if res.Error != nil {
 		return nil, fmt.Errorf("search: 源 %s/%s 的 fts5 取回查询失败: %w", t.spec.Module, t.spec.Kind, res.Error)

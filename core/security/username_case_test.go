@@ -16,8 +16,9 @@ func TestForgotLookupCaseConsistent(t *testing.T) {
 	if (errA == nil) != (errB == nil) || (errA == nil) != (errC == nil) {
 		t.Fatalf("大小写/空格改变了查询结论: %v / %v / %v", errA, errB, errC)
 	}
-	// 未命中路径也要一致：不存在的大小写组合应同样报错。
-	if _, err := GetSecurityQuestionsByUsername(db, "ghost-9"); err == nil {
-		t.Fatal("不存在的用户应报错")
+	// 未命中路径同样返回统一空结果（不暴露账号是否存在）。
+	miss, err := GetSecurityQuestionsByUsername(db, "ghost-9")
+	if err != nil || miss["has_questions"] != false {
+		t.Fatalf("不存在的用户应返回空结果: got %v err %v", miss, err)
 	}
 }

@@ -25,6 +25,10 @@ MOD=github.com/TechFunWay/fungo
 # 按记忆 fungo-library.md 的口径用 APPFORGE_LOCAL=<fungo 目录> 生成本地 replace，
 # 不要提交 replace，发版时改回正式版本号。
 LIB_VERSION="${LIB_VERSION:-v0.0.6}"
+# 当前模板已改用 core/ 布局（并依赖 core/daemon、core/businessconfig、preset/standard），
+# 这些能力从 v0.0.7 起才有；v0.0.6 及之前仍是 kit/ 旧布局，按旧版本号生成会在
+# go mod tidy / go build 阶段失败。发 v0.0.7 后把 LIB_VERSION 同步到 >= 这里即可放行。
+TEMPLATE_MIN_LIB_VERSION="v0.0.7"
 
 if [[ $# -lt 2 ]]; then
   echo "用法: $0 仓库名 显示名 [默认端口|-] [生成目录]" >&2
@@ -44,6 +48,24 @@ PORT_TABLE="$PARENT_DIR/.agents/apps/INDEX.md"
 
 # port_used <端口>：家族端口表里是否已有这一行。
 port_used() { [[ -f "$PORT_TABLE" ]] && grep -qE "^\| *$1 *\|" "$PORT_TABLE"; }
+
+# version_ge <a> <b>：比较 vX.Y.Z（忽略预发布后缀），a >= b 返回 0。
+version_ge() {
+	local a=${1#v} b=${2#v}
+	a=${a%%-*}; b=${b%%-*}
+	local IFS=.
+	local -a av=($a) bv=($b)
+	local i x y
+	for i in 0 1 2; do
+		x=${av[i]:-0}; y=${bv[i]:-0}
+		x=${x%%[!0-9]*}; y=${y%%[!0-9]*}
+		[[ -n $x ]] || x=0
+		[[ -n $y ]] || y=0
+		if ((10#$x > 10#$y)); then return 0; fi
+		if ((10#$x < 10#$y)); then return 1; fi
+	done
+	return 0
+}
 
 # pick_free_port：从 8915 起找第一个未被家族表占用的端口。默认端口以前硬编码 8915，
 # points-hub 一占用就得改脚手架、连回归测试一起红；改成查表自取之后，家族再加应用
@@ -82,6 +104,24 @@ if [[ $DEFAULT_PICKED != 1 && -z ${FORCE_PORT:-} ]] && port_used "$PORT"; then
 	echo "端口 ${PORT} 已在父仓库端口家族表里登记：$(grep -m1 -E "^\| *${PORT} *\|" "$PORT_TABLE")" >&2
 	echo "换一个未占用端口，或确认要复用时用 FORCE_PORT=1 重跑。" >&2
 	exit 1
+fi
+
+# 底座版本门禁：未指本地底座（APPFORGE_LOCAL）时，钉死的 LIB_VERSION 必须满足模板最低要求，
+# 否则生成后 go mod tidy/build 才发现缺包，现场已经落了一堆文件。
+if [[ -z "${APPFORGE_LOCAL:-}" ]]; then
+	if [[ ! $LIB_VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-].*)?$ ]]; then
+		echo "LIB_VERSION 必须是形如 v0.0.7 的版本号（当前：${LIB_VERSION}）" >&2
+		exit 1
+	fi
+	if ! version_ge "$LIB_VERSION" "$TEMPLATE_MIN_LIB_VERSION"; then
+		cat >&2 <<EOF
+错误：当前脚手架模板需要 fungo ${TEMPLATE_MIN_LIB_VERSION} 及以上（core/ 布局），但 LIB_VERSION=${LIB_VERSION} 是旧版。
+直接生成会在自检的 go mod tidy/build 阶段失败。两种做法：
+  1. 用本地未发版底座源码生成：APPFORGE_LOCAL=/path/to/fungo $0 ...（开发期保留 go.mod replace，提交前按注释换成正式版本号）；
+  2. 等 ${TEMPLATE_MIN_LIB_VERSION} 发布后，把 scripts/new-app.sh 里的 LIB_VERSION 同步到该版本号再生成。
+EOF
+		exit 1
+	fi
 fi
 
 PKG=${NAME//-/}
@@ -207,11 +247,17 @@ mkdir -p "$OUT/scripts/platform"
 for pair in "setup.sh:setup" "start.sh:start --open" "stop.sh:stop" "restart.sh:restart" "status.sh:status"; do
   platform_file="${pair%%:*}"
   platform_sub="${pair#*:}"
-  sed -e "s|@NAME@|$NAME|g" -e "s|@SUB@|$platform_sub|g" > "$OUT/scripts/platform/$platform_file" <<'PLATFORMSH'
+sed -e "s|@NAME@|$NAME|g" -e "s|@SUB@|$platform_sub|g" > "$OUT/scripts/platform/$platform_file" <<'PLATFORMSH'
 #!/usr/bin/env bash
 # 交互式 setup 与后台守护入口（父仓库技能 app-setup）。子命令的实现全在底座 core/daemon 里。
 set -euo pipefail
-cd "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/.."
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# 仓库里脚本住在 scripts/platform/，应用根在上两级；发布包把脚本平铺在二进制旁，根就是脚本目录。
+case "$SCRIPT_DIR" in
+  */scripts/platform) ROOT_DIR="${SCRIPT_DIR%/scripts/platform}" ;;
+  *) ROOT_DIR="$SCRIPT_DIR" ;;
+esac
+cd "$ROOT_DIR"
 BIN="./@NAME@"
 [ -x "$BIN" ] || BIN="./tmp/@NAME@"
 if [ ! -x "$BIN" ]; then echo "找不到 @NAME@ 可执行文件，先跑 make build" >&2; exit 1; fi
@@ -539,6 +585,26 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# 校验和必须在每次追加产物后重算，避免 build-all 先生成、后续 fpk/docker 产物漏进 SHA256SUMS。
+update_sha256sums() {
+  local dir="$1"
+  local tool=""
+  if command -v sha256sum >/dev/null 2>&1; then tool="sha256sum"
+  elif command -v shasum >/dev/null 2>&1; then tool="shasum -a 256"
+  else echo "错误：找不到 sha256sum 或 shasum，无法生成 SHA256SUMS" >&2; return 1; fi
+  local -a files=()
+  local f base count=0
+  for f in "$dir"/*; do
+    [ -f "$f" ] || continue
+    base="${f##*/}"
+    [ "$base" = "SHA256SUMS" ] && continue
+    files+=("$base")
+    count=$((count + 1))
+  done
+  [ "$count" -gt 0 ] || return 0
+  ( cd "$dir" && $tool "${files[@]}" > SHA256SUMS )
+}
+
 # CI / DSH 环境可能把 HOME 指到不可写目录，编译缓存显式落到仓库内。
 export GOCACHE="${GOCACHE:-$ROOT_DIR/tmp/gocache}"
 mkdir -p "$GOCACHE"
@@ -635,7 +701,7 @@ cp CHANGELOG.md "${BUILD_DIR}/CHANGELOG.md"
 if [ -f scripts/RELEASE-README.txt ]; then
   cp scripts/RELEASE-README.txt "${BUILD_DIR}/"
 fi
-( cd "$BUILD_DIR" && shasum -a 256 *.tar.gz *.zip *.fpk > SHA256SUMS 2>/dev/null || true )
+update_sha256sums "$BUILD_DIR"
 
 echo "==> 三平台产物完成：${BUILD_DIR}/"
 ls -lh "$BUILD_DIR"
@@ -651,6 +717,26 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
+
+# 校验和必须在每次追加产物后重算，避免 build-all 先生成、后续 fpk/docker 产物漏进 SHA256SUMS。
+update_sha256sums() {
+  local dir="$1"
+  local tool=""
+  if command -v sha256sum >/dev/null 2>&1; then tool="sha256sum"
+  elif command -v shasum >/dev/null 2>&1; then tool="shasum -a 256"
+  else echo "错误：找不到 sha256sum 或 shasum，无法生成 SHA256SUMS" >&2; return 1; fi
+  local -a files=()
+  local f base count=0
+  for f in "$dir"/*; do
+    [ -f "$f" ] || continue
+    base="${f##*/}"
+    [ "$base" = "SHA256SUMS" ] && continue
+    files+=("$base")
+    count=$((count + 1))
+  done
+  [ "$count" -gt 0 ] || return 0
+  ( cd "$dir" && $tool "${files[@]}" > SHA256SUMS )
+}
 
 IMAGE="techfunways/@NAME@"
 BUILDER="techfunway-@NAME@-multiarch"
@@ -674,6 +760,8 @@ docker buildx build \
   --output "type=oci,dest=${OUTPUT_FILE}" \
   .
 
+update_sha256sums "$OUTPUT_DIR"
+
 echo "==> 镜像归档：${OUTPUT_FILE}"
 echo "推 Docker Hub：.agents/skills/app-release/scripts/push-dockerhub.sh @NAME@ ${VERSION} ${OUTPUT_FILE}"
 BUILDDOCKER
@@ -691,11 +779,40 @@ cd "$ROOT_DIR"
 export GOCACHE="${GOCACHE:-$ROOT_DIR/tmp/gocache}"
 mkdir -p "$GOCACHE"
 
+# 校验和必须在每次追加产物后重算，避免 build-all 先生成、后续 fpk/docker 产物漏进 SHA256SUMS。
+update_sha256sums() {
+  local dir="$1"
+  local tool=""
+  if command -v sha256sum >/dev/null 2>&1; then tool="sha256sum"
+  elif command -v shasum >/dev/null 2>&1; then tool="shasum -a 256"
+  else echo "错误：找不到 sha256sum 或 shasum，无法生成 SHA256SUMS" >&2; return 1; fi
+  local -a files=()
+  local f base count=0
+  for f in "$dir"/*; do
+    [ -f "$f" ] || continue
+    base="${f##*/}"
+    [ "$base" = "SHA256SUMS" ] && continue
+    files+=("$base")
+    count=$((count + 1))
+  done
+  [ "$count" -gt 0 ] || return 0
+  ( cd "$dir" && $tool "${files[@]}" > SHA256SUMS )
+}
+
 fnpack_build() {
-  if ! fnpack cert --help >/dev/null 2>&1; then fnpack build; return; fi
+  command -v fnpack >/dev/null 2>&1 || { echo "错误：未找到 fnpack 命令（需要 1.3.3+）" >&2; return 1; }
+  if ! fnpack cert --help >/dev/null 2>&1; then
+    echo "错误：fnpack 缺少 cert 子命令（需要 fnpack 1.3.3+），不产出无法签名的包" >&2
+    return 1
+  fi
   if fnpack cert status 2>&1 | grep -qi "not configured"; then
-    echo "⚠️  未导入飞牛开发者证书，改用 --nosign 打调试包（此包不能提交上架）" >&2
-    fnpack build --nosign
+    if [ "${FNPACK_ALLOW_UNSIGNED:-}" = "1" ]; then
+      echo "⚠️  未导入飞牛开发者证书，按 FNPACK_ALLOW_UNSIGNED=1 产出 --nosign 调试包（此包不能提交上架）" >&2
+      fnpack build --nosign
+    else
+      echo "错误：未导入飞牛开发者证书，拒绝产出未签名包；本地调试请显式设 FNPACK_ALLOW_UNSIGNED=1" >&2
+      return 1
+    fi
   else
     fnpack build
   fi
@@ -776,9 +893,11 @@ build_one() {
 case "${TARGETS}" in
   amd64|x86) build_one amd64 x86 x86_64-linux-musl x86 ;;
   arm64)     build_one arm64 arm64 aarch64-linux-musl arm ;;
-  both)      build_one amd64 x86 x86_64-linux-musl x86 && build_one arm64 arm64 aarch64-linux-musl arm ;;
+  both)      build_one amd64 x86 x86_64-linux-musl x86; build_one arm64 arm64 aarch64-linux-musl arm ;;
   *) echo "用法: $0 [amd64|arm64|both]" >&2; exit 1 ;;
 esac
+
+update_sha256sums "$BUILD_DIR"
 
 rm -rf tmp/fnos-direct-web tmp/fnos-gateway-web
 echo "==> 飞牛包完成：" && ls -lh "${BUILD_DIR}"/*.fpk

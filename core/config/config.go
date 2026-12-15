@@ -63,6 +63,19 @@ type Config struct {
 var C Config
 
 func Parse() Config {
+	cfg, err := ParseWithError()
+	if err != nil {
+		// 保持 Parse() 签名不变（调用方众多），同时把配置错误明确记录到 stderr；
+		// 需要程序化处理错误的调用方可改用 ParseWithError。
+		fmt.Fprintf(os.Stderr, "配置错误: %v\n", err)
+	}
+	return cfg
+}
+
+// ParseWithError 与 Parse 相同，但把非法环境变量、目录创建失败等配置错误返回给调用方。
+// Parse 仍是兼容入口（记录错误后继续返回解析结果）。
+func ParseWithError() (Config, error) {
+	var errs []string
 	flag.IntVar(&C.Port, "port", version.Ident.Port(), "服务监听端口（环境变量 PORT）")
 	flag.StringVar(&C.Host, "host", "0.0.0.0", "监听地址：0.0.0.0 全部网卡，127.0.0.1 只允许本机（环境变量 HOST）")
 	flag.StringVar(&C.DataDir, "data-dir", "./data", "数据目录：数据库、上传文件、日志（环境变量 DATA_DIR）")
@@ -110,14 +123,10 @@ func Parse() Config {
 		C.ShowHelp = true
 	}
 	if C.ShowHelp || C.ShowVersion {
-		return C
+		return C, nil
 	}
 
-	if v := os.Getenv("PORT"); v != "" {
-		if i, err := strconv.Atoi(v); err == nil {
-			C.Port = i
-		}
-	}
+	applyIntEnv("PORT", &C.Port, &errs)
 	if v := strings.TrimSpace(os.Getenv("HOST")); v != "" {
 		C.Host = v
 	}
@@ -144,27 +153,15 @@ func Parse() Config {
 	if v := strings.TrimSpace(os.Getenv("UPLOAD_PROFILE")); v != "" {
 		C.UploadProfile = v
 	}
-	if v := os.Getenv("UPLOAD_MAX_MB"); v != "" {
-		if i, err := strconv.Atoi(v); err == nil {
-			C.UploadMaxMB = i
-		}
-	}
+	applyIntEnv("UPLOAD_MAX_MB", &C.UploadMaxMB, &errs)
 	if v := os.Getenv("ENV"); v != "" {
 		C.LogMode = v
 	}
-	if v := os.Getenv("RATE_LIMIT"); v != "" {
-		if i, err := strconv.Atoi(v); err == nil {
-			C.RateLimit = i
-		}
-	}
+	applyIntEnv("RATE_LIMIT", &C.RateLimit, &errs)
 	if v := os.Getenv("CORS_ORIGIN"); v != "" {
 		C.CORSOrigin = v
 	}
-	if v := os.Getenv("LOG_RETENTION_DAYS"); v != "" {
-		if i, err := strconv.Atoi(v); err == nil {
-			C.LogRetentionDays = i
-		}
-	}
+	applyIntEnv("LOG_RETENTION_DAYS", &C.LogRetentionDays, &errs)
 	if v := os.Getenv("LOG_CONSOLE"); v != "" {
 		C.LogConsole = v == "true" || v == "1"
 	}
@@ -194,13 +191,51 @@ func Parse() Config {
 		}
 	}
 
-	os.MkdirAll(C.DataDir, 0755)
-	os.MkdirAll(filepath.Join(C.DataDir, "db"), 0755)
-	os.MkdirAll(filepath.Join(C.DataDir, "logs"), 0755)
-	os.MkdirAll(filepath.Join(C.DataDir, "uploads"), 0755)
-	os.MkdirAll(C.UploadDir, 0755)
+	if err := ensureDataDirs(C); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if len(errs) > 0 {
+		return C, fmt.Errorf("%s", strings.Join(errs, "；"))
+	}
+	return C, nil
+}
 
-	return C
+// applyIntEnv 读取整数环境变量；非法值记入 errs 而不静默退回默认值。
+func applyIntEnv(name string, target *int, errs *[]string) {
+	v := os.Getenv(name)
+	if v == "" {
+		return
+	}
+	i, err := strconv.Atoi(v)
+	if err != nil {
+		*errs = append(*errs, fmt.Sprintf("环境变量 %s=%q 不是合法整数", name, v))
+		return
+	}
+	*target = i
+}
+
+// ensureDataDirs 创建数据目录并返回全部错误，避免目录创建失败被静默忽略。
+func ensureDataDirs(c Config) error {
+	dirs := []string{
+		c.DataDir,
+		filepath.Join(c.DataDir, "db"),
+		filepath.Join(c.DataDir, "logs"),
+		filepath.Join(c.DataDir, "uploads"),
+		c.UploadDir,
+	}
+	var errs []string
+	for _, dir := range dirs {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			errs = append(errs, fmt.Sprintf("创建目录 %s 失败: %v", dir, err))
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "；"))
+	}
+	return nil
 }
 
 // DualEntry 判断当前是否处于飞牛双入口形态：网关 socket 与直连 TCP 各用一套
@@ -286,6 +321,10 @@ func PrintHelp() {
         （默认 "0.0.0.0"，环境变量 HOST；对应交互式 setup 的「监听地址」一项）
   -data-dir string
         数据目录，存放数据库、上传文件与日志（默认 "./data"，环境变量 DATA_DIR）
+  -db-driver string
+        数据库驱动：sqlite（默认）/ mysql / postgres（环境变量 DB_DRIVER）
+  -db-dsn string
+        服务型库的完整连接串（环境变量 DB_DSN）
   -web-dir string
         直连端口版前端静态文件目录（默认 "./"，环境变量 WEB_DIR）
         未显式指定时按 "." → ./www → ./ui → ./static/dist 探测含 index.html 的目录
@@ -294,6 +333,10 @@ func PrintHelp() {
         与 -web-dir 不同时启用双入口：直连端口只服务本目录与 /api/*，网关只服务本目录与 <前缀>/api/*
   -upload-dir string
         上传文件目录（默认 "<data-dir>/uploads"）
+  -upload-profile string
+        上传档位：image（默认）/ document / all（环境变量 UPLOAD_PROFILE）
+  -upload-max-mb int
+        单个上传文件大小上限（MB，默认 20）（环境变量 UPLOAD_MAX_MB）
   -logmode string
         日志模式：release 或 debug（默认 "release"，环境变量 ENV）
   -rate-limit int
@@ -322,8 +365,9 @@ func PrintHelp() {
         显示本帮助
 
 环境变量:
-  HOST、PORT、DATA_DIR、DB_PATH、ENV、WEB_DIR、GATEWAY_WEB_DIR、RATE_LIMIT、CORS_ORIGIN、
-  LOG_RETENTION_DAYS、LOG_CONSOLE、DEVICE_TYPE、DISABLE_STATS
+  HOST、PORT、DATA_DIR、DB_PATH、DB_DRIVER、DB_DSN、ENV、WEB_DIR、GATEWAY_WEB_DIR、
+  UPLOAD_PROFILE、UPLOAD_MAX_MB、RATE_LIMIT、CORS_ORIGIN、LOG_RETENTION_DAYS、
+  LOG_CONSOLE、DEVICE_TYPE、DISABLE_STATS
   环境变量的优先级高于启动参数。
 
 示例:

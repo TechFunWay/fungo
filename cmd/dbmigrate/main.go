@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/TechFunWay/fungo/core/dbdriver"
+	"github.com/TechFunWay/fungo/core/feature"
 	"github.com/TechFunWay/fungo/core/migrate"
 
 	_ "github.com/TechFunWay/fungo/core/dbdriver/drvmysql"
@@ -57,6 +58,9 @@ func run(fromDriver, fromDSN, fromPath, toDriver, toDSN string, dryRun, prepare,
 	if strings.EqualFold(toDriver, "sqlite") {
 		return errors.New("目标不能是 sqlite：文件库之间走数据备份/恢复，不用本工具")
 	}
+	// 可插拔件的 Models 钩子（authz_templates、业务配置表等）不会在包 init 自动
+	// 登记，必须在这里跑一遍，-prepare 的 AutoMigrate 才能建齐底座表。
+	feature.RunModels()
 	src, err := openDB(fromDriver, fromDSN, fromPath)
 	if err != nil {
 		return fmt.Errorf("源库: %w", err)

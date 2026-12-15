@@ -237,7 +237,7 @@ func fillOrgCaps(db *gorm.DB, view *CurrentSpace, userID uint, superAdmin bool) 
 	view.DepartmentID = eff.DepartmentID
 	view.PositionID = eff.PositionID
 	if superAdmin {
-		view.Role = eff.Role
+		view.Role = RoleAdmin
 	}
 	return nil
 }

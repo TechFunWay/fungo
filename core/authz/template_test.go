@@ -343,6 +343,9 @@ func TestTemplateFromPermissionsClone(t *testing.T) {
 	if _, err := m.TemplateFromPermissions("坏数据{{{"); !errors.Is(err, ErrTemplateInvalid) {
 		t.Fatalf("脏数据克隆应报 ErrTemplateInvalid：%v", err)
 	}
+	if _, err := m.TemplateFromPermissions("null"); !errors.Is(err, ErrTemplateInvalid) {
+		t.Fatalf("null 不是合法勾选数组，克隆应报 ErrTemplateInvalid：%v", err)
+	}
 }
 
 func TestRegisterTemplateFromPermissionsErrors(t *testing.T) {

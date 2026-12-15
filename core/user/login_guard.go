@@ -115,6 +115,40 @@ func LoginWithGuard(db *gorm.DB, username, password, passwordMd5, jwtSecret, ip 
 	return nil, err
 }
 
+// BindFnOSAccountWithGuard 在飞牛绑定接口外层复用登录失败计数/锁定。
+// mode="bind" 会校验一个已有应用账号的用户名+密码，必须和 /auth/login 一样
+// 计入 login_attempts，否则攻击者可用 /auth/fnos/bind 绕过登录锁定猜密码。
+// 其余 mode（register）不涉及密码校验，直接转发。
+func BindFnOSAccountWithGuard(db *gorm.DB, identity FnOSIdentity, username, password, mode, jwtSecret, ip string) (map[string]interface{}, error) {
+	if mode != "bind" {
+		return BindFnOSAccount(db, identity, username, password, mode, jwtSecret)
+	}
+	normalized := NormalizeUsername(username)
+	ip = normalizeLoginIP(ip)
+	threshold, lockFor := loginLockSettings(db)
+	now := time.Now()
+	allowed, retryAfter, err := checkLoginAllowed(db, normalized, ip, now)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, &LoginLockedError{RetryAfter: retryAfter}
+	}
+	result, err := BindFnOSAccount(db, identity, username, password, mode, jwtSecret)
+	if err == nil {
+		if clearErr := clearLoginAttempts(db, normalized, ip); clearErr != nil {
+			logger.Warn("user: 清空飞牛绑定失败计数失败 user=%q ip=%s: %v", normalized, ip, clearErr)
+		}
+		return result, nil
+	}
+	if errors.Is(err, ErrInvalidCredentials) {
+		if recordErr := recordLoginFailure(db, normalized, ip, threshold, lockFor, now); recordErr != nil {
+			logger.Error("user: 记录飞牛绑定失败计数失败 user=%q ip=%s: %v", normalized, ip, recordErr)
+		}
+	}
+	return nil, err
+}
+
 func normalizeLoginIP(ip string) string {
 	ip = strings.TrimSpace(ip)
 	if ip == "" {

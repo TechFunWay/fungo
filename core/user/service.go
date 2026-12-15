@@ -42,6 +42,8 @@ var (
 	ErrUserDeleteBlocked = errors.New("该用户在应用中已有数据，不能删除；可改为禁用账号")
 	ErrFnOSNotBound      = errors.New("此飞牛 NAS 账号尚未绑定应用账号")
 	ErrFnOSAlreadyBound  = errors.New("此飞牛 NAS 账号已绑定其他应用账号")
+	ErrUsernameLength    = errors.New("用户名长度需在 2 到 32 之间")
+	ErrUsernameCharset   = errors.New("用户名只能包含字母、数字、下划线、连字符与点")
 )
 
 // FnOSIdentity is the trusted identity context added by the fnOS unified
@@ -105,10 +107,29 @@ func NormalizeUsername(s string) string {
 	return database.NormalizeUsername(s)
 }
 
+// ValidateUsername 是所有开户入口统一的用户名校验：先归一（去空白+小写），
+// 再校验非空、长度与列宽一致（2-32，User.Username 列宽 64 足够容纳）以及
+// 字符集白名单。返回归一后的用户名。
+func ValidateUsername(username string) (string, error) {
+	username = NormalizeUsername(username)
+	if len(username) < 2 || len(username) > 32 {
+		return "", ErrUsernameLength
+	}
+	for _, r := range username {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.') {
+			return "", ErrUsernameCharset
+		}
+	}
+	return username, nil
+}
+
 func Register(db *gorm.DB, username string, password string, jwtSecret string) (map[string]interface{}, error) {
 	var result map[string]interface{}
-	username = NormalizeUsername(username)
-	err := db.Transaction(func(tx *gorm.DB) error {
+	username, err := ValidateUsername(username)
+	if err != nil {
+		return nil, err
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
 		var userCount int64
 		if err := tx.Model(&database.User{}).Count(&userCount).Error; err != nil {
 			return err
@@ -161,6 +182,9 @@ func Register(db *gorm.DB, username string, password string, jwtSecret string) (
 			if isSuperAdminSlotViolation(err) {
 				return ErrSetupInProgress
 			}
+			if isUsernameUniqueViolation(err) {
+				return ErrUserExists
+			}
 			return err
 		}
 
@@ -199,6 +223,16 @@ func isSuperAdminSlotViolation(err error) bool {
 	return strings.Contains(message, "super_admin_slot") || strings.Contains(message, "idx_users_super_admin_slot")
 }
 
+// isUsernameUniqueViolation 判断错误是否来自 users.username 唯一索引。
+func isUsernameUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "users.username") ||
+		strings.Contains(message, "idx_users_username")
+}
+
 // Login 校验用户名密码并签发令牌。
 func Login(db *gorm.DB, username string, password string, passwordMd5 string, jwtSecret string) (map[string]interface{}, error) {
 	username = NormalizeUsername(username)
@@ -229,12 +263,17 @@ func Login(db *gorm.DB, username string, password string, passwordMd5 string, jw
 		}
 	}
 	if needsRehash {
-		hashedPassword, err := auth.HashPassword(password)
-		if err != nil {
-			return nil, err
-		}
-		if err := db.Model(&user).Update("password", hashedPassword).Error; err != nil {
-			return nil, err
+		if len(password) > 72 {
+			// bcrypt 上限 72 字节：存量超长密码验证通过后跳过升级，不能因此拒绝登录。
+			logger.Warn("user: 历史密码超过 72 字节，跳过 bcrypt 升级 user=%q", username)
+		} else {
+			hashedPassword, err := auth.HashPassword(password)
+			if err != nil {
+				return nil, err
+			}
+			if err := db.Model(&user).Update("password", hashedPassword).Error; err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -292,6 +331,11 @@ func LoginWithFnOS(db *gorm.DB, identity FnOSIdentity, jwtSecret string) (map[st
 // 由登录页给出可选的绑定/改名路径。
 func provisionFnOSAccount(db *gorm.DB, identity FnOSIdentity, jwtSecret string) (map[string]interface{}, error) {
 	identity.Username = NormalizeUsername(identity.Username)
+	username, err := ValidateUsername(identity.Username)
+	if err != nil {
+		return nil, err
+	}
+	identity.Username = username
 	var sameName int64
 	if err := db.Model(&database.User{}).Where("username = ?", identity.Username).Count(&sameName).Error; err != nil {
 		return nil, err
@@ -322,17 +366,28 @@ func provisionFnOSAccount(db *gorm.DB, identity FnOSIdentity, jwtSecret string) 
 		if userCount == 0 {
 			role = "admin"
 		}
+		var slot *int
+		if role == "admin" {
+			slot = superAdminSlot()
+		}
 		user := database.User{
-			Username:     identity.Username,
-			Password:     "",
-			Role:         role,
-			Status:       1,
-			APIKey:       auth.GenerateAPIKey(),
-			AuthVersion:  1,
-			FnOSUserID:   &identity.UserID,
-			FnOSUsername: identity.Username,
+			Username:       identity.Username,
+			Password:       "",
+			Role:           role,
+			Status:         1,
+			APIKey:         auth.GenerateAPIKey(),
+			AuthVersion:    1,
+			SuperAdminSlot: slot,
+			FnOSUserID:     &identity.UserID,
+			FnOSUsername:   identity.Username,
 		}
 		if err := tx.Create(&user).Error; err != nil {
+			if isSuperAdminSlotViolation(err) {
+				return ErrSetupInProgress
+			}
+			if isUsernameUniqueViolation(err) {
+				return ErrFnOSNotBound
+			}
 			return err
 		}
 		result, rerr = loginResult(tx, user, jwtSecret)
@@ -373,6 +428,13 @@ func BindFnOSAccount(db *gorm.DB, identity FnOSIdentity, username, password, mod
 	username = NormalizeUsername(username)
 	if identity.UserID == 0 || identity.Username == "" {
 		return nil, fmt.Errorf("飞牛登录信息无效")
+	}
+	if mode == "register" {
+		valid, err := ValidateUsername(username)
+		if err != nil {
+			return nil, err
+		}
+		username = valid
 	}
 
 	var result map[string]interface{}
@@ -422,25 +484,39 @@ func BindFnOSAccount(db *gorm.DB, identity FnOSIdentity, username, password, mod
 			if userCount == 0 {
 				role = "admin"
 			}
-			user = database.User{Username: username, Password: hashedPassword, Role: role, Status: 1, APIKey: auth.GenerateAPIKey(), AuthVersion: 1}
+			var slot *int
+			if role == "admin" {
+				slot = superAdminSlot()
+			}
+			user = database.User{Username: username, Password: hashedPassword, Role: role, Status: 1, APIKey: auth.GenerateAPIKey(), AuthVersion: 1, SuperAdminSlot: slot}
 			if err := tx.Create(&user).Error; err != nil {
+				if isSuperAdminSlotViolation(err) {
+					return ErrSetupInProgress
+				}
+				if isUsernameUniqueViolation(err) {
+					return ErrUserExists
+				}
 				return err
 			}
 		case "bind":
 			if err := tx.Where("username = ?", username).First(&user).Error; err != nil || user.Status != 1 {
-				return fmt.Errorf("用户名或密码错误")
+				return ErrInvalidCredentials
 			}
 			verified, needsRehash := verifyStoredPassword(user.Password, password, "")
 			if !verified {
-				return fmt.Errorf("用户名或密码错误")
+				return ErrInvalidCredentials
 			}
 			if needsRehash {
-				hashedPassword, err := auth.HashPassword(password)
-				if err != nil {
-					return err
-				}
-				if err := tx.Model(&user).Update("password", hashedPassword).Error; err != nil {
-					return err
+				if len(password) > 72 {
+					logger.Warn("user: 历史密码超过 72 字节，绑定流程跳过 bcrypt 升级 user=%q", username)
+				} else {
+					hashedPassword, err := auth.HashPassword(password)
+					if err != nil {
+						return err
+					}
+					if err := tx.Model(&user).Update("password", hashedPassword).Error; err != nil {
+						return err
+					}
 				}
 			}
 		default:
@@ -496,14 +572,9 @@ func loginResult(db *gorm.DB, user database.User, jwtSecret string) (map[string]
 // （Register 里已有账号才检查），管理员建号是管理面的合法操作，这里不走
 // Register。下一个维护者不要把它当成漏判。
 func CreateUserByAdmin(db *gorm.DB, username string) (database.User, string, error) {
-	username = NormalizeUsername(username)
-	if len(username) < 2 || len(username) > 32 {
-		return database.User{}, "", fmt.Errorf("用户名长度需在 2 到 32 之间")
-	}
-	for _, r := range username {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.') {
-			return database.User{}, "", fmt.Errorf("用户名只能包含字母、数字、下划线、连字符与点")
-		}
+	username, err := ValidateUsername(username)
+	if err != nil {
+		return database.User{}, "", err
 	}
 
 	initial := generateInitialPassword()
@@ -529,6 +600,9 @@ func CreateUserByAdmin(db *gorm.DB, username string) (database.User, string, err
 		return database.User{}, "", err
 	}
 	if err := db.Create(&user).Error; err != nil {
+		if isUsernameUniqueViolation(err) {
+			return database.User{}, "", ErrUserExists
+		}
 		return database.User{}, "", err
 	}
 	return user, initial, nil
@@ -590,6 +664,8 @@ func ChangePassword(db *gorm.DB, userID uint, oldPassword string, oldPasswordMd5
 	updates := map[string]interface{}{
 		"password":     hashedPassword,
 		"auth_version": nextVersion,
+		// 改密后旧的 API Key 也必须立即失效（与旧 JWT 一样吊销），否则曾泄露的 Key 仍可访问。
+		"api_key": auth.GenerateAPIKey(),
 	}
 	if user.MustChangePassword {
 		// 首登改密完成后清掉强制标记。
@@ -924,6 +1000,7 @@ func ResetPassword(db *gorm.DB, userID uint, newPassword string) error {
 	result := db.Model(&database.User{}).Where("id = ?", userID).Updates(map[string]interface{}{
 		"password":     hashedPassword,
 		"auth_version": gorm.Expr("auth_version + 1"),
+		"api_key":      auth.GenerateAPIKey(),
 	})
 	if result.Error != nil {
 		return result.Error
@@ -948,6 +1025,7 @@ func ResetAdminPassword(db *gorm.DB) error {
 	if err := db.Model(&user).Updates(map[string]interface{}{
 		"password":     hashedPassword,
 		"auth_version": gorm.Expr("auth_version + 1"),
+		"api_key":      auth.GenerateAPIKey(),
 	}).Error; err != nil {
 		return err
 	}

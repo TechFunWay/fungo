@@ -149,7 +149,13 @@ export function maskScript(text) {
         end += 1
       }
       const stop = Math.min(end, n)
-      out += blank(text, i, stop)
+      const raw = text.slice(i, stop)
+      const closed = raw.length >= 2 && raw[raw.length - 1] === text[i]
+      const inner = closed ? raw.slice(1, -1) : raw.slice(1)
+      // 只保留 ["alert"] / ['confirm'] 这类属性名短字面量，供方括号原生弹窗检查识别；
+      // 其余字符串（含 alert(1) 文案）照旧抹掉，避免字符串里的反例文案误报。
+      if (inner === "alert" || inner === "confirm" || inner === "prompt") out += raw
+      else out += blank(text, i, stop)
       i = stop
       continue
     }
@@ -329,8 +335,11 @@ function makePusher({ file, starts, lines }) {
 
 /* ------------------------------------------------------------ 规则 1：原生弹窗 */
 
-const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self", "top", "parent"])
-const DIALOG_CALL = /(^|[^A-Za-z0-9_$.?])(?:([A-Za-z_$][\w$]*)\s*\.\s*)?(alert|confirm|prompt)\s*\(/g
+const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self", "top", "parent", "document.defaultView"])
+// 点号/可选链形式：alert( / window.alert( / window?.alert( / globalThis.confirm( / document.defaultView.alert(
+const DIALOG_CALL = /(^|[^A-Za-z0-9_$.?])((?:[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*)*)(alert|confirm|prompt)\s*\(/g
+// 方括号形式：window["alert"]( / globalThis['confirm']( / document.defaultView["prompt"](
+const BRACKET_DIALOG_CALL = /(^|[^A-Za-z0-9_$.?])((?:[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*)*)([A-Za-z_$][\w$]*)?\s*(?:\?\.\s*)?\[\s*(['"])(alert|confirm|prompt)\4\s*\]\s*\(/g
 
 /**
  * 是不是「一次真正的全局调用」。
@@ -367,16 +376,27 @@ function isCallSite(text, index, starts) {
 function checkNativeDialogs({ file, script, template, starts, lines }) {
   const push = makePusher({ file, starts, lines })
   const findings = []
-  for (const view of [script, template]) {
-    DIALOG_CALL.lastIndex = 0
+  const scan = (view, regex, bracket) => {
+    regex.lastIndex = 0
     let match = null
-    while ((match = DIALOG_CALL.exec(view)) !== null) {
-      const object = match[2]
-      if (object && !GLOBAL_OBJECTS.has(object)) continue
-      const index = match.index + match[0].indexOf(match[3])
+    while ((match = regex.exec(view)) !== null) {
+      if (match[0].length === 0) { regex.lastIndex += 1; continue }
+      const rawObject = bracket ? ((match[2] || "") + (match[3] || "")) : (match[2] || "")
+      const object = rawObject.replace(/\s+/g, "").replace(/\?\./g, ".").replace(/\.$/, "")
+      if (bracket) {
+        if (!object || !GLOBAL_OBJECTS.has(object)) continue
+      } else if (object && !GLOBAL_OBJECTS.has(object)) continue
+      const name = bracket ? match[5] : match[3]
+      const openParen = match[0].lastIndexOf("(")
+      const nameAt = match[0].lastIndexOf(name, openParen)
+      const index = match.index + nameAt
       if (!isCallSite(view, index, starts)) continue
       findings.push(push(index, "native-dialog"))
     }
+  }
+  for (const view of [script, template]) {
+    scan(view, DIALOG_CALL, false)
+    scan(view, BRACKET_DIALOG_CALL, true)
   }
   const seen = new Set()
   return findings.filter((finding) => {
@@ -441,6 +461,8 @@ function checkForms({ file, template, starts, lines }) {
         explicitNonSubmit: type === "button" || type === "reset",
         dynamic: /[:@]type=/.test(tag.attributes),
         index: from + tag.index,
+        openEnd: from + tag.contentStart,
+        attributes: tag.attributes,
         ownText,
       })
     })
@@ -459,7 +481,16 @@ function checkForms({ file, template, starts, lines }) {
     const parallel = []
     for (const button of explicitSubmits) {
       const previous = parallel[parallel.length - 1]
-      if (previous && BRANCH_RE.test(template.slice(previous.index, button.index))) continue
+      if (previous) {
+        // v-if/v-else 包在 template 或两个按钮之间时互斥；v-if/v-else 直接写在相邻按钮上时，
+        // 只看两个按钮之间的片段会漏掉当前按钮自身的 v-else，所以再看两者自己的条件属性。
+        // 注意不能把上一个按钮自身的属性算进「之间」，否则 <button v-if> 后跟普通 submit
+        // 会被误当成分支而漏报。
+        const between = template.slice(previous.openEnd, button.index)
+        const previousConditional = /(^|\s)v-(?:if|else-if)=/.test(previous.attributes)
+        const currentElse = /(^|\s)(?:v-else(?:\s|=|$)|v-else-if=)/.test(button.attributes)
+        if (BRANCH_RE.test(between) || (previousConditional && currentElse)) continue
+      }
       parallel.push(button)
     }
     if (parallel.length > 1) {
@@ -720,17 +751,17 @@ export function main(argv, cwd = process.cwd()) {
     process.stderr.write("扫描失败：" + (error && error.message) + "\n")
     return 2
   }
+  if (!result.files.length) {
+    // 路径写错、目录不存在、目标里没有可扫描的源码：都是「门禁没跑起来」，
+    // 不能报成功——应用 CI 会把一次空跑当成通过，规则等于没有。--json 也必须同样失败。
+    process.stderr.write("扫描失败：目标里没有可扫描的前端源码（当前：" + targets.join(" ") + "），请检查路径\n")
+    return 2
+  }
   if (json) {
     process.stdout.write(JSON.stringify({ scanned: result.files.length, findings: result.findings }) + "\n")
     return result.findings.length ? 1 : 0
   }
   if (!result.findings.length) {
-    if (!result.files.length) {
-      // 路径写错、目录不存在、目标里没有可扫描的源码：都是「门禁没跑起来」，
-      // 不能报成功——应用 CI 会把一次空跑当成通过，规则等于没有。
-      process.stderr.write("扫描失败：目标里没有可扫描的前端源码（当前：" + targets.join(" ") + "），请检查路径\n")
-      return 2
-    }
     process.stdout.write("前端规范检查通过：扫描 " + result.files.length + " 个文件，无命中\n")
     return 0
   }

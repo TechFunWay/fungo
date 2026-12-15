@@ -65,8 +65,8 @@ T3  底座基础件（1 件）   database
 T4  平台服务件（5 件）   authz · ical · middleware · security · sysconfig
 T5  领域能力件（14 件）  apps · attachment · audit · captcha · filegc · idempotency · maintenance ·
      notify · review · share · space · stats · tag · trash
-T6  业务与聚合件（10 件，可插拔件都在这里）  backup · businessconfig · iam · migrate · qrcode · search ·
-     task · timeline · update · user
+T6  业务与聚合件（11 件，可插拔件都在这里）  backup · businessconfig · iam · menu · migrate · qrcode ·
+     search · task · timeline · update · user
 T7  装配件（3 件）       server（只认 core/feature 注册表，一律不许直接 import T6 的可插拔件）·
      preset/standard · preset/dbswitch
 ```

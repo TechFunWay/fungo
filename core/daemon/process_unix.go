@@ -35,7 +35,7 @@ func processExecutable(pid int) string {
 	// Linux 的 /proc/<pid>/exe 是内核维护的精确可执行路径。
 	if runtime.GOOS == "linux" {
 		if exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil {
-			return strings.TrimSpace(exe)
+			return trimDeletedExecutableSuffix(exe)
 		}
 	}
 	// macOS 的 ps comm 只有进程名；lsof 的 txt 记录才带可执行路径。

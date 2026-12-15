@@ -152,6 +152,127 @@ func TestApplyNoUpdate(t *testing.T) {
 	}
 }
 
+// pending 标记写不进去时必须在重启前中止并回滚，不能换装成功后继续重启但无法结算。
+func TestApplyAbortsWhenPendingWriteFails(t *testing.T) {
+	origVersion, origApp := version.Version, version.AppName
+	defer func() { version.Version, version.AppName = origVersion, origApp }()
+	version.Version, version.AppName = "1.0.0", "techfunway-testapp"
+	resetProgress()
+	t.Setenv("UPDATE_REPO", "")
+	t.Setenv("UPDATE_SOURCES", "")
+
+	exeBase := "smallgo-test"
+	appDir := setupFakeApp(t, exeBase)
+	dataDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dataDir, "updates", "pending.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archToken := "x86"
+	if runtime.GOARCH == "arm64" {
+		archToken = "arm64"
+	}
+	assetName := "techfunway-testapp_v2.0.0_" + archToken + ".fpk"
+	fpkPath := filepath.Join(t.TempDir(), assetName)
+	buildTestFPK(t, fpkPath, "techfunway-testapp", "2.0.0", archToken, exeBase, "new-exe",
+		map[string]string{"ui/index.html": "new-ui"})
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/", "/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v2.0.0", "assets": []map[string]any{{
+					"name": assetName, "browser_download_url": srvURL + "/fpk",
+				}},
+			})
+		case "/fpk":
+			data, _ := os.ReadFile(fpkPath)
+			_, _ = w.Write(data)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+	t.Setenv("UPDATE_SOURCES", srv.URL)
+
+	exePath := filepath.Join(appDir, exeBase)
+	origExeFn, origRestart := exePathFn, restartFn
+	exePathFn = func() (string, error) { return exePath, nil }
+	restarted := false
+	restartFn = func() error { restarted = true; return nil }
+	defer func() { exePathFn, restartFn = origExeFn, origRestart }()
+	InvalidateFetchCache()
+
+	err := Apply(func(string) (string, error) { return "", os.ErrNotExist }, dataDir, false)
+	if err == nil {
+		t.Fatal("pending 写入失败应中止更新")
+	}
+	if restarted {
+		t.Fatal("pending 写入失败不得重启")
+	}
+	if got, _ := os.ReadFile(exePath); string(got) != "old-exe-"+exeBase {
+		t.Fatalf("应回滚二进制: %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(appDir, "ui", "index.html")); string(got) != "old-ui" {
+		t.Fatalf("应回滚 ui: %q", got)
+	}
+	if p := GetProgress(); p.State != "failed" {
+		t.Fatalf("进度状态应为 failed，得到 %s", p.State)
+	}
+}
+
+// 回滚必须真正清理新 UI 多出来的文件，并在备份缺失时返回错误而不是静默成功。
+func TestRollbackRestoresCleanUIAndReportsFailure(t *testing.T) {
+	exeBase := "smallgo-test"
+	appDir := setupFakeApp(t, exeBase)
+	dataDir := t.TempDir()
+	backupDir := filepath.Join(dataDir, "updates", "backup")
+	if err := os.MkdirAll(filepath.Join(backupDir, "ui"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, exeBase), []byte("old-exe-"+exeBase), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, "ui", "index.html"), []byte("old-ui"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟已换装的新版本：新二进制、新 UI 目录里多一个旧备份没有的文件。
+	exePath := filepath.Join(appDir, exeBase)
+	if err := os.WriteFile(exePath, []byte("new-exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "ui", "index.html"), []byte("new-ui"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "ui", "only-new.js"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origExeFn := exePathFn
+	exePathFn = func() (string, error) { return exePath, nil }
+	defer func() { exePathFn = origExeFn }()
+
+	if err := rollback("1.0.0", dataDir); err != nil {
+		t.Fatalf("回滚失败: %v", err)
+	}
+	if got, _ := os.ReadFile(exePath); string(got) != "old-exe-"+exeBase {
+		t.Fatalf("二进制未恢复: %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(appDir, "ui", "index.html")); string(got) != "old-ui" {
+		t.Fatalf("ui 未恢复: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(appDir, "ui", "only-new.js")); !os.IsNotExist(err) {
+		t.Fatalf("新 UI 多余文件应被清理: %v", err)
+	}
+
+	// 备份缺失时回滚必须返回错误，调用方不能误报「已回滚」。
+	if err := os.RemoveAll(backupDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := rollback("1.0.0", dataDir); err == nil {
+		t.Fatal("备份缺失时 rollback 应返回错误")
+	}
+}
+
 // TestApplyAppMismatch 包名不匹配的 fpk 必须被拒绝且不改动现有文件。
 func TestApplyAppMismatch(t *testing.T) {
 	origVersion, origApp := version.Version, version.AppName

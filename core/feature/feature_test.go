@@ -147,6 +147,39 @@ func TestStatusesListsDisabledToo(t *testing.T) {
 	}
 }
 
+// 依赖链级联停用必须如实反映：Enabled 是「是否参与本次装配」，Note 要说明被哪条依赖挡住。
+func TestStatusesReportsCascadedDisable(t *testing.T) {
+	snapshot(t)
+	Register(Feature{ID: "a", Name: "甲"})
+	Register(Feature{ID: "b", Name: "乙", Needs: []string{"a"}})
+	Register(Feature{ID: "c", Name: "丙", Needs: []string{"b"}})
+	Register(Feature{ID: "d", Name: "丁"})
+	Disable("a")
+
+	byID := map[string]View{}
+	for _, v := range Statuses() {
+		byID[v.ID] = v
+	}
+	if byID["a"].Enabled || byID["b"].Enabled || byID["c"].Enabled {
+		t.Fatalf("级联停用的件必须报告 enabled=false：%+v", byID)
+	}
+	if !byID["d"].Enabled {
+		t.Fatalf("无关件应保持 enabled=true：%+v", byID["d"])
+	}
+	if !strings.Contains(byID["a"].Note, "已被显式关闭") {
+		t.Fatalf("a 的 note 应说明被显式关闭：%+v", byID["a"])
+	}
+	if !strings.Contains(byID["b"].Note, "a") {
+		t.Fatalf("b 的 note 应指向停用的依赖 a：%+v", byID["b"])
+	}
+	if !strings.Contains(byID["c"].Note, "b") {
+		t.Fatalf("c 的 note 应指向不可用的依赖 b：%+v", byID["c"])
+	}
+	if byID["d"].Note != "" {
+		t.Fatalf("正常件不该有 note：%+v", byID["d"])
+	}
+}
+
 // BeforeMigrate 是"改结构前的最后一道闸"：任一件失败必须带着件名返回，
 // 且顺序按 Needs 拓扑（备份件要在别的件之前把快照拍掉）。
 func TestBeforeMigrateRunsInOrderAndNamesFailure(t *testing.T) {

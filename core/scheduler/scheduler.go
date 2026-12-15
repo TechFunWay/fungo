@@ -66,6 +66,7 @@ func All() []Job {
 type Scheduler struct {
 	stop     chan struct{}
 	stopOnce sync.Once
+	wg       sync.WaitGroup
 }
 
 // Start launches every registered job in its own goroutine.
@@ -73,7 +74,11 @@ func Start() *Scheduler {
 	s := &Scheduler{stop: make(chan struct{})}
 	jobs := All()
 	for _, j := range jobs {
-		go s.run(j)
+		s.wg.Add(1)
+		go func(j Job) {
+			defer s.wg.Done()
+			s.run(j)
+		}(j)
 	}
 	if len(jobs) > 0 {
 		logger.Info("scheduler: started %d job(s)", len(jobs))
@@ -81,9 +86,17 @@ func Start() *Scheduler {
 	return s
 }
 
-// Stop signals all jobs to exit. Running jobs finish their current iteration.
-// Repeated Stop calls are safe, including deferred cleanup plus an explicit call.
-func (s *Scheduler) Stop() { s.stopOnce.Do(func() { close(s.stop) }) }
+// Stop signals all jobs to exit and waits for running jobs to finish their
+// current iteration (including RunAtStart), so callers can safely shut down
+// dependent resources such as the database afterwards. Repeated Stop calls are
+// safe, including deferred cleanup plus an explicit call. Do not call Stop from
+// inside a job's Run function: it would wait on itself.
+func (s *Scheduler) Stop() {
+	s.stopOnce.Do(func() {
+		close(s.stop)
+		s.wg.Wait()
+	})
+}
 
 func (s *Scheduler) run(j Job) {
 	safeRun := func() {

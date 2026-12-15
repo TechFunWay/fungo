@@ -26,9 +26,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/mail"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/TechFunWay/fungo/core/database"
 	"github.com/TechFunWay/fungo/core/model"
@@ -55,9 +59,25 @@ const (
 	codeAlphabet       = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 	otpAlphabet        = "0123456789"
 	scenePatternString = `^[a-z][a-z0-9_-]{1,31}$`
+	defaultSendTimeout = 30 * time.Second
 )
 
-var scenePattern = regexp.MustCompile(scenePatternString)
+var (
+	scenePattern       = regexp.MustCompile(scenePatternString)
+	phoneTargetPattern = regexp.MustCompile(`^\+?[0-9]{5,20}$`)
+	otpCreateLocks     [64]sync.Mutex
+)
+
+// otpTargetMutex 把并发创建按 scene+target 条带化串行化：同一目标的冷却
+// 判断与发送互斥，不同目标不被一次慢 SMTP 发送整体阻塞。
+func otpTargetMutex(scene, target string) *sync.Mutex {
+	var hash uint32 = 2166136261
+	for _, value := range []byte(scene + "\x00" + target) {
+		hash ^= uint32(value)
+		hash *= 16777619
+	}
+	return &otpCreateLocks[int(hash)%len(otpCreateLocks)]
+}
 
 // Challenge 是一次验证码挑战。明文不落库，只存 Salt + CodeHash。
 type Challenge struct {
@@ -96,7 +116,11 @@ type Options struct {
 	RateLimit int
 	// OTPCooldown 是同一 scene + target 两次发送的最小间隔，默认 60 秒。
 	OTPCooldown time.Duration
-	Sender      Sender
+	// AllowedScenes 是允许调用的业务场景白名单（小写字母开头，长度 2-32）。
+	// 出于安全默认拒绝所有场景：调用方必须显式列出自己使用的 scene，
+	// 否则公开验证码接口可被任意 scene 轮换绕过限频与冷却。
+	AllowedScenes []string
+	Sender        Sender
 }
 
 func normalize(opts Options) Options {
@@ -158,6 +182,9 @@ func CreateImage(db *gorm.DB, opts Options, scene, ip string) (ImageChallenge, e
 	if err != nil {
 		return ImageChallenge{}, err
 	}
+	if !opts.sceneAllowed(scene) {
+		return ImageChallenge{}, ErrInvalidScene
+	}
 	if err := allow(db, scene, ip, opts.RateLimit); err != nil {
 		return ImageChallenge{}, err
 	}
@@ -177,19 +204,41 @@ func CreateImage(db *gorm.DB, opts Options, scene, ip string) (ImageChallenge, e
 }
 
 // CreateOTP 生成 OTP 并交给 Sender 发送；发送失败会删掉本次挑战。
+// CreateOTP 生成并发送 OTP。保留旧签名兼容既有调用；内部给发送过程一个默认超时。
 func CreateOTP(db *gorm.DB, opts Options, scene, target, ip string) (OTPChallenge, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultSendTimeout)
+	defer cancel()
+	return CreateOTPContext(ctx, db, opts, scene, target, ip)
+}
+
+// CreateOTPContext 同 CreateOTP，但把调用方上下文传给 Sender，并保证失败时
+// 不破坏此前仍有效的 OTP、不留下半成品挑战行。
+func CreateOTPContext(ctx context.Context, db *gorm.DB, opts Options, scene, target, ip string) (OTPChallenge, error) {
 	opts = normalize(opts)
 	scene, err := normalizeScene(scene)
 	if err != nil {
 		return OTPChallenge{}, err
 	}
+	if !opts.sceneAllowed(scene) {
+		return OTPChallenge{}, ErrInvalidScene
+	}
 	target = strings.TrimSpace(target)
-	if target == "" || len([]rune(target)) > 120 {
+	if !validOTPTarget(target) {
 		return OTPChallenge{}, ErrInvalidTarget
 	}
 	if opts.Sender == nil {
 		return OTPChallenge{}, ErrSenderMissing
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return OTPChallenge{}, fmt.Errorf("验证码发送失败: %w", err)
+	}
+	// 单进程按目标串行化冷却判断与发送，避免并发请求同时通过冷却。
+	mu := otpTargetMutex(scene, target)
+	mu.Lock()
+	defer mu.Unlock()
 	if err := allow(db, scene, ip, opts.RateLimit); err != nil {
 		return OTPChallenge{}, err
 	}
@@ -202,25 +251,74 @@ func CreateOTP(db *gorm.DB, opts Options, scene, target, ip string) (OTPChalleng
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return OTPChallenge{}, err
 	}
-	// 同一 scene + target 只保留最新一条有效码：重发后旧码立即失效。
-	if err := db.Model(&Challenge{}).
-		Where("kind = ? AND scene = ? AND target = ? AND used_at IS NULL", KindOTP, scene, target).
-		Update("used_at", time.Now()).Error; err != nil {
-		return OTPChallenge{}, err
-	}
 	code, err := randomString(opts.OTPLength, otpAlphabet)
 	if err != nil {
 		return OTPChallenge{}, err
 	}
-	row, err := create(db, opts, KindOTP, scene, target, ip, code)
-	if err != nil {
-		return OTPChallenge{}, err
-	}
-	if err := opts.Sender.Send(context.Background(), target, code, scene); err != nil {
-		db.Delete(&Challenge{}, row.ID)
+	// 先发送；发送失败不改动任何既有挑战，旧码继续有效。
+	if err := sendOTP(ctx, opts, target, code, scene); err != nil {
 		return OTPChallenge{}, fmt.Errorf("验证码发送失败: %w", err)
 	}
+	var row Challenge
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		now := time.Now()
+		// 同一 scene + target 只保留最新一条有效码；与插入新行同一事务，失败会回滚。
+		if err := tx.Model(&Challenge{}).
+			Where("kind = ? AND scene = ? AND target = ? AND used_at IS NULL", KindOTP, scene, target).
+			Update("used_at", now).Error; err != nil {
+			return err
+		}
+		created, err := create(tx, opts, KindOTP, scene, target, ip, code)
+		if err != nil {
+			return err
+		}
+		row = created
+		return nil
+	}); err != nil {
+		return OTPChallenge{}, err
+	}
 	return OTPChallenge{ID: row.ID, ExpiresAt: row.ExpiresAt}, nil
+}
+
+func sendOTP(ctx context.Context, opts Options, target, code, scene string) error {
+	if sender, ok := opts.Sender.(TTLSender); ok {
+		return sender.SendWithTTL(ctx, target, code, scene, opts.TTL)
+	}
+	return opts.Sender.Send(ctx, target, code, scene)
+}
+
+// TTLSender 是 Sender 的可选扩展：需要把有效期写进文案的通道可额外实现它，
+// 未实现时 CreateOTP 仍走原有 Sender.Send 以保持兼容。
+type TTLSender interface {
+	SendWithTTL(ctx context.Context, target, code, scene string, ttl time.Duration) error
+}
+
+func (o Options) sceneAllowed(scene string) bool {
+	for _, allowed := range o.AllowedScenes {
+		normalized, err := normalizeScene(allowed)
+		if err == nil && normalized == scene {
+			return true
+		}
+	}
+	return false
+}
+
+// validOTPTarget 做基础格式校验：邮箱地址（不允许显示名/空白）或 5-20 位手机号，
+// 并拒绝控制字符/空白，避免向任意目标发信或头部注入。
+func validOTPTarget(target string) bool {
+	if target == "" || utf8.RuneCountInString(target) > 120 {
+		return false
+	}
+	for _, r := range target {
+		if r <= 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	if phoneTargetPattern.MatchString(target) {
+		return true
+	}
+	addr, err := mail.ParseAddress(target)
+	return err == nil && addr.Address == target && strings.Contains(target, "@")
 }
 
 func create(db *gorm.DB, opts Options, kind, scene, target, ip, code string) (Challenge, error) {
@@ -293,10 +391,23 @@ func verifyRow(db *gorm.DB, row *Challenge, input string) error {
 		return ErrInvalid
 	}
 	if subtle.ConstantTimeCompare([]byte(hashCode(row.Salt, code)), []byte(row.CodeHash)) != 1 {
-		res := db.Model(&Challenge{}).Where("id = ? AND used_at IS NULL", row.ID).
+		res := db.Model(&Challenge{}).Where("id = ? AND used_at IS NULL AND attempts < ?", row.ID, row.MaxAttempts).
 			UpdateColumn("attempts", gorm.Expr("attempts + 1"))
 		if res.Error != nil {
 			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			var current Challenge
+			if err := db.First(&current, row.ID).Error; err != nil {
+				return ErrInvalid
+			}
+			if current.UsedAt != nil {
+				return ErrInvalid
+			}
+			if current.Attempts >= current.MaxAttempts {
+				return ErrTooManyAttempts
+			}
+			return ErrInvalid
 		}
 		if row.Attempts+1 >= row.MaxAttempts {
 			return ErrTooManyAttempts

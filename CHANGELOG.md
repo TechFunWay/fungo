@@ -8,11 +8,77 @@
 >
 > **破坏性变更（目录改名）**：公共 API 目录 `kit/` 全部改为 `core/`，import 路径从
 > `github.com/TechFunWay/fungo/kit/<件>` 变成 `.../core/<件>`；同时 `core/server` 不再
-> 自动装配可插拔件（见下）。这两条是 v0.0.7 唯一需要应用改代码的地方：
+ > 自动装配可插拔件（见下）。这两条是 v0.0.7 的目录迁移改动；另有「全量代码审查修复」
+ > 带来的行为变更（captcha 场景白名单、share 归属校验、附件私有目录、安全找回响应等），
+ > 一并见下：
 > 把 `fungo/kit/` 批量替换成 `fungo/core/`，再在 main.go 加一行
 > `_ "github.com/TechFunWay/fungo/preset/standard"` 即完成迁移。
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
+
+### 全量代码审查修复（2026-12-15）
+
+对 60 个 `core/*` 包、`preset`、`cmd`、`internal/corecheck`、`scripts`、`web` 全量复查后进行的修复，
+完整问题清单、未修复风险与验证证据见父仓库 `docs/fungo-review-2026-12-15.md`。
+
+#### 数据库、备份与迁移
+
+- **SQLite 连接 PRAGMA 真正生效**：`drvsqlite` 把 mattn 不认识的 `_pragma=...` 改为
+  `_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL&_foreign_keys=on`，恢复 WAL 与外键约束；
+  补 PRAGMA 与外键违例断言。
+- **单库恢复崩溃续命**：`replaceDatabaseFile` 增加原子 `journal.json`，启动前 `RecoverInterruptedSingleRestore`
+  对未提交的 `.restore-*` 现场回滚旧主库与 sidecar、对已提交现场清理旧文件；接在 backup 的 `BeforeDatabase`。
+- **旧数据包引用规则兼容**：引用校验先判断表/列是否存在（旧包缺新模块表跳过），再要求目录树存在。
+- **备份排序与清理**：`List` / `ListBundles` 按时间戳+序号数值排序，修复同秒 `backup_x.db` 与 `backup_x-1.db`
+  倒序错误导致 `Prune` 误删最新备份；bundle 换库适配 WAL 关库后 sidecar 可能消失。
+
+#### 认证、账号与权限
+
+- **安全问题找回**：按账号失败计数/锁定（`security_answer_attempts`，复用登录阈值与时长，429 + `Retry-After`）；
+  用户不存在/未设问题/答案错误统一文案与近似 bcrypt 耗时，不再返回内部 `user_id`；支持 md5-only 旧协议。
+- **用户名与密码**：统一 `ValidateUsername`（2–32 字节字符集）覆盖注册/飞牛开户/绑定注册/管理员建号；
+  历史 >72 字节密码登录验证通过后跳过 bcrypt 升级并告警；改密/重置同时轮换 API Key；
+  飞牛开户首管理员正确占用 `SuperAdminSlot`；`/auth/fnos/bind` 接入登录失败锁定。
+- **验证码 `core/captcha`**（行为变更）：`Options.AllowedScenes` 必填声明允许场景，默认拒绝；OTP 目标校验
+  邮箱/手机号；尝试次数条件更新防并发突破；OTP 冷却串行化且发送成功后才作废旧码；发送带超时与
+  请求上下文；邮件正文按实际 TTL；`SMTPSender` 支持超时与 `TTLSender`。
+- **分享令牌 `core/share`**（行为变更）：新增 `RegisterResourceAuthorizer`，HTTP `POST /shares` 强制调用归属校验，
+  未登记类型失败关闭；负数/超大 `expires_hours` 400；服务函数 `Create` 仍供已校验业务调用。
+- **菜单与组织**：`/api/menus` 无权限中间件时按用户角色回退矩阵角色默认/超管全量（真实装配生效）；
+  `Build` 对菜单环安全；管理者不能改自己或同级管理者/提权；全局超管作为普通成员仍为组织管理员；
+  `authz.ParseOverride` 对 `null` 跟随默认；HTTP 模板 caps 按矩阵校验；IAM caps `null` 400；
+  家庭成员唯一性校验移入事务；`space.Configure` 加读写锁。
+- **凭据与请求安全**：CORS 允许 `X-App-Token`；审计写库失败仍落文件日志且不吞 MutationLogger 兜底；
+  idempotency 请求指纹包含实际路径与查询串。
+
+#### 通知、任务与领域能力
+
+- **通知 `core/notify`**：钉钉/飞书/企微 HTTP 200 业务错误码按失败处理（限流类重试）；重试查询纳入
+  `next_retry_at IS NULL` 与崩溃遗留 pending；重投前重查用户偏好/渠道启用；重试次数统一为首次+2次。
+- **任务与回收站**：任务 Cancel 与 worker 认领竞态修复（取消后不再执行 handler）；`trash.Empty` 分批、
+  带 `deleted_at IS NOT NULL`、仅在真实删除后执行 `AfterPurge`；审核 `Submit` 用 `pending_key` 唯一索引防并发重复。
+- **搜索 `core/search`**：标识符按方言加引号（MySQL 反引号）；PostgreSQL 用 ILIKE；长字段用完整原值打分、
+  展示再截断；FTS5 UPDATE 触发器改标准 `'delete'` 命令；FTS5 建表 SQL 标识符校验。
+- **上传/附件**（行为变更）：上传新增保留私有目录 `uploads/_private`，附件默认存私有目录并由 `ServeUpload`
+  拒绝静态访问；`attachment.Replace` 校验文件存在/大小/嗅探 MIME；上传内容类型用 `ParseMediaType` 拦 HTML/SVG/XML。
+- **工具件**：`ical` 表名改 `ical_tokens` 并登记 model；`qrcode` 统计 CAST 按方言（MySQL `SIGNED`）；
+  `lunar` 年度重复按锚点年对齐相位、每月重复正确进入闰月；`importer` 自定义 `Validate` 覆盖所有类型。
+
+#### 配置、更新、装配与前端
+
+- **配置**：`businessconfig` 数字精度改十进制字面量判断（修正 0.29/1.15 误拒）、Migrate 同步 Type/Options/Enabled/System、
+  PUT 成功响应复用列表容错并记录事务错误；`sysconfig` 同步 `Public` 并以注册定义与 `user_id=0` 取交集。
+- **自更新与清单**：`FetchLatest` 失败缓存 5 分钟、网络请求移出锁并合并并发；`/api/version/check` 尊重
+  `update_channel`；apply 的 `writePending` 失败中止并回滚、回滚失败合并返回；manifest 严格 SemVer 与
+  控制字符校验；fnpack 模板 PID 文件清理与进程启动标记校验；`config.Parse` 报告非法环境变量/目录错误并补齐帮助。
+- **启动与运行**：`server.Start` 实际调用 `apps.Check()`；`-reset-admin-password` 也先执行 `RunBeforeDatabase` 并关连接；
+  `daemon` 识别 Linux `(deleted)` 可执行路径；`scheduler.Stop` 等待运行中任务；`maintenance` 放行前缀按路径段匹配；
+  `feature.Statuses` 报告依赖链停用；事件主题统一三段非空；`DisableGuard` 精确豁免启停端点；`dbmigrate` 执行 `RunModels`。
+- **前端与脚手架**：Vue 组件默认 API 前缀由 `import.meta.env.BASE_URL` / 网关路径推导（`web/api-base.js`），
+  修复网关模式下 `/api` 丢前缀；`api-response` 拒绝 `code:null/""` 误判、先解析 JSON 再判 HTML；`menu.js` 非数组 keys 默认拒绝；
+  `sse-client` 消费端异常不重试并取消流；`check-web-conventions --json` 空目标失败、增强可选链/方括号弹窗与多 submit 判定；
+  `gen-manifest` Windows 权限位兼容；`new-app.sh` 修复平台脚本根目录、默认 LIB_VERSION 兼容门禁、SHA256SUMS 收尾重算、
+  未签名 fpk 默认拒绝（需 `FNPACK_ALLOW_UNSIGNED=1`）。
 
 ### 网关域会话通道（core/middleware）
 

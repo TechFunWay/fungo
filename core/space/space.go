@@ -68,6 +68,8 @@ var (
 	ErrInvalidRole    = errors.New("无效的角色")
 	// ErrOrgAdminExists 是「组织已经有管理员」：每组织恰好一个，必须走移交。
 	ErrOrgAdminExists = errors.New("每个组织只能有一个组织管理员；请使用移交管理员")
+	// ErrManagerForbidden 是管理者越界操作（改自己/其他管理者/管理员）。
+	ErrManagerForbidden = errors.New("管理者只能管理普通成员，且不能修改自己的角色与归属")
 )
 
 // Space 是一个协作空间（组织 / 家庭 / 个人）。组织模式下对外的名字是「组织」，
@@ -159,44 +161,40 @@ func CreateSpace(db *gorm.DB, userID uint, name string, spaceType string) (*Spac
 		return nil, fmt.Errorf("%w：无效的空间类型 %s", ErrInvalidInput, spaceType)
 	}
 
+	multi := true
 	if spaceType == TypeOrganization {
-		multi, err := MultiOrgEnabled(db)
+		var err error
+		multi, err = MultiOrgEnabled(db)
 		if err != nil {
 			return nil, err
-		}
-		if !multi {
-			var count int64
-			if err := db.Model(&Space{}).Where("type = ?", TypeOrganization).Count(&count).Error; err != nil {
-				return nil, err
-			}
-			if count > 0 {
-				return nil, ErrMultiOrgDisabled
-			}
-			var user database.User
-			if err := db.First(&user, userID).Error; err != nil {
-				return nil, err
-			}
-			if user.Role != "admin" {
-				return nil, ErrMultiOrgDisabled
-			}
-		}
-	}
-
-	if spaceType == TypeFamily {
-		var count int64
-		if err := db.Model(&SpaceMember{}).
-			Joins("JOIN spaces ON spaces.id = space_members.space_id").
-			Where("space_members.user_id = ? AND space_members.left_at IS NULL AND spaces.type = ?", userID, TypeFamily).
-			Count(&count).Error; err != nil {
-			return nil, err
-		}
-		if count > 0 {
-			return nil, ErrAlreadyInHome
 		}
 	}
 
 	var space *Space
 	err := db.Transaction(func(tx *gorm.DB) error {
+		// 组织数量与家庭归属都是全局不变量，必须在事务内校验，避免并发创建
+		// 绕过检查（此前校验在事务外）。
+		if spaceType == TypeOrganization && !multi {
+			var count int64
+			if err := tx.Model(&Space{}).Where("type = ?", TypeOrganization).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return ErrMultiOrgDisabled
+			}
+			var user database.User
+			if err := tx.First(&user, userID).Error; err != nil {
+				return err
+			}
+			if user.Role != "admin" {
+				return ErrMultiOrgDisabled
+			}
+		}
+		if spaceType == TypeFamily {
+			if err := ensureNoActiveFamilySpace(tx, userID); err != nil {
+				return err
+			}
+		}
 		space = &Space{Name: name, Type: spaceType, CreatedBy: userID}
 		if err := tx.Create(space).Error; err != nil {
 			return err
@@ -258,15 +256,15 @@ func AddMember(db *gorm.DB, spaceID uint, userID uint, role string) (*SpaceMembe
 	if err := db.First(&user, userID).Error; err != nil {
 		return nil, fmt.Errorf("账号不存在: %w", err)
 	}
-	var spaceCount int64
-	if err := db.Model(&Space{}).Where("id = ?", spaceID).Count(&spaceCount).Error; err != nil {
-		return nil, err
-	}
-	if spaceCount == 0 {
-		return nil, ErrSpaceNotFound
-	}
 	var member *SpaceMember
 	err := db.Transaction(func(tx *gorm.DB) error {
+		var sp Space
+		if err := tx.Select("id", "type").First(&sp, spaceID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrSpaceNotFound
+			}
+			return err
+		}
 		if role == RoleAdmin {
 			admin, err := ActiveOrgAdmin(tx, spaceID)
 			if err != nil {
@@ -282,6 +280,11 @@ func AddMember(db *gorm.DB, spaceID uint, userID uint, role string) (*SpaceMembe
 		case err == nil:
 			if existing.LeftAt == nil {
 				return ErrAlreadyInSpace
+			}
+			if sp.Type == TypeFamily {
+				if err := ensureNoActiveFamilySpace(tx, userID); err != nil {
+					return err
+				}
 			}
 			// 重新加入按「新成员」处理：退出前的部门、岗位与单独权限不再自动
 			// 继承，避免旧授权（甚至被删部门/岗位的悬空引用）悄悄复活。
@@ -301,6 +304,11 @@ func AddMember(db *gorm.DB, spaceID uint, userID uint, role string) (*SpaceMembe
 			member = &existing
 			return nil
 		case errors.Is(err, gorm.ErrRecordNotFound):
+			if sp.Type == TypeFamily {
+				if err := ensureNoActiveFamilySpace(tx, userID); err != nil {
+					return err
+				}
+			}
 			member = &SpaceMember{SpaceID: spaceID, UserID: userID, Role: role, OrgAdminSlot: slotForRole(role), JoinedAt: time.Now()}
 			if err := tx.Create(member).Error; err != nil {
 				if isOrgAdminSlotViolation(err) {
@@ -319,6 +327,22 @@ func AddMember(db *gorm.DB, spaceID uint, userID uint, role string) (*SpaceMembe
 	return member, nil
 }
 
+// ensureNoActiveFamilySpace 校验用户当前没有加入任何在册家庭空间。
+// 调用方必须在事务内传入 tx（AddMember 与 CreateSpace 共用）。
+func ensureNoActiveFamilySpace(tx *gorm.DB, userID uint) error {
+	var count int64
+	if err := tx.Model(&SpaceMember{}).
+		Joins("JOIN spaces ON spaces.id = space_members.space_id").
+		Where("space_members.user_id = ? AND space_members.left_at IS NULL AND spaces.type = ?", userID, TypeFamily).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return ErrAlreadyInHome
+	}
+	return nil
+}
+
 // MemberPatch 是成员资料、角色与组织归属的可更新字段（nil = 不动）。
 type MemberPatch struct {
 	Role         *string
@@ -335,6 +359,13 @@ type MemberPatch struct {
 // TransferOrgAdmin：这里既不允许把普通成员直接提升成第二个管理员，
 // 也不允许把唯一管理员降级。
 func UpdateMember(db *gorm.DB, spaceID uint, memberID uint, patch MemberPatch) (*SpaceMember, error) {
+	return updateMemberAs(db, spaceID, memberID, patch, "", 0)
+}
+
+// updateMemberAs 是带操作者身份的内部更新入口：HTTP 处理器传入当前组织角色与
+// 用户 ID，使管理者越界（改自己、改其他管理者/管理员、改角色或单独权限）
+// 在事务内也成立，避免 handler 预检后并发变化造成越权。
+func updateMemberAs(db *gorm.DB, spaceID uint, memberID uint, patch MemberPatch, actorRole string, actorUserID uint) (*SpaceMember, error) {
 	if patch.Role != nil {
 		if err := validRole(*patch.Role); err != nil {
 			return nil, err
@@ -386,6 +417,20 @@ func UpdateMember(db *gorm.DB, spaceID uint, memberID uint, patch MemberPatch) (
 		var existing SpaceMember
 		if err := tx.Where("id = ? AND space_id = ? AND left_at IS NULL", memberID, spaceID).First(&existing).Error; err != nil {
 			return ErrSpaceNotFound
+		}
+		if actorRole == RoleManager {
+			if existing.UserID == actorUserID {
+				return ErrManagerForbidden
+			}
+			if existing.Role != RoleMember && existing.Role != RoleRestricted {
+				return ErrManagerForbidden
+			}
+			if patch.Permissions != nil {
+				return ErrManagerForbidden
+			}
+			if patch.Role != nil && (*patch.Role == RoleAdmin || *patch.Role == RoleManager) {
+				return ErrManagerForbidden
+			}
 		}
 		if existing.Role == RoleAdmin && patch.Role != nil && *patch.Role != RoleAdmin {
 			return ErrLastAdmin
@@ -454,10 +499,20 @@ func UpdateMember(db *gorm.DB, spaceID uint, memberID uint, patch MemberPatch) (
 
 // RemoveMember 软删除成员（写 left_at）。组织管理员不可移除，必须移交。
 func RemoveMember(db *gorm.DB, spaceID uint, memberID uint) error {
+	return removeMemberAs(db, spaceID, memberID, "", 0)
+}
+
+// removeMemberAs 带操作者身份的软删除：管理者只能移出普通成员且不能移出自己。
+func removeMemberAs(db *gorm.DB, spaceID uint, memberID uint, actorRole string, actorUserID uint) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var existing SpaceMember
 		if err := tx.Where("id = ? AND space_id = ? AND left_at IS NULL", memberID, spaceID).First(&existing).Error; err != nil {
 			return ErrSpaceNotFound
+		}
+		if actorRole == RoleManager {
+			if existing.UserID == actorUserID || (existing.Role != RoleMember && existing.Role != RoleRestricted) {
+				return ErrManagerForbidden
+			}
 		}
 		if existing.Role == RoleAdmin {
 			return ErrLastAdmin

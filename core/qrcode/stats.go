@@ -60,14 +60,27 @@ type statsAggregate struct {
 
 func loadStatsAggregate(db *gorm.DB) (statsAggregate, error) {
 	var agg statsAggregate
+	driver := ""
+	if db.Dialector != nil {
+		driver = db.Dialector.Name()
+	}
 	err := db.Model(&QRCodeStat{}).Select(
 		"count(*) AS total",
 		"count(distinct nullif(fingerprint, '')) AS distinct_contents",
 		"sum(case when content <> '' then 1 else 0 end) AS rows_with_content",
-		"cast(round(coalesce(avg(content_bytes), 0)) as integer) AS avg_content_bytes",
+		avgContentBytesExpr(driver),
 		"coalesce(max(content_bytes), 0) AS max_content_bytes",
 	).Scan(&agg).Error
 	return agg, err
+}
+
+// avgContentBytesExpr 给平均值取整：MySQL 8 的 CAST 不接受 INTEGER 目标类型
+// （必须 SIGNED/DECIMAL），SQLite/PostgreSQL 用 INTEGER。
+func avgContentBytesExpr(driver string) string {
+	if driver == "mysql" {
+		return "cast(round(coalesce(avg(content_bytes), 0)) as signed) AS avg_content_bytes"
+	}
+	return "cast(round(coalesce(avg(content_bytes), 0)) as integer) AS avg_content_bytes"
 }
 
 // HandleStats 分页返回统计明细 + 口径摘要。pageSize 由 utils.NormalizePage 压到

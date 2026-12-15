@@ -91,6 +91,46 @@ func TestValidateReportsAllErrors(t *testing.T) {
 	}
 }
 
+// 版本必须同时满足三部分组成与严格 SemVer 2.0.0，避免 manifest 通过但运行时
+// version.Compare 拒绝，导致所有版本检查永久静默判定无更新。
+func TestValidateRequiresStrictSemVer(t *testing.T) {
+	for _, version := range []string{"1.0.0-01", "1.0.0-a..b", "01.2.3", "1.0.0-"} {
+		body := `{"name":"kitdemo","displayName":"d","version":"` + version + `","desc":"x","port":8914}`
+		if _, err := Parse([]byte(body)); err == nil {
+			t.Fatalf("version %q 应被拒绝", version)
+		}
+	}
+	valid := `{"name":"kitdemo","displayName":"d","version":"1.2.3-rc.1+build.5","desc":"x","port":8914}`
+	if _, err := Parse([]byte(valid)); err != nil {
+		t.Fatalf("合法 SemVer 带预发布与构建元数据应通过: %v", err)
+	}
+}
+
+// 清单字段会逐行写入 fnpack/manifest 或 shell 模板，换行/控制字符必须拒绝。
+func TestValidateRejectsControlCharacters(t *testing.T) {
+	cases := []struct {
+		name  string
+		body  string
+		field string
+	}{
+		{name: "desc newline", body: `{"name":"kitdemo","displayName":"d","version":"0.1.0","desc":"第一行\nappname = evil","port":8914}`, field: "desc"},
+		{name: "displayName tab", body: `{"name":"kitdemo","displayName":"d\tx","version":"0.1.0","desc":"x","port":8914}`, field: "displayName"},
+		{name: "pkgName newline", body: `{"name":"kitdemo","displayName":"d","version":"0.1.0","desc":"x","port":8914,"pkgName":"techfunway-x\nversion = 9.9.9"}`, field: "pkgName"},
+		{name: "intro newline", body: `{"name":"kitdemo","displayName":"d","version":"0.1.0","desc":"x","port":8914,"intro":"a\rb"}`, field: "intro"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.body))
+			if err == nil {
+				t.Fatal("含控制字符的字段应被拒绝")
+			}
+			if !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("错误消息应点名字段 %s: %v", tc.field, err)
+			}
+		})
+	}
+}
+
 func TestUnknownFieldRejected(t *testing.T) {
 	// 全新字段：必须点名报错。
 	_, err := Parse([]byte(`{"name":"kitdemo","displayName":"d","version":"0.1.0","desc":"x","port":8914,"gpu":true}`))

@@ -1,6 +1,7 @@
 package captcha
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -58,7 +59,9 @@ func handleOTP(db *gorm.DB, opts Options) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "请求体不对：scene 与 target 必填")
 			return
 		}
-		challenge, err := CreateOTP(db, opts, req.Scene, req.Target, c.ClientIP())
+		ctx, cancel := context.WithTimeout(c.Request.Context(), defaultSendTimeout)
+		defer cancel()
+		challenge, err := CreateOTPContext(ctx, db, opts, req.Scene, req.Target, c.ClientIP())
 		if err != nil {
 			writeError(c, err)
 			return

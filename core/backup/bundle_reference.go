@@ -141,10 +141,8 @@ func checkBundleReferences(dbPath string, roots func(tree string) (string, bool)
 
 	var missing []BundleMissingReference
 	for _, rule := range rules {
-		root, ok := roots(rule.Tree)
-		if !ok {
-			return nil, fmt.Errorf("引用规则要求目录 %s（表 %s.%s），但数据包里没有这棵目录树", rule.Tree, rule.Table, rule.Column)
-		}
+		// 先看旧库里有没有这张表/这一列：新版本新增模块的规则不能因为旧包
+		// 没有对应的目录树就把旧备份判成坏包（缺的表由启动迁移补建）。
 		if !bundleTableExists(sqlDB, rule.Table) {
 			logger.Warn("数据包引用校验跳过不存在的表: %s", rule.Table)
 			continue
@@ -152,6 +150,10 @@ func checkBundleReferences(dbPath string, roots func(tree string) (string, bool)
 		if !bundleColumnExists(sqlDB, rule.Table, rule.Column) {
 			logger.Warn("数据包引用校验跳过不含列 %s 的表: %s", rule.Column, rule.Table)
 			continue
+		}
+		root, ok := roots(rule.Tree)
+		if !ok {
+			return nil, fmt.Errorf("引用规则要求目录 %s（表 %s.%s），但数据包里没有这棵目录树", rule.Tree, rule.Table, rule.Column)
 		}
 		// 主键列优先用 id（业务表统一由 GORM 建 id）；没有 id 的表退回 rowid。
 		idExpr := "rowid"

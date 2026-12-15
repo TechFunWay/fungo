@@ -108,11 +108,9 @@ func Middleware(db *gorm.DB, opts Options) gin.HandlerFunc {
 			return
 		}
 		path := c.Request.URL.Path
-		for _, prefix := range prefixes {
-			if strings.HasPrefix(path, prefix) {
-				c.Next()
-				return
-			}
+		if pathAllowed(path, prefixes) {
+			c.Next()
+			return
 		}
 		if allowAdmin && c.GetString("role") == "admin" {
 			c.Next()
@@ -125,6 +123,25 @@ func Middleware(db *gorm.DB, opts Options) gin.HandlerFunc {
 		response.Error(c, http.StatusServiceUnavailable, codes.CodeServiceUnavailable, message)
 		c.Abort()
 	}
+}
+
+// pathAllowed 判断请求路径是否落在放行前缀里。必须按路径段边界匹配：
+// 前缀 "/api/auth" 放行 /api/auth 与 /api/auth/...，但不能放行 /api/authz/...。
+func pathAllowed(path string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		p := strings.TrimSpace(prefix)
+		if p == "" {
+			continue
+		}
+		if p == "/" {
+			return true
+		}
+		p = strings.TrimRight(p, "/")
+		if path == p || strings.HasPrefix(path, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // RegisterAdminRoutes 挂维护开关的管理接口。

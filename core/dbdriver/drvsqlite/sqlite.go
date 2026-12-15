@@ -49,8 +49,10 @@ func (driver) Caps() dbdriver.Caps {
 
 // Open 打开（或创建）文件库。
 //
-// PRAGMA 必须写进 DSN 而不是连上之后再 Exec：DSN 里的 _pragma 对**连接池里每条新建连接
-// 都生效**，事后 Exec 只影响当时那条连接，池子一放大就会出现「有的连接没开 WAL」这种
+// PRAGMA 必须写进 DSN 而不是连上之后再 Exec：gorm.io/driver/sqlite 底层是
+// mattn/go-sqlite3，DSN 参数名是 _journal_mode / _busy_timeout / _synchronous /
+// _foreign_keys（不是 _pragma=...），这些参数对**连接池里每条新建连接都生效**；
+// 事后 Exec 只影响当时那条连接，池子一放大就会出现「有的连接没开 WAL」这种
 // 只在并发下复现的坏状态（smallgo 时代踩过）。
 func (driver) Open(o dbdriver.Options) (*gorm.DB, error) {
 	path := strings.TrimSpace(o.DSN)
@@ -66,10 +68,10 @@ func (driver) Open(o dbdriver.Options) (*gorm.DB, error) {
 		}
 	}
 	dsn := path +
-		"?_pragma=journal_mode(WAL)" +
-		"&_pragma=busy_timeout(5000)" +
-		"&_pragma=synchronous(NORMAL)" +
-		"&_pragma=foreign_keys(ON)"
+		"?_journal_mode=WAL" +
+		"&_busy_timeout=5000" +
+		"&_synchronous=NORMAL" +
+		"&_foreign_keys=on"
 	db, err := gorm.Open(sqlite.Open(dsn), dbdriver.GormConfig())
 	if err != nil {
 		return nil, err

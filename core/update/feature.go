@@ -19,8 +19,8 @@ func init() {
 			return nil
 		},
 		Mount: func(ctx *feature.Context) {
-			RegisterRoutes(ctx.Auth)                            // 升级提示条（登录即可）
-			RegisterAdminRoutes(ctx.Admin, ctx.DB, ctx.DataDir) // 检查 / 预检 / 应用 / 记录
+			RegisterRoutesWithLookup(ctx.Auth, configLookup(ctx.DB)) // 升级提示条（登录即可）
+			RegisterAdminRoutes(ctx.Admin, ctx.DB, ctx.DataDir)      // 检查 / 预检 / 应用 / 记录
 			logger.Info("自更新已装配：仅飞牛形态会定时自动应用（docker 用镜像更新）")
 		},
 	})

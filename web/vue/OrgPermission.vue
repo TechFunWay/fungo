@@ -23,6 +23,8 @@
     // 默认同源 fetch + Cookie，解 {code,message,data} 信封；
     // JWT 应用传 request 覆盖鉴权头即可：
     <OrgPermissionView :request="myRequest" />
+    // 默认 apiBase 由 ../utils/api-base.js 按 import.meta.env.BASE_URL 推导；复制本页时一并复制
+    // web/api-base.js 到 web/src/utils/api-base.js。
 
   依赖接口（core/space 的 /api/orgs）：
     GET    /orgs?all=1                 组织列表（超级管理员带 all=1 看全部）
@@ -564,6 +566,7 @@ import FormField from './FormField.vue'
 import Modal from './Modal.vue'
 import CapsMatrix, { type CapsModule } from './CapsMatrix.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
+import { resolveApiBase } from '../utils/api-base.js'
 
 /** DataTable 的 rows 是 Record<string, unknown>，业务行都带索引签名。 */
 interface OrgRow {
@@ -622,7 +625,7 @@ const props = withDefaults(defineProps<{
   /** 自定义请求函数：入参 path + init，返回已解包的 data。JWT 应用在这里加鉴权头。 */
   request?: (path: string, init?: RequestInit) => Promise<unknown>
 }>(), {
-  apiBase: '/api',
+  apiBase: resolveApiBase({ baseUrl: import.meta.env.BASE_URL }),
   title: '组织管理',
   description: '部门、岗位、成员与四层权限；组织上限决定所有人能拿到的天花板。',
   request: undefined,
@@ -980,15 +983,18 @@ async function loadOrg(id: number) {
  * 这时候成员、部门、岗位仍然应该能管理，只是权限编辑入口隐藏。
  */
 async function loadMatrix(id: number) {
+  const token = loadToken
   try {
     const [permissions, caps] = await Promise.all([
       api<{ modules: CapsModule[] }>(`/orgs/${id}/permissions`),
       api<{ caps: string[] }>(`/orgs/${id}/caps`),
     ])
+    if (token !== loadToken) return
     modules.value = permissions?.modules || []
     orgCaps.value = caps?.caps || []
     matrixReady.value = modules.value.length > 0
   } catch {
+    if (token !== loadToken) return
     modules.value = []
     orgCaps.value = []
     matrixReady.value = false

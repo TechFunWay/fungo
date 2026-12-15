@@ -132,7 +132,8 @@ func Save(db *gorm.DB, opts Options, userID uint, ownerType string, ownerID uint
 	if count >= int64(opts.MaxPerOwner) {
 		return nil, ErrTooMany
 	}
-	saved, err := upload.SaveFile(opts.UploadDir, file, upload.Options{MaxSize: opts.MaxSize, Profile: opts.Profile})
+	// 附件必须落在静态 /uploads 路由不服务的私有子目录，只能经本包的鉴权下载路由读取。
+	saved, err := upload.SaveFileTo(opts.UploadDir, upload.PrivateDir, file, upload.Options{MaxSize: opts.MaxSize, Profile: opts.Profile})
 	if err != nil {
 		return nil, err
 	}
@@ -236,11 +237,26 @@ func Replace(db *gorm.DB, opts Options, userID uint, ownerType string, ownerID u
 			if kept[public] {
 				continue
 			}
+			full, err := diskPath(opts.UploadDir, public)
+			if err != nil {
+				return err
+			}
+			info, err := os.Stat(full)
+			if err != nil || !info.Mode().IsRegular() {
+				return fmt.Errorf("%w: 附件文件不存在", ErrInvalidPath)
+			}
+			if info.Size() <= 0 || info.Size() > opts.MaxSize {
+				return fmt.Errorf("%w: 附件大小不合法", ErrInvalidPath)
+			}
+			mimeType, err := sniffFileMIME(full)
+			if err != nil {
+				return fmt.Errorf("%w: 附件文件不可读", ErrInvalidPath)
+			}
 			kept[public] = true
 			row := Attachment{
 				OwnerType: ownerType, OwnerID: ownerID, UserID: userID,
 				Path: public, Name: cleanName(item.Name, public),
-				Mime: mime.TypeByExtension(path.Ext(public)),
+				Mime: mimeType, Size: info.Size(),
 			}
 			// 复用的旧路径保留原来的 MIME 与大小，换名字/排序不丢信息。
 			if prev, ok := oldByPath[public]; ok {
@@ -266,6 +282,21 @@ func Replace(db *gorm.DB, opts Options, userID uint, ownerType string, ownerID u
 		return nil, err
 	}
 	return removed, nil
+}
+
+// sniffFileMIME 读文件头 512 字节嗅探真实 MIME（与 core/upload 同一口径）。
+func sniffFileMIME(full string) (string, error) {
+	file, err := os.Open(full)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	header := make([]byte, 512)
+	n, err := file.Read(header)
+	if err != nil && n == 0 {
+		return "", err
+	}
+	return http.DetectContentType(header[:n]), nil
 }
 
 // ServeFile 是鉴权下载处理器；找不到文件与越界路径一律 404，不泄露目录结构。

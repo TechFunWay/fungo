@@ -2,6 +2,8 @@ package review
 
 import (
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"gorm.io/driver/sqlite"
@@ -110,5 +112,53 @@ func TestSubmitValidation(t *testing.T) {
 	}
 	if _, err := Submit(db, 7, 0, "m", "r", 0, ""); err == nil {
 		t.Fatal("empty resource id should fail")
+	}
+}
+
+func TestConcurrentSubmitSameResourceOnlyOnePending(t *testing.T) {
+	db := newReviewEnv(t)
+	const workers = 8
+	var successes atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := Submit(db, uint(7+i), 1, "rental", "contract", 42, "并发提交"); err == nil {
+				successes.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if successes.Load() != 1 {
+		t.Fatalf("successful submits = %d, want 1", successes.Load())
+	}
+	var pending int64
+	if err := db.Model(&Item{}).Where("status = ?", StatusPending).Count(&pending).Error; err != nil {
+		t.Fatal(err)
+	}
+	if pending != 1 {
+		t.Fatalf("pending rows = %d, want 1", pending)
+	}
+}
+
+func TestResubmitAfterDecideClearsPendingKey(t *testing.T) {
+	db := newReviewEnv(t)
+	first, err := Submit(db, 7, 1, "rental", "contract", 42, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decide(db, 9, first.ID, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Submit(db, 7, 1, "rental", "contract", 42, "")
+	if err != nil {
+		t.Fatalf("resubmit after approve: %v", err)
+	}
+	if second.Status != StatusPending {
+		t.Fatalf("second status = %q", second.Status)
 	}
 }

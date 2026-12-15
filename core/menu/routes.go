@@ -45,12 +45,29 @@ func handleList(db *gorm.DB) gin.HandlerFunc {
 		matrix := authz.Default()
 		opts := BuildOptions{FilterByCaps: matrix != nil}
 		if matrix != nil {
-			opts.Caps = matrix.Effective(c)
+			opts.Caps = resolveCaps(c, matrix)
 		}
 		opts.Hidden = hiddenMenus(db)
 		opts.ModuleAvailable = func(module string) bool { return !apps.Unavailable(module) }
 		response.Success(c, gin.H{"items": Build(opts)})
 	}
+}
+
+// resolveCaps 解析当前用户在菜单上的有效能力。
+//
+// 优先使用上游权限中间件写入的 authz 上下文（CtxCaps 或 CtxRole/CtxPerms）；
+// 标准 server 的 /api/menus 只挂了 RequireAuth，它只写常规的 "role" 键而不写
+// authz 上下文，此时按用户全局角色回退到矩阵的角色默认/超管全量能力，避免
+// 带 Cap 的菜单因为拿不到能力而被全部隐藏。
+func resolveCaps(c *gin.Context, matrix *authz.Matrix) []string {
+	if authz.HasCaps(c) || c.GetString(authz.CtxRole) != "" {
+		return matrix.Effective(c)
+	}
+	role := c.GetString("role")
+	if role == "admin" || matrix.IsSuperRole(role) {
+		return matrix.Keys()
+	}
+	return matrix.DefaultFor(role)
 }
 
 // hiddenMenus 读系统配置里的隐藏名单；没配置过或读失败都按「不隐藏」处理，

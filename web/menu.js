@@ -30,7 +30,9 @@ export function can(caps, key) {
  */
 export function canAll(caps, keys) {
   const list = Array.isArray(caps) ? caps : [];
-  return (Array.isArray(keys) ? keys : []).every((key) => !key || list.includes(key));
+  const wanted = normalizeKeys(keys);
+  if (wanted === null) return false;
+  return wanted.every((key) => !key || list.includes(key));
 }
 
 /**
@@ -41,9 +43,23 @@ export function canAll(caps, keys) {
  */
 export function canAny(caps, keys) {
   const list = Array.isArray(caps) ? caps : [];
-  const wanted = Array.isArray(keys) ? keys : [];
+  const wanted = normalizeKeys(keys);
+  if (wanted === null) return false;
   if (!wanted.length) return true;
   return wanted.some((key) => !key || list.includes(key));
+}
+
+/**
+ * 能力键归一化：数组原样使用；单个字符串按一个能力键处理（与 can 口径一致）；
+ * null/undefined 视为空；其它非法类型返回 null，由调用方按拒绝处理（不 fail-open）。
+ * @param {string[]|string|null|undefined} keys
+ * @returns {string[]|null}
+ */
+function normalizeKeys(keys) {
+  if (Array.isArray(keys)) return keys;
+  if (typeof keys === "string") return keys ? [keys] : [];
+  if (keys === null || keys === undefined) return [];
+  return null;
 }
 
 function text(value) {
