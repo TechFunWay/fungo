@@ -16,6 +16,10 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 备份自动计划（2026-12-15）
+
+- **自动备份支持多种定时计划**：`core/backup` 新增 `backup_schedule_*` 配置与 `PUT /backups/schedule`，支持每天 / 每隔 N 天 / 每周 / 每月（小月按最后一天）/ 每隔 N 小时五种模式，可设时间与保留份数；`GET /backups` 增加 `schedule` 字段（含 `next_run_at`）。旧 `backup_interval_hours` 配置在未写新键时继续走原逻辑，familyhub 等调用方不受影响；新增 `core/backup/schedule_test.go` 覆盖到点计算与接口保存。
+
 ### 全量代码审查修复（2026-12-15）
 
 对 60 个 `core/*` 包、`preset`、`cmd`、`internal/corecheck`、`scripts`、`web` 全量复查后进行的修复，

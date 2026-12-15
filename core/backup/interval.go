@@ -114,11 +114,25 @@ func runAutoBackupInterval() {
 		return
 	}
 
-	hours := backupIntervalHours(db)
-	due, err := autoBackupDue(dataDir, hours)
-	if err != nil {
-		logger.Error("自动备份检查失败: %v", err)
-		return
+	var due bool
+	if sched, hasNew := readSchedule(db); hasNew {
+		if sched.Mode == "" || !sched.Enabled {
+			return
+		}
+		latest, hasLatest, err := autoBackupLatest(dataDir)
+		if err != nil {
+			logger.Error("自动备份检查失败: %v", err)
+			return
+		}
+		due = backupScheduleDue(autoBackupNow(), sched, latest, hasLatest)
+	} else {
+		hours := backupIntervalHours(db)
+		var err error
+		due, err = autoBackupDue(dataDir, hours)
+		if err != nil {
+			logger.Error("自动备份检查失败: %v", err)
+			return
+		}
 	}
 	if !due {
 		return

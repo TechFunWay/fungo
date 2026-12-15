@@ -471,8 +471,11 @@ func registerBackupHandlers(g *gin.RouterGroup, db *gorm.DB, dataDir string) {
 			"auto_enabled":   autoEnabled(db),
 			"interval_hours": backupIntervalHours(db),
 			"keep_count":     keepCount(db),
+			"schedule":       scheduleView(db),
 		})
 	})
+
+	g.PUT("/backups/schedule", handleUpdateBackupSchedule(db))
 
 	g.POST("/backups", func(c *gin.Context) {
 		name, err := Create(db, dataDir)
