@@ -31,6 +31,7 @@ func main() {
 		"cmd/install_callback": "安装回调显式 exec main start 并等待就绪（2026-12-07 飞牛就绪门禁）",
 		"cmd/upgrade_callback": "升级回调显式 exec main start 并等待就绪（2026-12-07 飞牛就绪门禁）",
 		"cmd/config_callback":  "配置回调改用 exec main restart，把退出码透传给飞牛（2026-12-07 飞牛就绪门禁）",
+		"wizard/config":        "新增 wizard_host 监听地址项（留空安全默认，填 0.0.0.0 放开全部地址含 IPv6；飞牛审核要求默认只绑局域网 IPv4）",
 	}
 
 	bad := 0
