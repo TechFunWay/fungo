@@ -13,7 +13,8 @@ import (
 
 type Config struct {
 	Port int
-	// Host 是监听地址：0.0.0.0（默认）绑全部网卡，127.0.0.1 只允许本机访问。
+	// Host 是监听地址：留空（默认）只绑本机回环与各网卡局域网 IPv4（不监听 IPv6 全地址）；
+	// 0.0.0.0 恢复全部地址（IPv4 + IPv6 双栈，公网可达）；127.0.0.1 只允许本机访问。
 	// 交互式 setup 会逐项问这一条（技能 app-setup，2026-12-09），所以底座必须真的按它绑端口。
 	Host    string
 	DataDir string
@@ -77,7 +78,7 @@ func Parse() Config {
 func ParseWithError() (Config, error) {
 	var errs []string
 	flag.IntVar(&C.Port, "port", version.Ident.Port(), "服务监听端口（环境变量 PORT）")
-	flag.StringVar(&C.Host, "host", "0.0.0.0", "监听地址：0.0.0.0 全部网卡，127.0.0.1 只允许本机（环境变量 HOST）")
+	flag.StringVar(&C.Host, "host", "", "监听地址：留空只监听本机回环与局域网 IPv4（不监听 IPv6 全地址）；0.0.0.0 全部地址（含 IPv6，公网可达）；127.0.0.1 只允许本机（环境变量 HOST）")
 	flag.StringVar(&C.DataDir, "data-dir", "./data", "数据目录：数据库、上传文件、日志（环境变量 DATA_DIR）")
 	flag.StringVar(&C.WebDir, "web-dir", "./", "直连端口版前端静态文件目录（环境变量 WEB_DIR）")
 	flag.StringVar(&C.GatewayWebDir, "gateway-web-dir", "", "飞牛网关前缀版前端目录（仅 -fnos-app；默认与 -web-dir 相同，环境变量 GATEWAY_WEB_DIR）")
@@ -317,8 +318,9 @@ func PrintHelp() {
   -port int
         服务监听端口（默认 %d，环境变量 PORT）
   -host string
-        监听地址：0.0.0.0 全部网卡（局域网可访问），127.0.0.1 只允许本机
-        （默认 "0.0.0.0"，环境变量 HOST；对应交互式 setup 的「监听地址」一项）
+        监听地址：留空（默认）只监听本机回环与局域网 IPv4（不监听 IPv6 全地址）；
+        0.0.0.0 全部地址（IPv4 + IPv6 双栈，公网可达）；127.0.0.1 只允许本机
+        （环境变量 HOST；对应交互式 setup 的「监听地址」一项）
   -data-dir string
         数据目录，存放数据库、上传文件与日志（默认 "./data"，环境变量 DATA_DIR）
   -db-driver string

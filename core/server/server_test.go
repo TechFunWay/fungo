@@ -625,6 +625,7 @@ func TestFnOSListensOnPortAndGatewaySocket(t *testing.T) {
 	}
 	listeners, err := listen(config.Config{
 		Port:          0,
+		Host:          "127.0.0.1",
 		FnOSApp:       true,
 		GatewaySocket: socket,
 		GatewayPrefix: "/app/techfunway-smallgo",
@@ -643,6 +644,100 @@ func TestFnOSListensOnPortAndGatewaySocket(t *testing.T) {
 	}
 }
 
+func TestDefaultListenScopeIsLANIPv4Only(t *testing.T) {
+	hosts := defaultTCPListenHosts()
+	if len(hosts) == 0 || hosts[0] != "127.0.0.1" {
+		t.Fatalf("default hosts must start with loopback, got %v", hosts)
+	}
+	for _, h := range hosts {
+		ip := net.ParseIP(h)
+		if ip == nil || ip.To4() == nil || ip.IsUnspecified() || !isLANIPv4(ip) {
+			t.Fatalf("default host %q is not a restricted LAN IPv4 address", h)
+		}
+	}
+	for _, h := range []string{"0.0.0.0", "::", "8.8.8.8", "2408:826a::1"} {
+		if isLANIPv4(net.ParseIP(h)) {
+			t.Fatalf("isLANIPv4(%s) = true, want false", h)
+		}
+	}
+}
+
+func TestTCPListenTargetsDefaultIsRestricted(t *testing.T) {
+	want := defaultTCPListenHosts()
+	for _, host := range []string{"", "*"} {
+		targets := tcpListenTargets(host, 8915)
+		if len(targets) != len(want) {
+			t.Fatalf("host %q: %d targets, want %d", host, len(targets), len(want))
+		}
+		for _, tg := range targets {
+			if tg.network != "tcp4" {
+				t.Fatalf("host %q: network = %q, want tcp4", host, tg.network)
+			}
+			h, p, err := net.SplitHostPort(tg.addr)
+			if err != nil || p != "8915" {
+				t.Fatalf("host %q: bad target %q", host, tg.addr)
+			}
+			ip := net.ParseIP(h)
+			if ip == nil || ip.To4() == nil || ip.IsUnspecified() || !isLANIPv4(ip) {
+				t.Fatalf("host %q: target %q is not a restricted LAN IPv4 address", host, tg.addr)
+			}
+		}
+	}
+	// 0.0.0.0 是用户口径的「全部地址（含 IPv6）」开关：保持原 net.Listen("tcp",
+	// "0.0.0.0:端口") 的双栈行为，不能被默认的受限口径截走。
+	all := tcpListenTargets("0.0.0.0", 8915)
+	if len(all) != 1 || all[0].network != "tcp" || all[0].addr != "0.0.0.0:8915" {
+		t.Fatalf("explicit 0.0.0.0 targets = %#v", all)
+	}
+	// :: 仍兼容，但不再推荐；文档统一让用户填 0.0.0.0。
+	v6 := tcpListenTargets("::", 8915)
+	if len(v6) != 1 || v6[0].network != "tcp6" || v6[0].addr != "[::]:8915" {
+		t.Fatalf("explicit :: targets = %#v", v6)
+	}
+	// 具体的 IPv4 / IPv6 地址按原样绑定（tcp 网络由地址本身决定）。
+	if got := tcpListenTargets("127.0.0.1", 8915); len(got) != 1 || got[0].network != "tcp" || got[0].addr != "127.0.0.1:8915" {
+		t.Fatalf("explicit ipv4 targets = %#v", got)
+	}
+	if got := tcpListenTargets("::1", 8915); len(got) != 1 || got[0].network != "tcp" || got[0].addr != "[::1]:8915" {
+		t.Fatalf("explicit ipv6 targets = %#v", got)
+	}
+}
+
+func TestListenDefaultBindsOnlyLANIPv4(t *testing.T) {
+	probe, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	probe.Close()
+
+	listeners, err := listen(config.Config{Port: port})
+	if err != nil {
+		t.Fatalf("listen default: %v", err)
+	}
+	defer func() {
+		for _, l := range listeners {
+			l.Listener.Close()
+		}
+	}()
+	hosts := defaultTCPListenHosts()
+	if len(listeners) != len(hosts) {
+		t.Fatalf("listener count %d, want %d (%v)", len(listeners), len(hosts), hosts)
+	}
+	for _, l := range listeners {
+		addr, ok := l.Listener.Addr().(*net.TCPAddr)
+		if !ok {
+			t.Fatalf("non-TCP listener %T", l.Listener.Addr())
+		}
+		if addr.Port != port {
+			t.Fatalf("listener port %d, want %d", addr.Port, port)
+		}
+		if addr.IP.To4() == nil || addr.IP.IsUnspecified() || !isLANIPv4(addr.IP) {
+			t.Fatalf("listener %s is not a restricted LAN IPv4 address", addr)
+		}
+	}
+}
+
 func TestListenRejectsRegularGatewaySocketFile(t *testing.T) {
 	dir := t.TempDir()
 	socket := filepath.Join(dir, "app.sock")
@@ -650,7 +745,7 @@ func TestListenRejectsRegularGatewaySocketFile(t *testing.T) {
 	if err := os.WriteFile(socket, want, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	listeners, err := listen(config.Config{Port: 0, FnOSApp: true, GatewaySocket: socket, GatewayPrefix: "/app/techfunway-smallgo"})
+	listeners, err := listen(config.Config{Port: 0, Host: "127.0.0.1", FnOSApp: true, GatewaySocket: socket, GatewayPrefix: "/app/techfunway-smallgo"})
 	if err == nil {
 		for _, listener := range listeners {
 			_ = listener.Listener.Close()
@@ -672,7 +767,7 @@ func TestListenReusesStaleSocket(t *testing.T) {
 	if err := stale.Close(); err != nil {
 		t.Fatal(err)
 	}
-	listeners, err := listen(config.Config{Port: 0, FnOSApp: true, GatewaySocket: socket, GatewayPrefix: "/app/techfunway-smallgo"})
+	listeners, err := listen(config.Config{Port: 0, Host: "127.0.0.1", FnOSApp: true, GatewaySocket: socket, GatewayPrefix: "/app/techfunway-smallgo"})
 	if err != nil {
 		t.Fatalf("陈旧 socket 应可安全重建: %v", err)
 	}

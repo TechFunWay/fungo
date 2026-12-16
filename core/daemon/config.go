@@ -14,8 +14,10 @@ import (
 // 与具体应用无关的中性默认值。端口不在这里出现：它属于应用身份，
 // 必须调用 DefaultPort() 在运行时从 version.Ident 取。
 const (
-	// DefaultHost 是监听全部网卡的地址，也是 setup 向导的默认值。
-	DefaultHost = "0.0.0.0"
+	// DefaultHost 是默认监听地址：空串（不是 0.0.0.0）。空 = core/server 的受限默认
+	// （本机回环 + 局域网 IPv4，不监听 IPv6 全地址）；0.0.0.0 是「全部地址（IPv4+IPv6
+	// 双栈、公网可达）」的显式开关。它也是 setup 向导的默认值。
+	DefaultHost = ""
 	// DefaultLogMode 是日志模式默认值（release/debug 二选一）。
 	DefaultLogMode = "release"
 	// DefaultRateLimit 对齐 core/config 的 -rate-limit 默认值（次/分钟，0 表示不限）。
@@ -34,8 +36,9 @@ const DefaultStartTimeout = time.Duration(DefaultStartTimeoutSeconds) * time.Sec
 
 // HostFlagName 是应用命令行里「监听地址」这个参数的名字，默认 "-host"。
 //
-// 底座 core/config 自 2026-12-11 起提供 -host（默认 0.0.0.0 绑全部网卡，填 127.0.0.1
-// 只允许本机），所以 setup 问到的「监听地址」默认就能真的生效。
+// 底座 core/config 自 2026-12-11 起提供 -host（默认留空只绑本机回环 + 局域网 IPv4，
+// 0.0.0.0 = 全部地址含 IPv6，127.0.0.1 只允许本机），所以 setup 问到的「监听地址」
+// 默认就能真的生效。
 // 万一某个应用的命令行自己占了 -host 这个名字、或者压根不认它，把它改成别的名字
 // 或设成空串（空串 = 不透传监听地址）即可：
 //

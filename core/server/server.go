@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -177,7 +178,7 @@ func Start() {
 	logger.Info("========================================")
 	logger.Info("  %s %s", version.AppName, version.Version)
 	logger.Info("========================================")
-	logger.Info("  Listen:      %s", ListenAddress(cfg.Host, cfg.Port))
+	logger.Info("  Listen:      %s", listenSummary(cfg.Host, cfg.Port))
 	logger.Info("  Data Dir:    %s", cfg.DataDir)
 	logger.Info("  Database:    %s（驱动 %s）", databaseLabel(cfg), cfg.DBDriver)
 	if dualEntry {
@@ -323,16 +324,116 @@ func newDirectHandler(handler http.Handler, cfg config.Config) http.Handler {
 	})
 }
 
-// ListenAddress 把「监听地址 + 端口」拼成 net.Listen 要用的形式：
-// 空值与 0.0.0.0 / :: / * 一律按全部网卡（":端口"，与底座历史行为完全一致），
-// 其余按具体地址绑定（填 127.0.0.1 就只允许本机访问）。
-// 调用时机：listen() 绑端口；应用侧要打印访问地址时也可以复用。
+// ListenAddress 把「监听地址 + 端口」拼成单个展示用地址（历史兼容）。
+// 实际绑定已经由 tcpListenTargets 决定：默认（空 / *）绑多个本机回环 + 局域网 IPv4 地址，
+// 0.0.0.0 是原双栈全部地址（含 IPv6）的开关，127.0.0.1 只允许本机。
+// 不要拿这个函数的结果反推 listen() 实际绑在哪。
 func ListenAddress(host string, port int) string {
 	h := strings.TrimSpace(host)
 	if h == "" || h == "0.0.0.0" || h == "::" || h == "*" {
 		return fmt.Sprintf(":%d", port)
 	}
 	return net.JoinHostPort(h, strconv.Itoa(port))
+}
+
+// defaultTCPListenHosts 返回默认直连端口允许监听的 IPv4 地址：本机回环
+// 127.0.0.1 + 各网卡上的局域网 IPv4（RFC1918 私有地址、链路本地地址、
+// 100.64.0.0/10 运营商级共享地址）。
+//
+// 飞牛应用中心审核指出：net.Listen("tcp", ":端口") 在 Linux 上会绑到 IPv6
+// 全地址 [::]:端口（双栈），设备带公网 IPv6 时端口直接暴露。所以默认不用
+// 通配地址、也不监听任何 IPv6 地址，只绑上述具体地址。
+func defaultTCPListenHosts() []string {
+	hosts := []string{"127.0.0.1"}
+	seen := map[string]bool{"127.0.0.1": true}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return hosts
+	}
+	for _, a := range addrs {
+		ipnet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip4 := ipnet.IP.To4()
+		if ip4 == nil || !isLANIPv4(ip4) {
+			continue
+		}
+		s := ip4.String()
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		hosts = append(hosts, s)
+	}
+	sort.Strings(hosts[1:])
+	return hosts
+}
+
+// isLANIPv4 判断一个 IPv4 地址是否属于对局域网可见的范围：回环、私有地址、
+// 链路本地地址与 100.64.0.0/10（运营商级 NAT 共享地址）。公网 IPv4 不算，
+// 避免把直连端口暴露到公网地址上。
+func isLANIPv4(ip net.IP) bool {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	if ip4.IsLoopback() || ip4.IsPrivate() || ip4.IsLinkLocalUnicast() {
+		return true
+	}
+	return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+}
+
+type tcpListenTarget struct {
+	network string
+	addr    string
+}
+
+// normalizeHost 去掉方括号，兼容 "[::]" 这种 IPv6 写法。
+func normalizeHost(host string) string {
+	h := strings.TrimSpace(host)
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
+	}
+	return h
+}
+
+// tcpListenTargets 返回直连端口本次要绑定的 network/addr 列表。
+//
+//   - 空值 / *（默认）：只绑 127.0.0.1 与各网卡局域网 IPv4（tcp4），
+//     不监听 IPv6 全地址；这是飞牛应用中心审核要求的默认口径。
+//   - 0.0.0.0：全部地址开关。按原口径 net.Listen("tcp", "0.0.0.0:端口") 绑定，
+//     Go 在 Linux 上是 [::]:端口 IPv6 双栈监听（IPv4 也能连），公网 IPv6 可达。
+//     用户口径是「IPv6 用 0.0.0.0，不用 ::」。
+//   - ::：仅保留兼容，不再推荐；建议统一用 0.0.0.0 表达全部地址。
+//   - 其它 IP / localhost：按该地址绑定。
+func tcpListenTargets(host string, port int) []tcpListenTarget {
+	h := normalizeHost(host)
+	p := strconv.Itoa(port)
+	switch h {
+	case "", "*":
+		hosts := defaultTCPListenHosts()
+		targets := make([]tcpListenTarget, 0, len(hosts))
+		for _, ip := range hosts {
+			targets = append(targets, tcpListenTarget{network: "tcp4", addr: net.JoinHostPort(ip, p)})
+		}
+		return targets
+	case "0.0.0.0":
+		return []tcpListenTarget{{network: "tcp", addr: net.JoinHostPort("0.0.0.0", p)}}
+	case "::":
+		return []tcpListenTarget{{network: "tcp6", addr: net.JoinHostPort("::", p)}}
+	}
+	return []tcpListenTarget{{network: "tcp", addr: net.JoinHostPort(h, p)}}
+}
+
+// listenSummary 是启动日志里的监听地址清单，与 tcpListenTargets 同一口径。
+func listenSummary(host string, port int) string {
+	targets := tcpListenTargets(host, port)
+	addrs := make([]string, 0, len(targets))
+	for _, t := range targets {
+		addrs = append(addrs, t.addr)
+	}
+	return strings.Join(addrs, ", ")
 }
 
 // entryRouters builds the routers for both fnOS entries.
@@ -424,33 +525,43 @@ func databaseLabel(cfg config.Config) string {
 }
 
 func listen(cfg config.Config) ([]listenerBinding, error) {
-	tcpListener, err := net.Listen("tcp", ListenAddress(cfg.Host, cfg.Port))
-	if err != nil {
-		return nil, err
+	targets := tcpListenTargets(cfg.Host, cfg.Port)
+	listeners := make([]listenerBinding, 0, len(targets)+1)
+	closeListeners := func() {
+		for _, l := range listeners {
+			l.Listener.Close()
+		}
 	}
-	listeners := []listenerBinding{{Listener: tcpListener}}
+	for _, t := range targets {
+		l, err := net.Listen(t.network, t.addr)
+		if err != nil {
+			closeListeners()
+			return nil, err
+		}
+		listeners = append(listeners, listenerBinding{Listener: l})
+	}
 	if !cfg.FnOSApp {
 		return listeners, nil
 	}
 	if cfg.GatewaySocket == "" {
-		tcpListener.Close()
+		closeListeners()
 		return nil, fmt.Errorf("-fnos-app requires -gateway-socket")
 	}
 	if !strings.HasPrefix(cfg.GatewayPrefix, "/app/") {
-		tcpListener.Close()
+		closeListeners()
 		return nil, fmt.Errorf("-gateway-prefix must begin with /app/")
 	}
 	if err := os.MkdirAll(filepath.Dir(cfg.GatewaySocket), 0755); err != nil {
-		tcpListener.Close()
+		closeListeners()
 		return nil, fmt.Errorf("create gateway socket directory: %w", err)
 	}
 	if err := removeGatewaySocket(cfg.GatewaySocket); err != nil {
-		tcpListener.Close()
+		closeListeners()
 		return nil, fmt.Errorf("remove stale gateway socket: %w", err)
 	}
 	listener, err := net.Listen("unix", cfg.GatewaySocket)
 	if err != nil {
-		tcpListener.Close()
+		closeListeners()
 		return nil, fmt.Errorf("listen on gateway socket: %w", err)
 	}
 	return append(listeners, listenerBinding{Listener: listener, IsFnOSGateway: true}), nil

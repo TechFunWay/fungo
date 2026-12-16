@@ -16,6 +16,21 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 默认监听收敛为局域网 IPv4，显式 0.0.0.0 仍可公开（2026-12-16）
+
+- **飞牛应用中心审核指出 IPv6 全地址监听暴露风险**：`-host` 留空（新默认）时，`core/server` 不再用
+  `net.Listen("tcp", ":端口")` 双栈，而是用 `tcp4` 逐个绑定 `127.0.0.1` + 各网卡局域网 IPv4
+  （私网 / 链路本地 / 100.64.0.0/10），不监听任何 IPv6 地址。`-host` 的 flag 默认值从 `0.0.0.0` 改为空。
+- **`-host 0.0.0.0` 仍是「全部地址」开关**（用户口径：IPv6 用 0.0.0.0，不用 ::）：显式填它恢复
+  `net.Listen("tcp", "0.0.0.0:端口")` 原来的 IPv4+IPv6 双栈监听，公网 IPv6 可直连；
+  `127.0.0.1` 只允许本机，其它具体 IP 照旧。`::` 仅保留兼容、文档不再推荐。
+- `core/daemon.DefaultHost` 也改为空（setup 默认写安全口径）。启动日志的 Listen 改为列出真实绑定地址
+  （`listenSummary`）；`ListenAddress` 只保留兼容用途。
+- 兼容提醒：默认监听地址在启动时枚举，网卡 IP 变化后需重启服务；`points-hub`、`familyhub`、
+  `fundemo` 通过本地 replace 自动受益。fnOS 包「运行配置 → 监听地址」（wizard_host）留空=安全默认，
+  填 `0.0.0.0`=公开（含 IPv6）。
+- 新增/更新 `core/server` 监听范围回归测试（含 `-host 0.0.0.0` 双栈）；`go test ./...` 全绿。
+
 ### 备份自动计划（2026-12-15）
 
 - **自动备份支持多种定时计划**：`core/backup` 新增 `backup_schedule_*` 配置与 `PUT /backups/schedule`，支持每天 / 每隔 N 天 / 每周 / 每月（小月按最后一天）/ 每隔 N 小时五种模式，可设时间与保留份数；`GET /backups` 增加 `schedule` 字段（含 `next_run_at`）。旧 `backup_interval_hours` 配置在未写新键时继续走原逻辑，familyhub 等调用方不受影响；新增 `core/backup/schedule_test.go` 覆盖到点计算与接口保存。
