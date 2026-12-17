@@ -199,6 +199,8 @@ func handleFnOSIdentity(gatewayPrefix string) gin.HandlerFunc {
 		}
 		response.Success(c, map[string]interface{}{
 			"fnos_username": identity.Username,
+			// 是否飞牛管理员：登录页据此在「未绑定」时给出「创建管理员并绑定」入口。
+			"fnos_is_admin": identity.IsAdmin,
 		})
 	}
 }
@@ -248,6 +250,7 @@ func handleFnOSLogin(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 			response.Success(c, map[string]interface{}{
 				"binding_required":   true,
 				"fnos_username":      identity.Username,
+				"fnos_is_admin":      identity.IsAdmin,
 				"has_accounts":       accountCount > 0,
 				"suggested_mode":     suggestedMode,
 				"suggested_username": suggestedUsername,

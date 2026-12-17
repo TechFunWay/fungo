@@ -206,6 +206,16 @@ func Register(db *gorm.DB, username string, password string, jwtSecret string) (
 	return result, err
 }
 
+// hasSuperAdmin 判断库里是否已有超级管理员：飞牛管理员开通账号时，只有
+// 还没有超管才占用唯一槽位，否则按普通管理员创建（槽位为 NULL）。
+func hasSuperAdmin(db *gorm.DB) bool {
+	var n int64
+	if err := db.Model(&database.User{}).Where("super_admin_slot IS NOT NULL").Count(&n).Error; err != nil {
+		return true // 查不清就当已有超管，宁可创建普通管理员也不撞唯一槽位
+	}
+	return n > 0
+}
+
 // superAdminSlot 返回唯一槽位值 1。用指针是为了让数据库存 NULL 而不是 0，
 // 这样唯一索引允许多个普通用户、只允许一个超级管理员。
 func superAdminSlot() *int {
@@ -358,16 +368,21 @@ func provisionFnOSAccount(db *gorm.DB, identity FnOSIdentity, jwtSecret string) 
 			if err != nil {
 				return err
 			}
-			if allowRegister != "true" {
+			// 飞牛管理员（NAS 所有者）不受应用自助注册开关限制：网关身份由飞牛
+			// 注入且带管理员标记，允许直接开通管理员账号。否则库里有账号、飞牛
+			// 账号又没绑定时，一键登录只剩「绑定已有账号」一条路，首装与审核都会卡死。
+			if allowRegister != "true" && !identity.IsAdmin {
 				return ErrRegisterDisabled
 			}
 		}
 		role := "user"
-		if userCount == 0 {
+		if userCount == 0 || identity.IsAdmin {
 			role = "admin"
 		}
+		// 超级管理员槽位只发给「第一个管理员」；已经有超管时，飞牛管理员开通的
+		// 账号按普通管理员（role=admin、槽位为 NULL）创建，不能抢唯一槽位。
 		var slot *int
-		if role == "admin" {
+		if role == "admin" && !hasSuperAdmin(tx) {
 			slot = superAdminSlot()
 		}
 		user := database.User{
@@ -458,7 +473,9 @@ func BindFnOSAccount(db *gorm.DB, identity FnOSIdentity, username, password, mod
 				if err != nil {
 					return err
 				}
-				if allowRegister != "true" {
+				// 与 provisionFnOSAccount 同口径：飞牛管理员可绕过自助注册开关，
+				// 直接创建并绑定管理员账号（网关身份已由飞牛注入并校验）。
+				if allowRegister != "true" && !identity.IsAdmin {
 					return ErrRegisterDisabled
 				}
 			}
@@ -481,11 +498,11 @@ func BindFnOSAccount(db *gorm.DB, identity FnOSIdentity, username, password, mod
 				return err
 			}
 			role := "user"
-			if userCount == 0 {
+			if userCount == 0 || identity.IsAdmin {
 				role = "admin"
 			}
 			var slot *int
-			if role == "admin" {
+			if role == "admin" && !hasSuperAdmin(tx) {
 				slot = superAdminSlot()
 			}
 			user = database.User{Username: username, Password: hashedPassword, Role: role, Status: 1, APIKey: auth.GenerateAPIKey(), AuthVersion: 1, SuperAdminSlot: slot}
