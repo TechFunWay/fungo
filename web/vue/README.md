@@ -59,3 +59,7 @@
 - 登录 / 注册：光标在用户名框、密码框分别按一次回车都要提交成功（无头浏览器各点一次）；
 - 支持作者：二维码 200px、容器 `max-w-[320px]`、说明与匿名计数各压成单行小字；
 - 复制完成后在应用里跑 `node <底座路径>/scripts/check-web-conventions.mjs web/src`，必须 0 命中。
+
+## 统一登录流程定稿（2026-12-18）
+
+LoginView.vue / RegisterView.vue 只提供视觉与可访问性骨架（原生 form 回车提交、手机端紧凑、type=button 等硬约束）；**页面状态机（register / login / unbound）、飞牛授权弹窗、未绑定三分支、`allow_register` 开关、唯一超管、`/a/pending` 等业务逻辑以 `../docs/unified-login-flow.md` 为准**，新应用照着该规范实现。

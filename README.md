@@ -287,6 +287,24 @@ import (
 - 两个入口的未知 API 一律返回 404 JSON，绝不把 SPA 壳回给 `fetch`；
 - 只给一版前端（不给 `-gateway-web-dir`）时保持旧的单路由行为：直连端口把 `/` 重定向到网关前缀。
 
+## 统一登录流程（2026-12-18 定稿，新应用照此实现）
+
+完整规范、接口契约与验收矩阵见 [docs/unified-login-flow.md](docs/unified-login-flow.md)（父仓库同步 `docs/fungo-unified-login-flow.md`）；参考实现 points-hub v0.3.3–v0.3.5（Login.vue / unified_login.go / fnos_state.go / admin.go / Pending.vue）。
+
+- 唯一 `/login` 入口：管理员与成员共用；账号支持用户名 / 邮箱 / 手机号（成员可用编号），按 `kind` 自动分流。
+- 空库（setup-required=true）默认「创建超级管理员」注册页：单个账号框（自动识别邮箱/手机号）+ 密码至少 6 位 + 确认密码；不能靠飞牛授权自动生成超管。
+- 超级管理员全系统唯一：`super_admin_slot` 唯一槽位（`role=admin && SuperAdminSlot!=nil`）；旧版没有槽位的 role=admin 假超管迁移时降为普通用户。
+- 飞牛身份只在用户点「使用 NAS 登录」→ 授权弹窗显示当前 fnos_username →「授权」之后才读取；账密登录/注册绝不读 `X-Trim-*`、绝不自动绑定。授权弹窗只有授权/取消，没有使用其他账号，点遮罩不关闭；PC 居中。
+- 授权后的四个分支：已绑定管理员→登录；已绑定成员→成员端；first_admin_required→register 页（显示已授权飞牛账号）；未绑定→下条。
+- 未绑定页按 `can_register` 给入口：true → 创建应用账号 / 绑定已有账号 / 跳过，暂不绑定；false → 「当前未开放注册功能」+ 仅绑定已有账号 + 退出到登录页面。
+- 飞牛授权新建账号默认 `role=user` 无后台权限（只有 userCount==0 时第一个账号是超管）；`fnos_is_admin` 只决定管理员/成员建号入口，不授予应用权限。
+- 无后台权限账号也有管理员 token：前端调 `/pointshub/admin/overview` 得到 403 → `/a/pending`「等待管理员授权」页（刷新权限 / 退出登录）；超级管理员在「管理员权限」页勾权限后刷新即可。
+- `allow_register` 只控制自助注册和未绑定飞牛建号；不控制账号登录、绑定已有账号、首次无管理员时建超管、管理员在后台建号。
+- 邮箱/手机号登录取真实用户必须走 `database.FindUserByLogin`（不能只按 username 查，否则 uid=0 无效令牌）。
+- 管理员权限页列所有后台账号（含普通用户），并显示「飞牛绑定」列（`fnos_bound` → 已绑定/未绑定）。
+
+底座已提供：`core/user` 的 Login / Register / LoginWithFnOS / BindFnOSAccountWithContact / SetLocalAccount、`core/server` 的飞牛双入口、`core/sysconfig` 的 `allow_register`。新应用按上述流程接入，不另起一套。
+
 ## 交互式 setup 与后台守护
 
 `server/main.go` 里一行接入（脚手架生成的应用已经带好）：
