@@ -120,8 +120,14 @@ func LoginWithGuard(db *gorm.DB, username, password, passwordMd5, jwtSecret, ip 
 // 计入 login_attempts，否则攻击者可用 /auth/fnos/bind 绕过登录锁定猜密码。
 // 其余 mode（register）不涉及密码校验，直接转发。
 func BindFnOSAccountWithGuard(db *gorm.DB, identity FnOSIdentity, username, password, mode, jwtSecret, ip string) (map[string]interface{}, error) {
+	return BindFnOSAccountWithGuardContact(db, identity, username, password, "", "", mode, jwtSecret, ip)
+}
+
+// BindFnOSAccountWithGuardContact 是带邮箱/手机号的绑定入口，失败计数口径与
+// BindFnOSAccountWithGuard 完全一致。
+func BindFnOSAccountWithGuardContact(db *gorm.DB, identity FnOSIdentity, username, password, email, phone, mode, jwtSecret, ip string) (map[string]interface{}, error) {
 	if mode != "bind" {
-		return BindFnOSAccount(db, identity, username, password, mode, jwtSecret)
+		return BindFnOSAccountWithContact(db, identity, username, password, email, phone, mode, jwtSecret)
 	}
 	normalized := NormalizeUsername(username)
 	ip = normalizeLoginIP(ip)
@@ -134,7 +140,7 @@ func BindFnOSAccountWithGuard(db *gorm.DB, identity FnOSIdentity, username, pass
 	if !allowed {
 		return nil, &LoginLockedError{RetryAfter: retryAfter}
 	}
-	result, err := BindFnOSAccount(db, identity, username, password, mode, jwtSecret)
+	result, err := BindFnOSAccountWithContact(db, identity, username, password, email, phone, mode, jwtSecret)
 	if err == nil {
 		if clearErr := clearLoginAttempts(db, normalized, ip); clearErr != nil {
 			logger.Warn("user: 清空飞牛绑定失败计数失败 user=%q ip=%s: %v", normalized, ip, clearErr)

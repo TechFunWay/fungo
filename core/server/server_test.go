@@ -269,13 +269,23 @@ func TestFnOSOneClickLoginAndBinding(t *testing.T) {
 		t.Fatalf("fnos identity status %d body %s", w.Code, w.Body.String())
 	}
 	identity := decode(t, w)["data"].(map[string]interface{})
-	if identity["fnos_username"] != "nas-admin" {
+	if identity["fnos_username"] != "nas-admin" || identity["first_admin_required"] != true || identity["bound"] != false {
 		t.Fatalf("unexpected fnos identity: %#v", identity)
 	}
 
-	// A gateway-authenticated NAS account without a binding signs straight in:
-	// an identically-named passwordless app account is auto-provisioned and
-	// bound (2026-10-11: binding is optional, pure fnOS login must work).
+	// 空库：飞牛登录不再偷偷开号，必须由用户显式创建超级管理员（2026-12-18 新口径）。
+	w = doFnOSJSON(r, http.MethodPost, base+"/login", "1000", "nas-admin", nil)
+	if w.Code != http.StatusOK || decode(t, w)["data"].(map[string]interface{})["first_admin_required"] != true {
+		t.Fatalf("empty db fnos login should require first admin: status %d body %s", w.Code, w.Body.String())
+	}
+
+	// 第一次注册必须显式创建超级管理员账号。
+	w = doJSON(r, http.MethodPost, "/app/techfunway-smallgo/api/auth/register", "", map[string]string{"username": "admin", "password": "secret123"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("register first admin status %d body %s", w.Code, w.Body.String())
+	}
+
+	// 已有账号后，未绑定的飞牛管理员可跳过建号：落一条无密码的纯飞牛账号直接登录。
 	w = doFnOSJSON(r, http.MethodPost, base+"/login", "1000", "nas-admin", nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("unbound fnos login status %d body %s", w.Code, w.Body.String())
@@ -285,7 +295,7 @@ func TestFnOSOneClickLoginAndBinding(t *testing.T) {
 		t.Fatalf("unbound fnos login should auto-provision: %#v", data)
 	}
 	if u := data["user"].(map[string]interface{}); u["username"] != "nas-admin" || u["role"] != "admin" {
-		t.Fatalf("provisioned user should be the first admin: %#v", u)
+		t.Fatalf("provisioned fnos admin should be admin: %#v", u)
 	}
 	var provisioned database.User
 	if err := db.Where("username = ?", "nas-admin").First(&provisioned).Error; err != nil {
@@ -295,29 +305,22 @@ func TestFnOSOneClickLoginAndBinding(t *testing.T) {
 		t.Fatalf("provisioned account should be passwordless and bound: %#v", provisioned)
 	}
 
-	// The explicit create-and-bind flow still exists for users who want a
-	// named, password-protected account.
+	// 显式创建 + 绑定（带密码）的路径仍然可用。
 	w = doFnOSJSON(r, http.MethodPost, base+"/bind", "1500", "nas-second", map[string]string{
 		"mode": "register", "username": "smallgo-admin", "password": "secret123",
 	})
-	if w.Code != http.StatusOK {
+	if w.Code != http.StatusOK || decode(t, w)["data"].(map[string]interface{})["token"] == "" {
 		t.Fatalf("fnos register/bind status %d body %s", w.Code, w.Body.String())
 	}
-	bound := decode(t, w)["data"].(map[string]interface{})
-	// The auto-provisioned "nas-admin" is already the first (admin) account,
-	// so this explicitly created account is a regular user.
-	if bound["token"] == "" || bound["user"].(map[string]interface{})["role"] != "user" {
-		t.Fatalf("unexpected bound result: %#v", bound)
-	}
-	var user database.User
-	if err := db.Where("username = ?", "smallgo-admin").First(&user).Error; err != nil {
+	var boundUser database.User
+	if err := db.Where("username = ?", "smallgo-admin").First(&boundUser).Error; err != nil {
 		t.Fatal(err)
 	}
-	if user.FnOSUserID == nil || *user.FnOSUserID != 1500 || user.FnOSUsername != "nas-second" {
-		t.Fatalf("fnos binding not persisted: %#v", user)
+	if boundUser.FnOSUserID == nil || *boundUser.FnOSUserID != 1500 || boundUser.FnOSUsername != "nas-second" {
+		t.Fatalf("fnos binding not persisted: %#v", boundUser)
 	}
 
-	// Later one-click logins require no application password.
+	// 之后同一飞牛身份再登录不需要密码。
 	w = doFnOSJSON(r, http.MethodPost, base+"/login", "1000", "renamed-nas-admin", nil)
 	if w.Code != http.StatusOK || decode(t, w)["data"].(map[string]interface{})["token"] == "" {
 		t.Fatalf("bound fnos login failed: status %d body %s", w.Code, w.Body.String())
@@ -326,8 +329,7 @@ func TestFnOSOneClickLoginAndBinding(t *testing.T) {
 		t.Fatalf("fnos username refresh failed: user=%#v err=%v", provisioned, err)
 	}
 
-	// Prefer binding an existing application account instead of accidentally
-	// creating another data silo when a NAS identity has not been linked yet.
+	// 同名冲突不再要 binding_required：直接派生一个空闲用户名跳过建号。
 	w = doJSON(r, http.MethodPost, "/app/techfunway-smallgo/api/auth/register", "", map[string]string{"username": "same-name", "password": "secret123"})
 	if w.Code != http.StatusOK {
 		t.Fatalf("create matching account: status %d body %s", w.Code, w.Body.String())
@@ -337,14 +339,14 @@ func TestFnOSOneClickLoginAndBinding(t *testing.T) {
 		t.Fatalf("matching fnos login status %d body %s", w.Code, w.Body.String())
 	}
 	data = decode(t, w)["data"].(map[string]interface{})
-	if data["binding_required"] != true || data["has_accounts"] != true || data["suggested_mode"] != "bind" || data["suggested_username"] != "same-name" {
-		t.Fatalf("matching account should suggest bind: %#v", data)
+	if data["provisioned"] != true || data["token"] == "" {
+		t.Fatalf("collision should still skip-provision under a derived name: %#v", data)
 	}
-	if data["auto_username"] != "same-name_fnos" {
-		t.Fatalf("collision should derive a free username: %#v", data)
+	if u := data["user"].(map[string]interface{}); u["username"] != "same-name_fnos" {
+		t.Fatalf("collision should derive a free username: %#v", u)
 	}
 
-	// A different NAS user with a free username still signs straight in.
+	// 任意的空闲用户名也直接落纯飞牛账号。
 	w = doFnOSJSON(r, http.MethodPost, base+"/login", "4000", "different-nas-name", nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("different-name fnos login status %d body %s", w.Code, w.Body.String())
@@ -354,30 +356,13 @@ func TestFnOSOneClickLoginAndBinding(t *testing.T) {
 		t.Fatalf("free-username fnos login should auto-provision: %#v", data)
 	}
 
-	// The skip path (name collision): create a passwordless fnOS-managed
-	// account under the derived name — binding stays optional, never forced.
-	w = doFnOSJSON(r, http.MethodPost, base+"/bind", "5000", "same-name", map[string]string{
-		"mode": "register", "username": "same-name_fnos", "password": "",
-	})
-	if w.Code != http.StatusOK {
-		t.Fatalf("skip-path fnos register status %d body %s", w.Code, w.Body.String())
-	}
-	var fnosOnly database.User
-	if err := db.Where("username = ?", "same-name_fnos").First(&fnosOnly).Error; err != nil {
-		t.Fatal(err)
-	}
-	if fnosOnly.Password != "" || fnosOnly.FnOSUserID == nil || *fnosOnly.FnOSUserID != 5000 {
-		t.Fatalf("skip-path account should be passwordless and bound: %#v", fnosOnly)
-	}
-
-	// Password login is refused for passwordless accounts with a clear hint.
+	// 纯飞牛账号的密码登录会被拒绝并给出口径提示。
 	w = doJSON(r, http.MethodPost, "/app/techfunway-smallgo/api/auth/login", "", map[string]string{"username": "same-name_fnos", "password": "secret123"})
 	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "纯飞牛登录账号") {
 		t.Fatalf("passwordless account login should explain itself: status %d body %s", w.Code, w.Body.String())
 	}
 
-	// A later NAS user can bind an existing application account by proving its
-	// password, even though that account was not created through fnOS.
+	// 一个 NAS 用户仍可凭密码绑定一个已有的普通账号。
 	w = doJSON(r, http.MethodPost, "/app/techfunway-smallgo/api/auth/register", "", map[string]string{"username": "existing-user", "password": "secret123"})
 	if w.Code != http.StatusOK {
 		t.Fatalf("create existing account: status %d body %s", w.Code, w.Body.String())
@@ -502,9 +487,7 @@ func TestFnOSTicketHandoff(t *testing.T) {
 	r, db := setupFnOSTestRouter(t)
 	const base = "/app/techfunway-smallgo/api/auth/fnos"
 
-	// The NAS identity's username is taken by an existing app account, so the
-	// one-click login cannot auto-provision and reports binding_required with
-	// a derived free username instead.
+	// 同名冲突：登录会派生空闲用户名，跳过建号直接登录。
 	w := doJSON(r, http.MethodPost, "/app/techfunway-smallgo/api/auth/register", "", map[string]string{"username": "nas-admin", "password": "secret123"})
 	if w.Code != http.StatusOK {
 		t.Fatalf("create colliding account: status %d body %s", w.Code, w.Body.String())
@@ -520,24 +503,19 @@ func TestFnOSTicketHandoff(t *testing.T) {
 		t.Fatal("empty ticket")
 	}
 
-	// A ticket is single-use in effect: login and bind share it, but the token
-	// finally handed to the browser must authenticate on the TCP listener.
+	// 用票据在 TCP 上完成飞牛登录：同名派生后自动落纯飞牛账号并登录。
 	w = doTicketJSON(r, http.MethodPost, base+"/login", ticket, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("tcp ticket login status %d body %s", w.Code, w.Body.String())
 	}
 	data := decode(t, w)["data"].(map[string]interface{})
-	if data["binding_required"] != true || data["auto_username"] != "nas-admin_fnos" {
-		t.Fatalf("expected binding_required with derived username, got %#v", data)
+	if data["provisioned"] != true || data["token"] == "" {
+		t.Fatalf("ticket login should provision after name collision: %#v", data)
 	}
-
-	w = doTicketJSON(r, http.MethodPost, base+"/bind", ticket, map[string]string{
-		"mode": "register", "username": "ticket-admin", "password": "secret123",
-	})
-	if w.Code != http.StatusOK {
-		t.Fatalf("tcp ticket bind status %d body %s", w.Code, w.Body.String())
+	if u := data["user"].(map[string]interface{}); u["username"] != "nas-admin_fnos" {
+		t.Fatalf("ticket login should derive a free username: %#v", data)
 	}
-	token := decode(t, w)["data"].(map[string]interface{})["token"].(string)
+	token := data["token"].(string)
 
 	w = doJSON(r, http.MethodGet, "/app/techfunway-smallgo/api/auth/check", token, nil)
 	if w.Code != http.StatusOK || decode(t, w)["data"].(map[string]interface{})["authenticated"] != true {
@@ -555,7 +533,7 @@ func TestFnOSTicketHandoff(t *testing.T) {
 	}
 
 	var user database.User
-	if err := db.Where("username = ?", "ticket-admin").First(&user).Error; err != nil {
+	if err := db.Where("username = ?", "nas-admin_fnos").First(&user).Error; err != nil {
 		t.Fatal(err)
 	}
 	if user.FnOSUserID == nil || *user.FnOSUserID != 1000 {

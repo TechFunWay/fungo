@@ -221,6 +221,10 @@ func TestHandleFnOSLoginConcurrentTicketAllowsOneSuccess(t *testing.T) {
 func TestHandleFnOSProvisionConcurrentTicketCreatesOneAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := setupUserSecurityTestDB(t)
+	// 已有账号才会走「跳过建号」的纯飞牛账号开通；空库必须由用户显式建超管。
+	if err := db.Create(&database.User{Username: "seed", Password: "x", Role: "admin", Status: 1, AuthVersion: 1}).Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
 	identity := FnOSIdentity{UserID: 110, Username: "provisioned-nas"}
 	ticket, err := storeFnOSTicket(identity)
 	if err != nil {
@@ -268,8 +272,8 @@ func TestHandleFnOSProvisionConcurrentTicketCreatesOneAccount(t *testing.T) {
 	if err := db.Model(&database.User{}).Count(&userCount).Error; err != nil {
 		t.Fatalf("count users: %v", err)
 	}
-	if userCount != 1 {
-		t.Fatalf("concurrent provision created %d accounts, want 1", userCount)
+	if userCount != 2 {
+		t.Fatalf("concurrent provision created %d accounts, want 2", userCount)
 	}
 	var auditCount int64
 	if err := db.Model(&database.AuditLog{}).Where("action = ?", "fnos_login").Count(&auditCount).Error; err != nil {
@@ -288,7 +292,7 @@ func TestHandleFnOSProvisionConcurrentTicketCreatesOneAccount(t *testing.T) {
 	}
 }
 
-func TestFnOSTicketSurvivesBindingRequiredThenBind(t *testing.T) {
+func TestFnOSLoginWithTakenUsernameDerivesFreeName(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := setupUserSecurityTestDB(t)
 	passwordHash, err := auth.HashPassword("correct-password")
@@ -312,84 +316,36 @@ func TestFnOSTicketSurvivesBindingRequiredThenBind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store ticket: %v", err)
 	}
-
 	router := gin.New()
 	router.POST("/login", handleFnOSLogin(db, ""))
-	router.POST("/bind", handleFnOSBind(db, ""))
 	loginReq := httptest.NewRequest(http.MethodPost, "/login", nil)
 	loginReq.Header.Set("X-FnOS-Ticket", ticket)
 	loginResp := httptest.NewRecorder()
 	router.ServeHTTP(loginResp, loginReq)
 	if loginResp.Code != http.StatusOK {
-		t.Fatalf("binding_required login status = %d, body=%s", loginResp.Code, loginResp.Body.String())
+		t.Fatalf("skip-provision login status = %d, body=%s", loginResp.Code, loginResp.Body.String())
 	}
-	var loginBody struct {
+	var body struct {
 		Code int `json:"code"`
 		Data struct {
-			BindingRequired bool `json:"binding_required"`
+			Token       string `json:"token"`
+			Provisioned bool   `json:"provisioned"`
+			User        struct {
+				Username string `json:"username"`
+			} `json:"user"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(loginResp.Body.Bytes(), &loginBody); err != nil {
+	if err := json.Unmarshal(loginResp.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode login response: %v", err)
 	}
-	if loginBody.Code != response.CodeSuccess || !loginBody.Data.BindingRequired {
-		t.Fatalf("login did not return binding_required: %s", loginResp.Body.String())
+	if body.Code != response.CodeSuccess || body.Data.Token == "" || !body.Data.Provisioned {
+		t.Fatalf("login did not provision a fnos-only account: %s", loginResp.Body.String())
 	}
-	if _, ok := lookupFnOSTicket(ticket); !ok {
-		t.Fatal("binding_required consumed the ticket before bind")
-	}
-
-	failedBindReq := httptest.NewRequest(http.MethodPost, "/bind", bytes.NewBufferString(
-		`{"mode":"bind","username":"existing-nas","password":"wrong-password"}`,
-	))
-	failedBindReq.Header.Set("Content-Type", "application/json")
-	failedBindReq.Header.Set("X-FnOS-Ticket", ticket)
-	failedBindResp := httptest.NewRecorder()
-	router.ServeHTTP(failedBindResp, failedBindReq)
-	if failedBindResp.Code != http.StatusBadRequest {
-		t.Fatalf("failed bind status = %d, body=%s", failedBindResp.Code, failedBindResp.Body.String())
-	}
-	if _, ok := lookupFnOSTicket(ticket); !ok {
-		t.Fatal("failed bind consumed the ticket instead of releasing it")
-	}
-
-	bindReq := httptest.NewRequest(http.MethodPost, "/bind", bytes.NewBufferString(
-		`{"mode":"bind","username":"existing-nas","password":"correct-password"}`,
-	))
-	bindReq.Header.Set("Content-Type", "application/json")
-	bindReq.Header.Set("X-FnOS-Ticket", ticket)
-	bindResp := httptest.NewRecorder()
-	router.ServeHTTP(bindResp, bindReq)
-	if bindResp.Code != http.StatusOK {
-		t.Fatalf("same-ticket bind status = %d, body=%s", bindResp.Code, bindResp.Body.String())
-	}
-	var bindBody response.Response
-	if err := json.Unmarshal(bindResp.Body.Bytes(), &bindBody); err != nil {
-		t.Fatalf("decode bind response: %v", err)
-	}
-	if bindBody.Code != response.CodeSuccess {
-		t.Fatalf("same-ticket bind failed: %s", bindResp.Body.String())
+	if body.Data.User.Username != "existing-nas_fnos" {
+		t.Fatalf("derived username = %q, want existing-nas_fnos", body.Data.User.Username)
 	}
 	if _, ok := lookupFnOSTicket(ticket); ok {
-		t.Fatal("successful bind did not consume the ticket")
-	}
-	var bound database.User
-	if err := db.Where("username = ?", identity.Username).First(&bound).Error; err != nil {
-		t.Fatalf("load bound user: %v", err)
-	}
-	if bound.FnOSUserID == nil || *bound.FnOSUserID != identity.UserID {
-		t.Fatalf("fnOS binding was not persisted: %+v", bound.FnOSUserID)
-	}
-
-	replayReq := httptest.NewRequest(http.MethodPost, "/bind", bytes.NewBufferString(
-		`{"mode":"bind","username":"existing-nas","password":"correct-password"}`,
-	))
-	replayReq.Header.Set("Content-Type", "application/json")
-	replayReq.Header.Set("X-FnOS-Ticket", ticket)
-	replayResp := httptest.NewRecorder()
-	router.ServeHTTP(replayResp, replayReq)
-	if replayResp.Code != http.StatusUnauthorized {
-		t.Fatalf("replayed bind ticket status = %d, want 401", replayResp.Code)
+		t.Fatal("successful login did not consume the ticket")
 	}
 }
 
@@ -564,7 +520,7 @@ func TestFnOSLeasedTicketRejectsRequestBeforeBusiness(t *testing.T) {
 	})
 }
 
-func TestLoginWithFnOSRegisterDisabledReturnsForbidden(t *testing.T) {
+func TestLoginWithFnOSRegisterDisabledStillAllowsSkip(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := setupUserSecurityTestDB(t)
 	if err := db.Create(&database.User{
@@ -579,8 +535,19 @@ func TestLoginWithFnOSRegisterDisabledReturnsForbidden(t *testing.T) {
 		t.Fatalf("disable registration: %v", err)
 	}
 	identity := FnOSIdentity{UserID: 104, Username: "new-fn-os-user"}
-	if result, err := LoginWithFnOS(db, identity, userTestJWTSecret); !errors.Is(err, ErrRegisterDisabled) || result != nil {
-		t.Fatalf("LoginWithFnOS result=%v err=%v, want ErrRegisterDisabled", result, err)
+	result, err := LoginWithFnOS(db, identity, userTestJWTSecret)
+	if err != nil {
+		t.Fatalf("LoginWithFnOS: %v", err)
+	}
+	if disabled, _ := result["register_disabled"].(bool); !disabled {
+		t.Fatalf("missing register_disabled notice: %v", result)
+	}
+	if notice, _ := result["notice"].(string); notice == "" {
+		t.Fatalf("missing notice text: %v", result)
+	}
+	user, ok := result["user"].(map[string]interface{})
+	if !ok || user["role"] != "user" || user["has_password"] != false {
+		t.Fatalf("skip-provisioned account should be a passwordless user: %v", result)
 	}
 
 	ticket, err := storeFnOSTicket(identity)
@@ -593,66 +560,25 @@ func TestLoginWithFnOSRegisterDisabledReturnsForbidden(t *testing.T) {
 	req.Header.Set("X-FnOS-Ticket", ticket)
 	resp := httptest.NewRecorder()
 	router.ServeHTTP(resp, req)
-	if resp.Code != http.StatusForbidden {
-		t.Fatalf("login status = %d, want 403; body=%s", resp.Code, resp.Body.String())
-	}
-	var body response.Response
-	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if body.Code != response.CodeRegisterDisabled || body.Message != ErrRegisterDisabled.Error() {
-		t.Fatalf("unexpected register-disabled response: %s", resp.Body.String())
-	}
-	var userCount int64
-	if err := db.Model(&database.User{}).Count(&userCount).Error; err != nil {
-		t.Fatalf("count users: %v", err)
-	}
-	if userCount != 1 {
-		t.Fatalf("user count = %d, want 1; automatic provisioning bypassed registration switch", userCount)
-	}
-	if _, ok := lookupFnOSTicket(ticket); !ok {
-		t.Fatal("failed login should not consume its ticket")
-	}
-	if err := sysconfig.UpdateConfig(db, "allow_register", "true", 0); err != nil {
-		t.Fatalf("enable registration: %v", err)
-	}
-	retryReq := httptest.NewRequest(http.MethodPost, "/login", nil)
-	retryReq.Header.Set("X-FnOS-Ticket", ticket)
-	retryResp := httptest.NewRecorder()
-	router.ServeHTTP(retryResp, retryReq)
-	if retryResp.Code != http.StatusOK {
-		t.Fatalf("same-ticket retry after failure status = %d, body=%s", retryResp.Code, retryResp.Body.String())
-	}
-	if err := db.Model(&database.User{}).Count(&userCount).Error; err != nil {
-		t.Fatalf("count users after retry: %v", err)
-	}
-	if userCount != 2 {
-		t.Fatalf("user count after successful retry = %d, want 2", userCount)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("login status = %d, want 200; body=%s", resp.Code, resp.Body.String())
 	}
 }
 
-func TestLoginWithFnOSFirstAccountBypassesRegisterDisabled(t *testing.T) {
+func TestLoginWithFnOSFirstAccountRequiresExplicitAdmin(t *testing.T) {
 	db := setupUserSecurityTestDB(t)
 	if err := sysconfig.UpdateConfig(db, "allow_register", "false", 0); err != nil {
 		t.Fatalf("disable registration: %v", err)
 	}
 	identity := FnOSIdentity{UserID: 105, Username: "first-admin"}
-	result, err := LoginWithFnOS(db, identity, userTestJWTSecret)
-	if err != nil {
-		t.Fatalf("first-account initialization was rejected: %v", err)
-	}
-	if provisioned, _ := result["provisioned"].(bool); !provisioned {
-		t.Fatalf("first fnOS account was not provisioned: %v", result)
-	}
-	user, ok := result["user"].(map[string]interface{})
-	if !ok || user["role"] != "admin" {
-		t.Fatalf("first fnOS account is not admin: %v", result)
+	if _, err := LoginWithFnOS(db, identity, userTestJWTSecret); !errors.Is(err, ErrFirstAdminRequired) {
+		t.Fatalf("first fnOS login err = %v, want ErrFirstAdminRequired", err)
 	}
 	var userCount int64
 	if err := db.Model(&database.User{}).Count(&userCount).Error; err != nil {
 		t.Fatalf("count users: %v", err)
 	}
-	if userCount != 1 {
-		t.Fatalf("user count = %d, want 1", userCount)
+	if userCount != 0 {
+		t.Fatalf("user count = %d, want 0", userCount)
 	}
 }

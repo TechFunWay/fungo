@@ -29,8 +29,13 @@ type User struct {
 	// binding identifier, never an API token or credential.
 	FnOSUserID   *uint `gorm:"uniqueIndex"`
 	FnOSUsername string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	// Email / Phone 是可选登录名：管理员在后台填写，飞牛纯账号也可以自己设置。
+	// 用指针是为了让「没填」落成 NULL 而不是空串——唯一索引把空串当成一个值，
+	// 多个 NULL 才允许并存。登录时按 用户名 → 邮箱 → 手机号 依次匹配。
+	Email     *string `gorm:"size:128;uniqueIndex"`
+	Phone     *string `gorm:"size:32;uniqueIndex"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 type SystemConfig struct {
@@ -108,6 +113,63 @@ func FindUserByUsername(db *gorm.DB, username string) (User, error) {
 	}
 	err := db.Where(map[string]interface{}{"username": NormalizeUsername(username)}).First(&u).Error
 	return u, err
+}
+
+// NormalizeEmail 统一邮箱登录名：去首尾空白并转小写（邮箱本地部分理论上区分大小写，
+// 但所有主流邮箱服务都不区分，统一小写才能避免「同一个邮箱大小写不同查不到」）。
+func NormalizeEmail(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// NormalizePhone 统一手机号登录名：去掉空格、连字符、括号，保留开头的 +。
+// 不做国家码补全——只要求「输入什么样、入库什么样」，避免猜错归属地。
+func NormalizePhone(s string) string {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	for i, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == '+' && i == 0:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// FindUserByLogin 是账号密码登录的唯一查询入口：先按用户名，再按邮箱，最后按手机号。
+//
+// 顺序有意义：用户名允许数字，直接拿手机号当用户名的人不该被邮箱/手机号规则抢走；
+// 邮箱一定含 @，不会与用户名冲突；手机号放最后，只有前两者都没命中才按手机号查。
+func FindUserByLogin(db *gorm.DB, account string) (User, error) {
+	var u User
+	if db == nil {
+		return u, fmt.Errorf("database: 库句柄为空")
+	}
+	account = strings.TrimSpace(account)
+	if account == "" {
+		return u, gorm.ErrRecordNotFound
+	}
+	if err := db.Where("username = ?", NormalizeUsername(account)).First(&u).Error; err == nil {
+		return u, nil
+	} else if err != gorm.ErrRecordNotFound {
+		return u, err
+	}
+	if strings.Contains(account, "@") {
+		if err := db.Where("email = ?", NormalizeEmail(account)).First(&u).Error; err == nil {
+			return u, nil
+		} else if err != gorm.ErrRecordNotFound {
+			return u, err
+		}
+	}
+	if phone := NormalizePhone(account); phone != "" {
+		if err := db.Where("phone = ?", phone).First(&u).Error; err == nil {
+			return u, nil
+		} else if err != gorm.ErrRecordNotFound {
+			return u, err
+		}
+	}
+	return u, gorm.ErrRecordNotFound
 }
 
 // 五个核心表的显式表名与元数据声明（2026-12-12）。

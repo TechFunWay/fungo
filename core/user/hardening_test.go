@@ -76,26 +76,47 @@ func TestRegisterRejectsInvalidUsernames(t *testing.T) {
 
 func TestFnOSProvisionValidatesUsernameAndSetsAdminSlot(t *testing.T) {
 	db := setupUserSecurityTestDB(t)
-	if _, err := LoginWithFnOS(db, FnOSIdentity{UserID: 901, Username: "x"}, userTestJWTSecret); !errors.Is(err, ErrUsernameLength) {
-		t.Fatalf("short fnos username err = %v, want ErrUsernameLength", err)
-	}
-	if _, err := LoginWithFnOS(db, FnOSIdentity{UserID: 902, Username: "bad name"}, userTestJWTSecret); !errors.Is(err, ErrUsernameCharset) {
-		t.Fatalf("bad fnos username err = %v, want ErrUsernameCharset", err)
+	// 空库：第一个账号必须显式创建为超级管理员，飞牛登录不能悄悄开通。
+	if _, err := LoginWithFnOS(db, FnOSIdentity{UserID: 900, Username: "first"}, userTestJWTSecret); !errors.Is(err, ErrFirstAdminRequired) {
+		t.Fatalf("empty db fnos login err = %v, want ErrFirstAdminRequired", err)
 	}
 	var count int64
 	db.Model(&database.User{}).Count(&count)
 	if count != 0 {
-		t.Fatalf("invalid fnos usernames created %d users", count)
+		t.Fatalf("empty db fnos login created %d users", count)
 	}
-	if _, err := LoginWithFnOS(db, FnOSIdentity{UserID: 903, Username: "First-Nas"}, userTestJWTSecret); err != nil {
-		t.Fatalf("valid fnos provision: %v", err)
+	if _, err := Register(db, "root", "password123", userTestJWTSecret); err != nil {
+		t.Fatalf("register first admin: %v", err)
 	}
-	var u database.User
-	if err := db.Where("username = ?", "first-nas").First(&u).Error; err != nil {
+
+	// 已有账号：跳过建号，落一条纯飞牛账号（role=user，无密码）。
+	for _, identity := range []FnOSIdentity{
+		{UserID: 901, Username: "x"},
+		{UserID: 902, Username: "bad name"},
+		{UserID: 903, Username: "First-Nas"},
+	} {
+		if _, err := LoginWithFnOS(db, identity, userTestJWTSecret); err != nil {
+			t.Fatalf("fnos provision %q: %v", identity.Username, err)
+		}
+	}
+	var fnosUsers []database.User
+	if err := db.Where("fn_os_user_id IS NOT NULL").Find(&fnosUsers).Error; err != nil {
 		t.Fatal(err)
 	}
-	if u.Role != "admin" || u.SuperAdminSlot == nil || *u.SuperAdminSlot != 1 {
-		t.Fatalf("first fnos account must occupy admin slot: %+v", u)
+	if len(fnosUsers) != 3 {
+		t.Fatalf("fnos users = %d, want 3", len(fnosUsers))
+	}
+	for _, u := range fnosUsers {
+		if u.Role != "user" || u.Password != "" || u.SuperAdminSlot != nil {
+			t.Fatalf("fnos-only account must be plain user without password: %+v", u)
+		}
+	}
+	var u database.User
+	if err := db.Where("fn_os_user_id = ?", 903).First(&u).Error; err != nil {
+		t.Fatal(err)
+	}
+	if u.Username != "first-nas" {
+		t.Fatalf("fnos username = %q, want first-nas", u.Username)
 	}
 }
 
@@ -362,5 +383,44 @@ func TestRegisterErrorMappingForSlotsAndDuplicates(t *testing.T) {
 	}
 	if w := post("duprace", "password123"); w.Code != http.StatusConflict {
 		t.Fatalf("duplicate username via HTTP: HTTP %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestLoginAcceptsEmailAndPhone(t *testing.T) {
+	db := setupUserSecurityTestDB(t)
+	if _, err := RegisterWithContact(db, "mailuser", "password123", " A@B.com ", "138-0013-8000", userTestJWTSecret); err != nil {
+		t.Fatalf("register with contact: %v", err)
+	}
+	for _, account := range []string{"mailuser", "a@b.com", "13800138000"} {
+		result, err := Login(db, account, "password123", "", "secret")
+		if err != nil {
+			t.Fatalf("login by %q: %v", account, err)
+		}
+		if result["token"] == nil {
+			t.Fatalf("login by %q issued no token", account)
+		}
+	}
+	if _, err := RegisterWithContact(db, "other", "password123", "a@b.com", "", userTestJWTSecret); !errors.Is(err, ErrContactTaken) {
+		t.Fatalf("duplicate email err = %v, want ErrContactTaken", err)
+	}
+	if _, err := RegisterWithContact(db, "other", "password123", "", "13800138000", userTestJWTSecret); !errors.Is(err, ErrContactTaken) {
+		t.Fatalf("duplicate phone err = %v, want ErrContactTaken", err)
+	}
+}
+
+func TestSetLocalAccountUpgradesFnOSAccount(t *testing.T) {
+	db := setupUserSecurityTestDB(t)
+	uid := uint(77)
+	if err := db.Create(&database.User{Username: "fnos77", Password: "", Role: "user", Status: 1, AuthVersion: 1, FnOSUserID: &uid}).Error; err != nil {
+		t.Fatalf("create fnos account: %v", err)
+	}
+	if _, err := SetLocalAccount(db, 1, "named", "password123", "me@example.com", "13900139000"); err != nil {
+		t.Fatalf("set local account: %v", err)
+	}
+	if _, err := Login(db, "me@example.com", "password123", "", "secret"); err != nil {
+		t.Fatalf("login after upgrade: %v", err)
+	}
+	if _, err := SetLocalAccount(db, 1, "", "password456", "", ""); err == nil {
+		t.Fatal("second upgrade should be rejected")
 	}
 }

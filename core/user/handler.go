@@ -58,6 +58,8 @@ func handleRegister(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 		var req struct {
 			Username string `json:"username" binding:"required"`
 			Password string `json:"password" binding:"required"`
+			Email    string `json:"email"`
+			Phone    string `json:"phone"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			response.ErrorBadRequest(c, "请输入用户名和密码")
@@ -65,12 +67,14 @@ func handleRegister(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 		}
 
 		secret := getJWTSecret(db)
-		result, err := Register(db, req.Username, req.Password, secret)
+		result, err := RegisterWithContact(db, req.Username, req.Password, req.Email, req.Phone, secret)
 		if err != nil {
 			switch {
 			case errors.Is(err, ErrRegisterDisabled):
 				response.Error(c, http.StatusForbidden, response.CodeRegisterDisabled, err.Error())
 			case errors.Is(err, ErrUserExists):
+				response.Error(c, http.StatusConflict, response.CodeUserExists, err.Error())
+			case errors.Is(err, ErrContactTaken):
 				response.Error(c, http.StatusConflict, response.CodeUserExists, err.Error())
 			case errors.Is(err, ErrPasswordTooShort), errors.Is(err, ErrPasswordTooLong):
 				response.ErrorBadRequest(c, err.Error())
@@ -148,19 +152,8 @@ func handleLogin(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 // that listener because the gateway intercepts the application's own
 // Authorization credentials.
 func fnOSIdentity(c *gin.Context) (FnOSIdentity, bool) {
-	if c.Request.Context().Value(fnOSGatewayContextKey{}) == true {
-		uid, err := strconv.ParseUint(c.GetHeader("X-Trim-Userid"), 10, 32)
-		username := c.GetHeader("X-Trim-Username")
-		if err != nil || uid == 0 || username == "" {
-			response.ErrorUnauthorized(c, "未获取到飞牛 NAS 登录信息")
-			return FnOSIdentity{}, false
-		}
-		return FnOSIdentity{
-			UserID: uint(uid),
-			// 登录名统一小写（NormalizeUsername 的注释有跨库原因），网关头原样传大小写不影响匹配。
-			Username: NormalizeUsername(username),
-			IsAdmin:  c.GetHeader("X-Trim-Isadmin") == "true",
-		}, true
+	if identity, ok := GatewayFnOSIdentity(c); ok {
+		return identity, true
 	}
 	ticket := c.GetHeader("X-FnOS-Ticket")
 	if ticket == "" {
@@ -176,6 +169,27 @@ func fnOSIdentity(c *gin.Context) (FnOSIdentity, bool) {
 	return identity, true
 }
 
+// GatewayFnOSIdentity 只读取网关注入的飞牛身份（X-Trim-*），不读一次性票据、
+// 不写响应，供应用自己做分支（例如成员端用飞牛身份登录）。
+//
+// 直连入口会剥离 X-Trim-*，因此这里返回 false，应用据此保持「直连只认应用账号」。
+func GatewayFnOSIdentity(c *gin.Context) (FnOSIdentity, bool) {
+	if c.Request.Context().Value(fnOSGatewayContextKey{}) != true {
+		return FnOSIdentity{}, false
+	}
+	uid, err := strconv.ParseUint(c.GetHeader("X-Trim-Userid"), 10, 32)
+	username := c.GetHeader("X-Trim-Username")
+	if err != nil || uid == 0 || username == "" {
+		return FnOSIdentity{}, false
+	}
+	return FnOSIdentity{
+		UserID: uint(uid),
+		// 登录名统一小写（NormalizeUsername 的注释有跨库原因），网关头原样传大小写不影响匹配。
+		Username: NormalizeUsername(username),
+		IsAdmin:  c.GetHeader("X-Trim-Isadmin") == "true",
+	}, true
+}
+
 func setLoginAuditContext(c *gin.Context, result map[string]interface{}) {
 	user, ok := result["user"].(map[string]interface{})
 	if !ok {
@@ -189,7 +203,7 @@ func setLoginAuditContext(c *gin.Context, result map[string]interface{}) {
 	}
 }
 
-func handleFnOSIdentity(gatewayPrefix string) gin.HandlerFunc {
+func handleFnOSIdentity(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 飞牛授权流程的会话归飞牛登录所有：先清残留的账密会话 Cookie。
 		clearSessionCookie(c, gatewayPrefix)
@@ -197,10 +211,23 @@ func handleFnOSIdentity(gatewayPrefix string) gin.HandlerFunc {
 		if !ok {
 			return
 		}
+		// 库里一个账号都没有时，登录页要直接给出「创建超级管理员」表单：
+		// 第一个账号必须显式创建（2026-12-18 用户定调），不能靠飞牛身份开通。
+		var userCount int64
+		if err := db.Model(&database.User{}).Count(&userCount).Error; err != nil {
+			response.ErrorInternal(c, "检查应用账号状态失败")
+			return
+		}
+		// 这个飞牛身份是否已经绑定了应用账号（含"跳过建号"自动开的纯飞牛账号）。
+		// 登录页据此决定是直接登录、还是先给出绑定/创建入口。
+		var boundUser database.User
+		bound := db.Where("fn_os_user_id = ?", identity.UserID).First(&boundUser).Error == nil
 		response.Success(c, map[string]interface{}{
 			"fnos_username": identity.Username,
 			// 是否飞牛管理员：登录页据此在「未绑定」时给出「创建管理员并绑定」入口。
-			"fnos_is_admin": identity.IsAdmin,
+			"fnos_is_admin":        identity.IsAdmin,
+			"first_admin_required": userCount == 0,
+			"bound":                bound,
 		})
 	}
 }
@@ -221,6 +248,15 @@ func handleFnOSLogin(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 		}
 		defer releaseFnOSTicketLease(ticket)
 		result, err := LoginWithFnOS(db, identity, getJWTSecret(db))
+		if errors.Is(err, ErrFirstAdminRequired) {
+			// 不是失败：告诉登录页「先建超级管理员」，前端直接切到建号表单。
+			response.Success(c, map[string]interface{}{
+				"first_admin_required": true,
+				"fnos_username":        identity.Username,
+				"fnos_is_admin":        identity.IsAdmin,
+			})
+			return
+		}
 		if errors.Is(err, ErrRegisterDisabled) {
 			response.Error(c, http.StatusForbidden, response.CodeRegisterDisabled, err.Error())
 			return
@@ -291,6 +327,8 @@ func handleFnOSBind(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 			// Password 允许为空：空密码 = 创建纯飞牛账号（不设密码，只能飞牛授权登录）。
 			Username string `json:"username" binding:"required"`
 			Password string `json:"password"`
+			Email    string `json:"email"`
+			Phone    string `json:"phone"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			response.ErrorBadRequest(c, "请输入应用账号和密码")
@@ -302,7 +340,7 @@ func handleFnOSBind(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 			return
 		}
 		defer releaseFnOSTicketLease(ticket)
-		result, err := BindFnOSAccountWithGuard(db, identity, req.Username, req.Password, req.Mode, getJWTSecret(db), c.ClientIP())
+		result, err := BindFnOSAccountWithGuardContact(db, identity, req.Username, req.Password, req.Email, req.Phone, req.Mode, getJWTSecret(db), c.ClientIP())
 		if err != nil {
 			var locked *LoginLockedError
 			if errors.As(err, &locked) {
@@ -319,6 +357,8 @@ func handleFnOSBind(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 			case errors.Is(err, ErrRegisterDisabled):
 				response.Error(c, http.StatusForbidden, response.CodeRegisterDisabled, err.Error())
 			case errors.Is(err, ErrUserExists), errors.Is(err, ErrFnOSAlreadyBound):
+				response.Error(c, http.StatusConflict, response.CodeUserExists, err.Error())
+			case errors.Is(err, ErrContactTaken):
 				response.Error(c, http.StatusConflict, response.CodeUserExists, err.Error())
 			case errors.Is(err, ErrSetupInProgress):
 				response.Error(c, http.StatusConflict, response.CodeConflict, err.Error())
@@ -367,6 +407,45 @@ func handleFnOSBindSelf(db *gorm.DB) gin.HandlerFunc {
 		}
 		consumeFnOSTicket(ticket)
 		audit.Log(db, c, "fnos_bind_self", "user", userID, "绑定飞牛 NAS 账号")
+		response.Success(c, result)
+	}
+}
+
+// handleFnOSSetAccount 给纯飞牛账号补上本地登录方式：用户名（可留空沿用）、
+// 新密码、可选邮箱/手机号。已经设过密码的账号会被拒绝，走修改密码接口。
+func handleFnOSSetAccount(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password" binding:"required"`
+			Email    string `json:"email"`
+			Phone    string `json:"phone"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.ErrorBadRequest(c, "请输入新密码")
+			return
+		}
+		userID := c.GetUint("userID")
+		if userID == 0 {
+			response.ErrorUnauthorized(c, "请先登录")
+			return
+		}
+		result, err := SetLocalAccount(db, userID, req.Username, req.Password, req.Email, req.Phone)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrUserNotFound):
+				response.Error(c, http.StatusNotFound, response.CodeNotFound, err.Error())
+			case errors.Is(err, ErrUserExists), errors.Is(err, ErrContactTaken):
+				response.Error(c, http.StatusConflict, response.CodeUserExists, err.Error())
+			case errors.Is(err, ErrPasswordTooShort), errors.Is(err, ErrPasswordTooLong),
+				errors.Is(err, ErrUsernameLength), errors.Is(err, ErrUsernameCharset):
+				response.ErrorBadRequest(c, err.Error())
+			default:
+				response.ErrorBadRequest(c, err.Error())
+			}
+			return
+		}
+		audit.Log(db, c, "fnos_set_account", "user", userID, "飞牛账号设置本地登录方式")
 		response.Success(c, result)
 	}
 }
@@ -641,13 +720,16 @@ func RegisterRoutes(publicGroup *gin.RouterGroup, optionalAuthGroup *gin.RouterG
 		publicGroup.POST("/auth/fnos/ticket", handleFnOSTicket())
 		// identity 同时挂 GET 与 POST：只读当前网关身份，两个方法都幂等，
 		// 防止前端方法不匹配落进 404 兜底返回 SPA 网页。
-		publicGroup.GET("/auth/fnos/identity", handleFnOSIdentity(gatewayPrefix))
-		publicGroup.POST("/auth/fnos/identity", handleFnOSIdentity(gatewayPrefix))
+		publicGroup.GET("/auth/fnos/identity", handleFnOSIdentity(db, gatewayPrefix))
+		publicGroup.POST("/auth/fnos/identity", handleFnOSIdentity(db, gatewayPrefix))
 		publicGroup.POST("/auth/fnos/login", handleFnOSLogin(db, gatewayPrefix))
 		publicGroup.POST("/auth/fnos/bind", handleFnOSBind(db, gatewayPrefix))
 		// 后期绑定：把当前登录的应用账号绑到当前飞牛身份，需要应用会话
 		// （网关域走会话 Cookie，直连端口走 JWT），所以挂在 auth 组。
 		authGroup.POST("/auth/fnos/bind-self", handleFnOSBindSelf(db))
+		// 设置自己的账号：纯飞牛账号登录后补用户名/密码/邮箱/手机号，
+		// 之后就能用账号密码登录（2026-12-18 用户定调「后期设置自己的账号」）。
+		authGroup.POST("/auth/fnos/account", handleFnOSSetAccount(db))
 	}
 
 	optionalAuthGroup.GET("/auth/check", handleCheckAuth(db))

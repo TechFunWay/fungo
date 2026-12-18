@@ -44,6 +44,12 @@ var (
 	ErrFnOSAlreadyBound  = errors.New("此飞牛 NAS 账号已绑定其他应用账号")
 	ErrUsernameLength    = errors.New("用户名长度需在 2 到 32 之间")
 	ErrUsernameCharset   = errors.New("用户名只能包含字母、数字、下划线、连字符与点")
+	// ErrFirstAdminRequired 是「库里一个账号都没有」时的飞牛登录结果：
+	// 第一个账号必须是显式创建的超级管理员（用户定调：首次必须创建应用账号），
+	// 不能靠飞牛身份悄悄开通，否则安装向导和审核都无法确认管理员是谁。
+	ErrFirstAdminRequired = errors.New("首次使用请先创建超级管理员账号")
+	// ErrContactTaken 是邮箱/手机号已被别的账号占用（登录名全局唯一）。
+	ErrContactTaken = errors.New("该邮箱或手机号已被其他账号使用")
 )
 
 // FnOSIdentity is the trusted identity context added by the fnOS unified
@@ -124,8 +130,18 @@ func ValidateUsername(username string) (string, error) {
 }
 
 func Register(db *gorm.DB, username string, password string, jwtSecret string) (map[string]interface{}, error) {
+	return RegisterWithContact(db, username, password, "", "", jwtSecret)
+}
+
+// RegisterWithContact 是带邮箱/手机号的注册入口：邮箱与手机号只作为登录名，
+// 不做验证码验证（当前没有短信/邮件通道），填了就要求全局唯一。
+func RegisterWithContact(db *gorm.DB, username string, password string, email string, phone string, jwtSecret string) (map[string]interface{}, error) {
 	var result map[string]interface{}
 	username, err := ValidateUsername(username)
+	if err != nil {
+		return nil, err
+	}
+	emailPtr, phonePtr, err := normalizeContact(email, phone)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +171,9 @@ func Register(db *gorm.DB, username string, password string, jwtSecret string) (
 		if err := validatePassword(password); err != nil {
 			return err
 		}
+		if err := ensureContactFree(tx, 0, emailPtr, phonePtr); err != nil {
+			return err
+		}
 		hashedPassword, err := auth.HashPassword(password)
 		if err != nil {
 			return err
@@ -177,6 +196,8 @@ func Register(db *gorm.DB, username string, password string, jwtSecret string) (
 			APIKey:         auth.GenerateAPIKey(),
 			AuthVersion:    1,
 			SuperAdminSlot: slot,
+			Email:          emailPtr,
+			Phone:          phonePtr,
 		}
 		if err := tx.Create(&user).Error; err != nil {
 			if isSuperAdminSlotViolation(err) {
@@ -243,11 +264,67 @@ func isUsernameUniqueViolation(err error) bool {
 		strings.Contains(message, "idx_users_username")
 }
 
+// normalizeContact 把可选的邮箱/手机号规范化成指针：空串落 NULL，保证唯一索引
+// 只约束真正填过的值。格式只做最低限度校验（邮箱必须有 @，手机号至少 6 位数字），
+// 因为这两个字段是登录名而不是联系方式，真正的归属验证留给以后的验证码通道。
+func normalizeContact(email, phone string) (*string, *string, error) {
+	var emailPtr, phonePtr *string
+	if e := database.NormalizeEmail(email); e != "" {
+		if !strings.Contains(e, "@") || strings.HasPrefix(e, "@") || strings.HasSuffix(e, "@") {
+			return nil, nil, fmt.Errorf("邮箱格式不正确")
+		}
+		if len(e) > 128 {
+			return nil, nil, fmt.Errorf("邮箱长度不能超过 128 个字符")
+		}
+		emailPtr = &e
+	}
+	if p := database.NormalizePhone(phone); p != "" {
+		if len(p) < 6 || len(p) > 20 {
+			return nil, nil, fmt.Errorf("手机号格式不正确")
+		}
+		phonePtr = &p
+	}
+	return emailPtr, phonePtr, nil
+}
+
+// ensureContactFree 校验邮箱/手机号没有被其他账号占用（excludeID 为当前账号）。
+func ensureContactFree(db *gorm.DB, excludeID uint, email, phone *string) error {
+	if email != nil {
+		var n int64
+		q := db.Model(&database.User{}).Where("email = ?", *email)
+		if excludeID > 0 {
+			q = q.Where("id <> ?", excludeID)
+		}
+		if err := q.Count(&n).Error; err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrContactTaken
+		}
+	}
+	if phone != nil {
+		var n int64
+		q := db.Model(&database.User{}).Where("phone = ?", *phone)
+		if excludeID > 0 {
+			q = q.Where("id <> ?", excludeID)
+		}
+		if err := q.Count(&n).Error; err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrContactTaken
+		}
+	}
+	return nil
+}
+
 // Login 校验用户名密码并签发令牌。
 func Login(db *gorm.DB, username string, password string, passwordMd5 string, jwtSecret string) (map[string]interface{}, error) {
 	username = NormalizeUsername(username)
-	var user database.User
-	if err := db.Where("username = ?", username).First(&user).Error; err != nil {
+	// 账号框同时接受 用户名 / 邮箱 / 手机号：三者都是登录名，查询顺序在
+	// database.FindUserByLogin 里固定，避免各处各写一套匹配规则。
+	user, err := database.FindUserByLogin(db, username)
+	if err != nil {
 		return nil, ErrInvalidCredentials
 	}
 
@@ -306,10 +383,11 @@ func Login(db *gorm.DB, username string, password string, passwordMd5 string, jw
 // LoginWithFnOS signs in the application account bound to the gateway's
 // NAS-local UID. The identity must only come from the fnOS Unix-socket gateway.
 //
-// 未绑定时自动开通同名的「纯飞牛账号」（无密码）并直接登录：显式的飞牛授权
-// 登录本身就是用户的选择，绑定或创建带密码的应用账号降级为可选项
-// （2026-10-11 用户要求：不强求、不必须）。同名应用账号已存在时不自动开通，
-// 交由 handler 返回绑定/改名建议，由用户决定。
+// 未绑定时分两种情况（2026-12-18 用户定调）：
+//   - 库里一个账号都没有：返回 ErrFirstAdminRequired，第一个账号必须显式创建为
+//     超级管理员，不能靠飞牛身份悄悄开通；
+//   - 已有账号：自动开通「纯飞牛账号」（只有飞牛 UID 与昵称、没有密码），直接登录。
+//     跳过创建应用账号是用户的默认选择，注册开关关闭也照常进入，只附一条提示。
 func LoginWithFnOS(db *gorm.DB, identity FnOSIdentity, jwtSecret string) (map[string]interface{}, error) {
 	identity.Username = NormalizeUsername(identity.Username)
 	var user database.User
@@ -336,22 +414,32 @@ func LoginWithFnOS(db *gorm.DB, identity FnOSIdentity, jwtSecret string) (map[st
 	return loginResult(db, user, jwtSecret)
 }
 
-// provisionFnOSAccount 为未绑定的飞牛身份自动开通同名纯飞牛账号（无密码，
-// 密码登录不可用，走飞牛授权即用）并登录。用户名被占用时返回 ErrFnOSNotBound，
-// 由登录页给出可选的绑定/改名路径。
+// provisionFnOSAccount 为未绑定的飞牛身份开通「纯飞牛账号」并登录：账号记录里
+// 只有飞牛 UID 与昵称，密码为空（密码登录不可用，只能飞牛授权登录），角色是普通
+// 成员。用户不需要填任何东西，后期可在账号设置里补用户名/邮箱/手机号/密码。
+//
+// 用户名优先用飞牛昵称；昵称不合法或已被占用时派生一个空闲名（xxx_fnos）。
 func provisionFnOSAccount(db *gorm.DB, identity FnOSIdentity, jwtSecret string) (map[string]interface{}, error) {
 	identity.Username = NormalizeUsername(identity.Username)
-	username, err := ValidateUsername(identity.Username)
-	if err != nil {
+	var userCount int64
+	if err := db.Model(&database.User{}).Count(&userCount).Error; err != nil {
 		return nil, err
 	}
-	identity.Username = username
-	var sameName int64
-	if err := db.Model(&database.User{}).Where("username = ?", identity.Username).Count(&sameName).Error; err != nil {
-		return nil, err
+	if userCount == 0 {
+		return nil, ErrFirstAdminRequired
 	}
-	if sameName > 0 {
-		return nil, ErrFnOSNotBound
+	username := identity.Username
+	if valid, err := ValidateUsername(username); err != nil {
+		username = "fnos" + strconv.Itoa(int(identity.UserID))
+	} else {
+		username = valid
+		var sameName int64
+		if err := db.Model(&database.User{}).Where("username = ?", username).Count(&sameName).Error; err != nil {
+			return nil, err
+		}
+		if sameName > 0 {
+			username = DeriveFreeFnOSUsername(db, username)
+		}
 	}
 
 	var (
@@ -359,47 +447,30 @@ func provisionFnOSAccount(db *gorm.DB, identity FnOSIdentity, jwtSecret string) 
 		rerr   error
 	)
 	rerr = db.Transaction(func(tx *gorm.DB) error {
-		var userCount int64
-		if err := tx.Model(&database.User{}).Count(&userCount).Error; err != nil {
-			return err
-		}
-		if userCount > 0 {
-			allowRegister, err := sysconfig.GetConfig(tx, "allow_register", 0)
-			if err != nil {
-				return err
-			}
-			// 飞牛管理员（NAS 所有者）不受应用自助注册开关限制：网关身份由飞牛
-			// 注入且带管理员标记，允许直接开通管理员账号。否则库里有账号、飞牛
-			// 账号又没绑定时，一键登录只剩「绑定已有账号」一条路，首装与审核都会卡死。
-			if allowRegister != "true" && !identity.IsAdmin {
-				return ErrRegisterDisabled
-			}
-		}
+		// 飞牛管理员（NAS 所有者）跳过建号时仍是管理员：上一轮审核修复的口径
+		// （网关身份带管理者标记，可直接开通管理员账号）。普通飞牛账号是普通成员。
 		role := "user"
-		if userCount == 0 || identity.IsAdmin {
+		if identity.IsAdmin {
 			role = "admin"
 		}
-		// 超级管理员槽位只发给「第一个管理员」；已经有超管时，飞牛管理员开通的
-		// 账号按普通管理员（role=admin、槽位为 NULL）创建，不能抢唯一槽位。
+		// 已经有超级管理员时，新开的管理员不占唯一槽位（槽位为 NULL），否则撞
+		// 「系统正在初始化超级管理员」。
 		var slot *int
 		if role == "admin" && !hasSuperAdmin(tx) {
 			slot = superAdminSlot()
 		}
 		user := database.User{
-			Username:       identity.Username,
+			Username:       username,
 			Password:       "",
 			Role:           role,
 			Status:         1,
 			APIKey:         auth.GenerateAPIKey(),
 			AuthVersion:    1,
-			SuperAdminSlot: slot,
 			FnOSUserID:     &identity.UserID,
 			FnOSUsername:   identity.Username,
+			SuperAdminSlot: slot,
 		}
 		if err := tx.Create(&user).Error; err != nil {
-			if isSuperAdminSlotViolation(err) {
-				return ErrSetupInProgress
-			}
 			if isUsernameUniqueViolation(err) {
 				return ErrFnOSNotBound
 			}
@@ -410,6 +481,12 @@ func provisionFnOSAccount(db *gorm.DB, identity FnOSIdentity, jwtSecret string) 
 			return rerr
 		}
 		result["provisioned"] = true
+		// 注册开关关闭时不再拒绝登录（用户定调：跳过建号也要能进），只带一条
+		// 说明，前端据此提示「可以进，但账号密码登录需要自己设置」。
+		if allowRegister, cfgErr := sysconfig.GetConfig(tx, "allow_register", 0); cfgErr == nil && allowRegister != "true" {
+			result["register_disabled"] = true
+			result["notice"] = "本站未开放注册，已用飞牛身份登录；如需账号密码登录，请在账号设置里设置自己的账号。"
+		}
 		return nil
 	})
 	if rerr != nil {
@@ -439,6 +516,12 @@ func DeriveFreeFnOSUsername(db *gorm.DB, base string) string {
 // BindFnOSAccount either creates a new application account or verifies an
 // existing account, then atomically binds it to the current fnOS UID.
 func BindFnOSAccount(db *gorm.DB, identity FnOSIdentity, username, password, mode, jwtSecret string) (map[string]interface{}, error) {
+	return BindFnOSAccountWithContact(db, identity, username, password, "", "", mode, jwtSecret)
+}
+
+// BindFnOSAccountWithContact 在 BindFnOSAccount 之上带邮箱/手机号：
+// 创建应用账号时一并写入登录名，绑定已有账号时忽略这两个字段（不能改别人的登录名）。
+func BindFnOSAccountWithContact(db *gorm.DB, identity FnOSIdentity, username, password, email, phone, mode, jwtSecret string) (map[string]interface{}, error) {
 	identity.Username = NormalizeUsername(identity.Username)
 	username = NormalizeUsername(username)
 	if identity.UserID == 0 || identity.Username == "" {
@@ -451,9 +534,13 @@ func BindFnOSAccount(db *gorm.DB, identity FnOSIdentity, username, password, mod
 		}
 		username = valid
 	}
+	emailPtr, phonePtr, err := normalizeContact(email, phone)
+	if err != nil {
+		return nil, err
+	}
 
 	var result map[string]interface{}
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		var linked database.User
 		if err := tx.Where("fn_os_user_id = ?", identity.UserID).First(&linked).Error; err == nil {
 			return ErrFnOSAlreadyBound
@@ -497,6 +584,9 @@ func BindFnOSAccount(db *gorm.DB, identity FnOSIdentity, username, password, mod
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
+			if err := ensureContactFree(tx, 0, emailPtr, phonePtr); err != nil {
+				return err
+			}
 			role := "user"
 			if userCount == 0 || identity.IsAdmin {
 				role = "admin"
@@ -505,7 +595,7 @@ func BindFnOSAccount(db *gorm.DB, identity FnOSIdentity, username, password, mod
 			if role == "admin" && !hasSuperAdmin(tx) {
 				slot = superAdminSlot()
 			}
-			user = database.User{Username: username, Password: hashedPassword, Role: role, Status: 1, APIKey: auth.GenerateAPIKey(), AuthVersion: 1, SuperAdminSlot: slot}
+			user = database.User{Username: username, Password: hashedPassword, Role: role, Status: 1, APIKey: auth.GenerateAPIKey(), AuthVersion: 1, SuperAdminSlot: slot, Email: emailPtr, Phone: phonePtr}
 			if err := tx.Create(&user).Error; err != nil {
 				if isSuperAdminSlotViolation(err) {
 					return ErrSetupInProgress
@@ -574,9 +664,92 @@ func loginResult(db *gorm.DB, user database.User, jwtSecret string) (map[string]
 			"id":       user.ID,
 			"username": user.Username,
 			"role":     user.Role,
+			"email":    user.Email,
+			"phone":    user.Phone,
+			// has_password=false 表示这是纯飞牛账号，前端可引导「设置账号」。
+			"has_password": user.Password != "",
 			// 管理端建号的账号首登强制改密（问答 Q2）：前端据此弹改密页，
 			// 硬拦截与否由应用决定。
 			"must_change_password": user.MustChangePassword,
+		},
+	}, nil
+}
+
+// CreateUserByAdmin 是管理端建号（问答 Q2，M0 0.8）：一次性明文初始密码
+// SetLocalAccount 给「纯飞牛账号」补上本地登录方式：用户名、密码、邮箱、手机号。
+//
+// 只有密码为空的飞牛账号能走这里（已设置过密码的账号走修改密码），因为它的语义
+// 是「把飞牛身份升级成可账号密码登录的账号」，不是重置别人的凭据。
+func SetLocalAccount(db *gorm.DB, userID uint, username, password, email, phone string) (map[string]interface{}, error) {
+	var user database.User
+	if err := db.First(&user, userID).Error; err != nil {
+		return nil, ErrUserNotFound
+	}
+	if user.FnOSUserID == nil {
+		return nil, fmt.Errorf("该账号不是飞牛账号，不能这样设置")
+	}
+	if user.Password != "" {
+		return nil, fmt.Errorf("该账号已设置密码，请使用修改密码")
+	}
+	if err := validatePassword(password); err != nil {
+		return nil, err
+	}
+	newName := user.Username
+	if strings.TrimSpace(username) != "" {
+		valid, err := ValidateUsername(username)
+		if err != nil {
+			return nil, err
+		}
+		if valid != user.Username {
+			var n int64
+			if err := db.Model(&database.User{}).Where("username = ? AND id <> ?", valid, user.ID).Count(&n).Error; err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				return nil, ErrUserExists
+			}
+			newName = valid
+		}
+	}
+	emailPtr, phonePtr, err := normalizeContact(email, phone)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureContactFree(db, user.ID, emailPtr, phonePtr); err != nil {
+		return nil, err
+	}
+	hashed, err := auth.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	updates := map[string]interface{}{
+		"username": newName,
+		"password": hashed,
+		"email":    nil,
+		"phone":    nil,
+	}
+	if emailPtr != nil {
+		updates["email"] = *emailPtr
+	}
+	if phonePtr != nil {
+		updates["phone"] = *phonePtr
+	}
+	if err := db.Model(&user).Updates(updates).Error; err != nil {
+		if isUsernameUniqueViolation(err) {
+			return nil, ErrUserExists
+		}
+		return nil, err
+	}
+	user.Username = newName
+	user.Email = emailPtr
+	user.Phone = phonePtr
+	return map[string]interface{}{
+		"user": map[string]interface{}{
+			"id":       user.ID,
+			"username": user.Username,
+			"role":     user.Role,
+			"email":    user.Email,
+			"phone":    user.Phone,
 		},
 	}, nil
 }
