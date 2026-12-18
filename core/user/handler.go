@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/TechFunWay/fungo/core/audit"
 	"github.com/TechFunWay/fungo/core/database"
@@ -56,7 +57,8 @@ func handleSetupRequired(db *gorm.DB) gin.HandlerFunc {
 func handleRegister(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
-			Username string `json:"username" binding:"required"`
+			Username string `json:"username"`
+			Account  string `json:"account"`
 			Password string `json:"password" binding:"required"`
 			Email    string `json:"email"`
 			Phone    string `json:"phone"`
@@ -65,9 +67,13 @@ func handleRegister(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "请输入用户名和密码")
 			return
 		}
+		username, email, phone := strings.TrimSpace(req.Username), req.Email, req.Phone
+		if acct := strings.TrimSpace(req.Account); acct != "" {
+			username, email, phone = resolveLoginAccount(db, acct)
+		}
 
 		secret := getJWTSecret(db)
-		result, err := RegisterWithContact(db, req.Username, req.Password, req.Email, req.Phone, secret)
+		result, err := RegisterWithContact(db, username, req.Password, email, phone, secret)
 		if err != nil {
 			switch {
 			case errors.Is(err, ErrRegisterDisabled):
@@ -93,6 +99,58 @@ func handleRegister(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 		issueSessionCookie(c, db, gatewayPrefix, result)
 		response.Success(c, result)
 	}
+}
+
+// resolveLoginAccount 把统一的「账号」输入框拆成 username / email / phone：
+//   - 含 @ → 当邮箱登录名，内部用户名由邮箱前缀派生一个空闲的；
+//   - 纯手机号（6-15 位数字，可带 +）→ 当手机号登录名，用户名用 u+手机号；
+//   - 其它 → 当普通用户名。
+//
+// 登录时 FindUserByLogin 会按 用户名 → 邮箱 → 手机号 依次匹配，所以用户只需要
+// 输入同一个值就能登录，不需要分别填邮箱、手机号。
+func resolveLoginAccount(db *gorm.DB, account string) (string, string, string) {
+	account = strings.TrimSpace(account)
+	if strings.Contains(account, "@") {
+		e := database.NormalizeEmail(account)
+		base := strings.Split(e, "@")[0]
+		return deriveAccountUsername(db, base), e, ""
+	}
+	phone := database.NormalizePhone(account)
+	if len(phone) >= 6 && len(phone) <= 20 {
+		allDigits := true
+		for i, r := range phone {
+			if r < '0' || r > '9' {
+				if !(i == 0 && r == '+') {
+					allDigits = false
+					break
+				}
+			}
+		}
+		if allDigits {
+			return deriveAccountUsername(db, "u"+strings.TrimPrefix(phone, "+")), "", phone
+		}
+	}
+	return account, "", ""
+}
+
+// deriveAccountUsername 取邮箱前缀/手机号派生的内部用户名：只保留 [a-z0-9_.-]，
+// 不足 2 位补 user，已被占用就按 DeriveFreeFnOSUsername 的规则加后缀。
+func deriveAccountUsername(db *gorm.DB, base string) string {
+	base = strings.ToLower(strings.TrimSpace(base))
+	var b strings.Builder
+	for _, r := range base {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.' {
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if len(out) < 2 {
+		out = "user"
+	}
+	if len(out) > 24 {
+		out = out[:24]
+	}
+	return DeriveFreeFnOSUsername(db, out)
 }
 
 func handleLogin(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
@@ -222,12 +280,21 @@ func handleFnOSIdentity(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 		// 登录页据此决定是直接登录、还是先给出绑定/创建入口。
 		var boundUser database.User
 		bound := db.Where("fn_os_user_id = ?", identity.UserID).First(&boundUser).Error == nil
+		canRegister := userCount == 0
+		if !canRegister {
+			if v, cfgErr := sysconfig.GetConfig(db, "allow_register", 0); cfgErr == nil && v == "true" {
+				canRegister = true
+			}
+		}
 		response.Success(c, map[string]interface{}{
 			"fnos_username": identity.Username,
 			// 是否飞牛管理员：登录页据此在「未绑定」时给出「创建管理员并绑定」入口。
 			"fnos_is_admin":        identity.IsAdmin,
 			"first_admin_required": userCount == 0,
 			"bound":                bound,
+			"can_register":         canRegister,
+			"has_accounts":         userCount > 0,
+			"auto_username":        DeriveFreeFnOSUsername(db, identity.Username),
 		})
 	}
 }
@@ -325,7 +392,9 @@ func handleFnOSBind(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 		var req struct {
 			Mode string `json:"mode" binding:"required"`
 			// Password 允许为空：空密码 = 创建纯飞牛账号（不设密码，只能飞牛授权登录）。
-			Username string `json:"username" binding:"required"`
+			Username string `json:"username"`
+			// Account 是「账号」输入框的统一写法：邮箱 / 手机号 / 普通用户名自动识别。
+			Account  string `json:"account"`
 			Password string `json:"password"`
 			Email    string `json:"email"`
 			Phone    string `json:"phone"`
@@ -340,6 +409,9 @@ func handleFnOSBind(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 			return
 		}
 		defer releaseFnOSTicketLease(ticket)
+		if req.Mode == "register" && strings.TrimSpace(req.Account) != "" {
+			req.Username, req.Email, req.Phone = resolveLoginAccount(db, req.Account)
+		}
 		result, err := BindFnOSAccountWithGuardContact(db, identity, req.Username, req.Password, req.Email, req.Phone, req.Mode, getJWTSecret(db), c.ClientIP())
 		if err != nil {
 			var locked *LoginLockedError

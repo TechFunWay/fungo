@@ -560,9 +560,10 @@ func BindFnOSAccountWithContact(db *gorm.DB, identity FnOSIdentity, username, pa
 				if err != nil {
 					return err
 				}
-				// 与 provisionFnOSAccount 同口径：飞牛管理员可绕过自助注册开关，
-				// 直接创建并绑定管理员账号（网关身份已由飞牛注入并校验）。
-				if allowRegister != "true" && !identity.IsAdmin {
+				// 注册开关关闭时，未绑定的飞牛身份也不允许新建账号（2026-12-18 用户定调：
+				// 「飞牛 id 没绑定账号就不允许注册，提示未开放注册功能」）。
+				// 飞牛管理员不再例外；仍可走「绑定已有应用账号」。
+				if allowRegister != "true" {
 					return ErrRegisterDisabled
 				}
 			}
@@ -606,9 +607,12 @@ func BindFnOSAccountWithContact(db *gorm.DB, identity FnOSIdentity, username, pa
 				return err
 			}
 		case "bind":
-			if err := tx.Where("username = ?", username).First(&user).Error; err != nil || user.Status != 1 {
+			// 账号可以是用户名、邮箱或手机号（与登录入口同一口径）。
+			found, ferr := database.FindUserByLogin(tx, username)
+			if ferr != nil || found.Status != 1 {
 				return ErrInvalidCredentials
 			}
+			user = found
 			verified, needsRehash := verifyStoredPassword(user.Password, password, "")
 			if !verified {
 				return ErrInvalidCredentials
