@@ -447,12 +447,9 @@ func provisionFnOSAccount(db *gorm.DB, identity FnOSIdentity, jwtSecret string) 
 		rerr   error
 	)
 	rerr = db.Transaction(func(tx *gorm.DB) error {
-		// 飞牛管理员（NAS 所有者）跳过建号时仍是管理员：上一轮审核修复的口径
-		// （网关身份带管理者标记，可直接开通管理员账号）。普通飞牛账号是普通成员。
+		// 飞牛授权建号默认是普通用户（无后台权限）：不再按飞牛管理员标记直接给管理员，
+		// 之后由超级管理员在「管理员权限」里勾选权限后再成为管理员。
 		role := "user"
-		if identity.IsAdmin {
-			role = "admin"
-		}
 		// 已经有超级管理员时，新开的管理员不占唯一槽位（槽位为 NULL），否则撞
 		// 「系统正在初始化超级管理员」。
 		var slot *int
@@ -588,8 +585,9 @@ func BindFnOSAccountWithContact(db *gorm.DB, identity FnOSIdentity, username, pa
 			if err := ensureContactFree(tx, 0, emailPtr, phonePtr); err != nil {
 				return err
 			}
+			// 默认普通用户；只有首次安装（库里还没有账号）才自动成为超级管理员。
 			role := "user"
-			if userCount == 0 || identity.IsAdmin {
+			if userCount == 0 {
 				role = "admin"
 			}
 			var slot *int

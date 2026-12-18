@@ -294,8 +294,8 @@ func TestFnOSOneClickLoginAndBinding(t *testing.T) {
 	if data["provisioned"] != true || data["token"] == "" {
 		t.Fatalf("unbound fnos login should auto-provision: %#v", data)
 	}
-	if u := data["user"].(map[string]interface{}); u["username"] != "nas-admin" || u["role"] != "admin" {
-		t.Fatalf("provisioned fnos admin should be admin: %#v", u)
+	if u := data["user"].(map[string]interface{}); u["username"] != "nas-admin" || u["role"] != "user" {
+		t.Fatalf("provisioned fnos account should default to ordinary user: %#v", u)
 	}
 	var provisioned database.User
 	if err := db.Where("username = ?", "nas-admin").First(&provisioned).Error; err != nil {
