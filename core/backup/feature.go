@@ -40,6 +40,9 @@ func init() {
 		},
 		// BeforeMigrate：结构要变之前先抢一份快照（判断与失败语义见 migrate_guard.go）。
 		BeforeMigrate: func(ctx *feature.Context) error {
+			// 迁移前快照也要落到用户选的备份目录。这里先把运行时依赖接上，
+			// 否则本次快照会读不到 backup_dir 而落入默认目录（应用挂路由要等迁移之后）。
+			dbRef, dataRef = ctx.DB, ctx.DataDir
 			return snapshotBeforeMigrate(ctx.DB, ctx.DataDir)
 		},
 		AfterMigrate: func(ctx *feature.Context) error {

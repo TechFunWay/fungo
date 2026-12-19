@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,10 @@ import (
 )
 
 const dirName = "backups"
+
+// backupDirKey 是 system_configs 里的自定义备份目录（绝对路径，user_id=0）。
+// 缺省/空串一律回落 <data-dir>/backups；只接受绝对路径，脏值也安全回落。
+const backupDirKey = "backup_dir"
 
 // backup_YYYYMMDD_HHMMSS.db；同秒多次备份时追加 -N 序号（见 Create）。
 // 时间戳与序号用捕获组，排序时按“时间戳 + 数值序号”比较，不能直接按文件名字符串比
@@ -75,9 +80,25 @@ var (
 	backupNameMu sync.Mutex
 )
 
-// Dir 返回备份目录路径并确保存在。
+// resolveDir 解析当前生效的备份目录：系统配置 backup_dir（绝对路径）优先，
+// 否则用默认的 <data-dir>/backups。只认绝对路径，防止系统配置里的脏值把
+// 备份写到进程当前目录下的相对路径。
+func resolveDir(dataDir string) string {
+	if dbRef != nil {
+		if raw, err := sysconfig.GetConfig(dbRef, backupDirKey, 0); err == nil {
+			if p := strings.TrimSpace(raw); p != "" && filepath.IsAbs(p) {
+				return filepath.Clean(p)
+			}
+		}
+	}
+	return filepath.Join(dataDir, dirName)
+}
+
+// Dir 返回备份目录路径并确保存在。所有备份读写都经由这里，因此应用只需写
+// system_configs 的 backup_dir 就能改变列表、创建、上传、恢复、清理、自动备份
+// 与整目录数据包的位置；默认行为仍是 <data-dir>/backups。
 func Dir(dataDir string) string {
-	dir := filepath.Join(dataDir, dirName)
+	dir := resolveDir(dataDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		logger.Error("创建备份目录失败: %v", err)
 	}
