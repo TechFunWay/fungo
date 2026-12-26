@@ -3,7 +3,8 @@
 
   这是什么：
   全应用统一的「支持作者」弹窗，按 2026-12-09 用户定稿的文案与一屏要求做，
-  并消费底座 web/support-policy.js 的频次策略（哪个版本弹过、是否永久已支持）。
+  并用底座 web/support-policy.js 记录状态（当前版本已提示、是否永久已支持）。
+  2026-12-26 全应用统一：只保留横幅/按钮手动入口，**组件不再自动弹窗**。
   规范出处：父仓库 .agents/memory/support-modal-one-screen.md 与技能 mobile-ui
   的「弹窗（含「支持作者」赞赏弹窗）一屏展示规范」。
 
@@ -16,8 +17,8 @@
   - 文案与尺寸取 rental 最终版（用户 2026-12-09 确认「现在可以了」的模板）：
     标题「你觉得它值多少？」、说明「按你认可的价值支持，不支持也不影响使用，全凭自愿。」、
     二维码 200px、容器 max-w-[320px]、说明与匿名计数各压成单行小字；
-  - 频次策略取底座 support-policy.js：永久「已支持」与「当前版本已提示」分离，
-    暂不支持/关闭只记当前版本，升级后可再自动提示一次（rental 自己散在 store 里，这里统一）；
+  - 状态取底座 support-policy.js：永久「已支持」与「当前版本已提示」分离，
+    暂不支持/关闭/手动打开只记当前版本；界面不自动弹窗，由横幅或按钮手动打开；
   - medcare 版的「金额弹窗」在这里压成同一面板内的第二步，不再叠第二层弹窗，
     保证 375x667 一屏装下（medcare 原来两层弹层会顶掉一屏要求）。
 
@@ -32,7 +33,7 @@
   2. 说明与匿名计数各占一行（whitespace-nowrap 等效：white-space: nowrap + 溢出省略），不换行不撑高；
   3. 二维码 200x200，带 width/height 属性防加载跳动；
   4. 横幅按钮文案只写「支持作者」，弹窗里不许出现「随心支持」这类淡化价值的措辞；
-  5. 同一版本自动提示只弹一次；点过「已支持」后升级不再自动弹；
+  5. 组件不自动弹窗，只由横幅/按钮手动打开；点过「已支持」后写永久标记；
   6. 对外更新日志不写本功能（父仓库口径：changelog-exclude-support-author.md）。
 -->
 <template>
@@ -109,7 +110,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { createSupportPromptPolicy } from '../utils/support-policy'
 
 const props = withDefaults(defineProps<{
@@ -118,7 +119,7 @@ const props = withDefaults(defineProps<{
   qrSrc: string
   /** 命名空间用的应用 ID，与后端 app_id / 包名一致，如 techfunway-rental */
   appID: string
-  /** 当前应用版本，用于「同一版本只自动提示一次」 */
+  /** 当前应用版本，用于记录「当前版本已提示」 */
   version?: string
   /** 旧版 localStorage 里的 supported_version，存在时迁移成永久已支持 */
   legacySupportedVersion?: string | null
@@ -152,7 +153,7 @@ let sendingTimer: ReturnType<typeof setTimeout> | null = null
 const show = computed(() => props.modelValue)
 
 function dismiss() {
-  // 关闭与「暂不支持」同义：只记当前版本已提示，升级后仍可再自动弹一次。
+  // 关闭与「暂不支持」同义：只记当前版本已提示。
   policy.dismiss(props.version)
   errorText.value = ''
   amountStep.value = false
@@ -211,24 +212,8 @@ function reportSuccess() {
 
 defineExpose({ reportFailure, reportSuccess, markSending: () => { sending.value = true } })
 
-// 自动提示也会把 modelValue 置真，不能把它再记成一次「手动打开」。
-let autoOpening = false
 watch(show, (open) => {
-  if (open && !autoOpening) emit('shown', 'manual')
-  autoOpening = false
-})
-
-/**
- * 自动提示：仅在「当前版本没提示过、且没永久已支持」时打开，
- * 打开时立刻记一次已提示，避免用户不关就反复弹。
- */
-onMounted(() => {
-  if (!props.version) return
-  if (!policy.shouldAutoPrompt(props.version)) return
-  policy.markAutoShown(props.version)
-  autoOpening = true
-  emit('shown', 'auto')
-  emit('update:modelValue', true)
+  if (open) emit('shown', 'manual')
 })
 </script>
 

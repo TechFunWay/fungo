@@ -48,7 +48,8 @@ const assertAppID = (appID) => {
  * 永久“已支持”与“当前版本已提示”是两个独立状态：
  * - 关闭、暂不支持、手动打开只记当前版本；
  * - 只有 markSupported 写永久标记；
- * - 升级后，未永久支持的用户允许再次自动提示一次。
+ * - 2026-12-26 全应用统一：界面只保留横幅/按钮手动入口，不再自动弹窗；
+ *   shouldAutoPrompt 仅保留给旧测试与兼容查询，界面层不得再调用它弹窗。
  */
 export const createSupportPromptPolicy = ({ appID, storage, legacy } = {}) => {
   assertAppID(appID);
