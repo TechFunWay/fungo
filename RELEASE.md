@@ -16,10 +16,21 @@
 ## 什么时候才动 GitHub
 
 - **非发版绝不往 GitHub 提交或推送**；日常改动只推 `origin`。
-- 发版时把当前版本的全部改动**合并**进 GitHub 链：
-  `git fetch github --no-tags` → 在 `github/main` 上 `merge` Gitea 的发版提交 → 推 `github`。
-  保留双方历史，**不许直接推 Gitea 链覆盖，更不许 `--force`**（2026-11-30 用户更正过这一点，
-  当时用 `--force-with-lease` 对齐过一次，属错误做法，之后按合并口径走）。
+- **两条链的提交哈希不同，不能直接推**：2026-12-26 首次建公开仓时，为不让内网提交身份与
+  内网地址进公开历史，GitHub/Gitee 链是按 Gitea 内容做了一次脱敏重写后的副本（作者统一为
+  `techfunway`，旧提交里的 LICENSE 署名、RELEASE.md 内网地址、本机路径示例已换掉），
+  因此 `github/main` 与 `origin/main` 树相同但哈希不同；Gitee 是 GitHub 的镜像。
+- 发版时**在 GitHub 仓的本地副本上打补丁同步**，不改写已发布历史、不 `--force`：
+  ```bash
+  git clone --bare git@github.com:TechFunWay/fungo.git tmp/fungo-gh && cd tmp/fungo-gh
+  git fetch <Gitea 主仓地址> main --tags          # 拿到最新发版提交与标签
+  git format-patch v<上一版>..v<新版本> --stdout | git am   # 在 github/main 上逐个应用
+  git diff --stat v<新版本>^{tree} main          # 必须无差异，有差异先查脱敏改写
+  git tag -a v<新版本> -m "<说明>"
+  git push git@github.com:TechFunWay/fungo.git main v<新版本>
+  git push git@gitee.com:TechFunWay/fungo.git main v<新版本>  # Gitee 只从 GitHub 链推
+  ```
+  不许直接推 Gitea 链覆盖、不许 `--force`；Gitee 只能从 GitHub 链推，不能从 Gitea 直推。
 
 ## tag 即版本，且不可变
 
