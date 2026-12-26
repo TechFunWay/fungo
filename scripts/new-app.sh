@@ -24,10 +24,10 @@ MOD=github.com/TechFunWay/fungo
 # 要用**未发版**的底座能力（core/daemon、core/businessconfig、整目录数据包…）时，
 # 按记忆 fungo-library.md 的口径用 APPFORGE_LOCAL=<fungo 目录> 生成本地 replace，
 # 不要提交 replace，发版时改回正式版本号。
-LIB_VERSION="${LIB_VERSION:-v0.0.6}"
+LIB_VERSION="${LIB_VERSION:-v0.0.7}"
 # 当前模板已改用 core/ 布局（并依赖 core/daemon、core/businessconfig、preset/standard），
 # 这些能力从 v0.0.7 起才有；v0.0.6 及之前仍是 kit/ 旧布局，按旧版本号生成会在
-# go mod tidy / go build 阶段失败。发 v0.0.7 后把 LIB_VERSION 同步到 >= 这里即可放行。
+# go mod tidy / go build 阶段失败。v0.0.7 起 LIB_VERSION 已同步到 >= 这里。
 TEMPLATE_MIN_LIB_VERSION="v0.0.7"
 
 if [[ $# -lt 2 ]]; then

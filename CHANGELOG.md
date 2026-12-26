@@ -1,6 +1,6 @@
 # Fungo 更新日志
 
-## 未发布（拟 v0.0.7）
+## v0.0.7（2026-12-26）
 
 > **仓库改名（2026-12-13）**：AppForge 改名为 **Fungo**，Go 模块路径从
 > `github.com/TechFunWay/appforge` 改为 `github.com/TechFunWay/fungo`；
@@ -22,12 +22,24 @@
 - `DisableGuard` 支持按 `应用:子模块` 匹配第二段子模块，未声明子模块的旧应用走原来的整应用匹配，行为不变；`handleToggleModule` 接受带冒号的子模块 ID，并拒绝停用 `Locked` 模块（400）。
 - 新增 `core/apps/submodules_test.go` 覆盖整应用停用、子模块独立停用/恢复、锁定模块拒绝停用与守卫放行；`go test ./core/apps/` 与 `make boundary` 通过。
 
+### 备份目录可配置（2026-12-20）
+
+- `core/backup` 新增 `backup_dir` 系统配置：只接受绝对路径，空串与非法值回落默认 `data-dir/backups`；备份列表、新建、上传、恢复、删除、清理、自动备份与整目录数据包统一跟随所选目录，迁移前快照（`BeforeMigrate`）同样落该目录。
+
+### 飞牛登录与账号流程（2026-12-18）
+
+- `core/database` / `core/user`：`users` 增加可空唯一 `email`、`phone`；新增 `NormalizeEmail`、`NormalizePhone`、`FindUserByLogin`，账号登录按 用户名 → 邮箱 → 手机号 依次匹配；`RegisterWithContact` 与 `BindFnOSAccountWithContact` 接收邮箱/手机号；新增 `POST /api/auth/fnos/account`（`SetLocalAccount`），纯飞牛账号可补用户名、密码、邮箱、手机号。
+- 注册与绑定支持单个输入框自动识别邮箱/手机号/普通账号；绑定已有账号也支持邮箱/手机号。
+- 飞牛登录口径：空库返回 `first_admin_required`（首次必须显式创建超级管理员）；已有账号时未绑定的飞牛身份自动落一条纯飞牛账号（无密码）；`/api/auth/fnos/identity` 补充 `can_register`、`has_accounts`、`auto_username`、`first_admin_required`、`bound`，供登录页选择分支。
+- 飞牛授权新建账号默认普通用户 `role=user`，不再按 `X-Trim-Isadmin` 授予 `admin`；关闭注册时飞牛管理员同样不建号，只有首次安装（库里无用户）的第一个账号是超级管理员。
+- 兼容性：`/api/auth/register` 仍可只传用户名与密码；已绑定飞牛账号登录不变。
+
 ### 统一登录流程规范（2026-12-18）
 
 - 新增 `docs/unified-login-flow.md`：记录积分管家 v0.3.3–v0.3.5 定稿的统一登录/权限规范（用户确认「今晚做的登录流程和逻辑没有问题了」「以后的应用都照着逻辑来做」）。
 - 规范要点：唯一 `/login` 入口；空库默认创建超级管理员；超管唯一槽位；飞牛授权显式确认 + 授权弹窗 + 未绑定分支；飞牛授权新建默认普通用户；无权限进 `/a/pending`；`allow_register` 开关语义；邮箱/手机号登录用 `FindUserByLogin`。
 - 同步更新 README「统一登录流程」一节与 `web/vue/README.md`（LoginView/RegisterView 只是视觉骨架，流程以规范为准）。
-- 仅文档与约定，不改运行时代码；既有 fungo `core/user` 实现与该规范一致。
+- 同日的运行时实现改动见下面「飞牛登录与账号流程」一节。
 
 ### 默认监听收敛为局域网 IPv4，显式 0.0.0.0 仍可公开（2026-12-16）
 
