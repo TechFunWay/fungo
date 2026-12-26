@@ -26,7 +26,7 @@
 - 发版时**先把 Gitea 改动同步到该目录仓库、在该仓库提交并推送**，不改写已发布历史、不 `--force`：
   ```bash
   cd ~/develop/github/TechFunWay/fungo
-  git fetch <Gitea 主仓地址> main --tags          # 拿到最新发版提交与标签
+  git fetch --no-tags <Gitea 主仓地址> main       # 取最新提交；别带 --tags，公开链已有标签（哈希不同）会报拒绝
   git format-patch v<上一版>..v<新版本> --stdout | git am   # 在 main 上逐个应用
   git diff --stat v<新版本>^{tree} main          # 必须无差异，有差异先查脱敏改写
   git tag -a v<新版本> -m "<说明>"
