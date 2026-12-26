@@ -65,7 +65,27 @@ type App struct {
 	Jobs []JobSpec
 	// Summary 是一句话功能说明，给 GET /api/modules 与前端模块管理页用。
 	Summary string
+	// Locked 表示这是应用外壳/核心模块，管理员不能在模块管理页停用它
+	// （例如家庭系统的「今日」聚合与外壳设置；停用整个外壳会让业务入口全部失效）。
+	Locked bool
+	// SubModules 把一个大应用拆成若干可独立启停的业务子模块：启停 ID 形如
+	// "<应用名>:<Key>"，路由段为 /api/<应用前缀>/<Key>/*。停用子模块只让其
+	// 路由 404+1004、导航按 /api/modules 隐藏，数据表与数据保留。
+	SubModules []SubModule
 }
+
+// SubModule 是大应用内部可独立启停的业务模块描述。Key 同时是路由二级段与
+// 启停 ID 的后半段（全局唯一只需在所属应用内唯一，完整 ID 带应用名前缀）。
+type SubModule struct {
+	Key         string // 路由二级段，如 "chore"
+	DisplayName string // 导航/设置页显示名，如 "家务"
+	Icon        string // 图标名（与前端 Icon 组件一致）
+	Summary     string // 一句话说明，给模块管理页用
+	Locked      bool   // 核心子模块不可停用（如「今日」聚合页）
+}
+
+// SubID 返回子模块全局启停 ID：<应用名>:<Key>。
+func (s SubModule) SubID(appName string) string { return appName + ":" + s.Key }
 
 var registered []App
 

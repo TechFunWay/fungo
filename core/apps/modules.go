@@ -133,6 +133,39 @@ func firstAPISegment(path string) string {
 	return rest
 }
 
+// secondAPISegment 提取请求路径里 /api/ 之后的第二段（子模块路由段），没有则返回空串。
+func secondAPISegment(path string) string {
+	idx := strings.Index(path, "/api/")
+	if idx < 0 {
+		return ""
+	}
+	rest := path[idx+len("/api/"):]
+	i := strings.Index(rest, "/")
+	if i < 0 {
+		return ""
+	}
+	rest = rest[i+1:]
+	if j := strings.Index(rest, "/"); j >= 0 {
+		rest = rest[:j]
+	}
+	return rest
+}
+
+// findSubModule 在已注册应用里按路由段找子模块；同应用内 Key 唯一，不同应用
+// 互不干扰（调用方先按第一段定位应用名）。
+func findSubModule(appName, key string) (SubModule, bool) {
+	a, ok := lookupApp(appName)
+	if !ok || key == "" {
+		return SubModule{}, false
+	}
+	for _, sub := range a.SubModules {
+		if sub.Key == key {
+			return sub, true
+		}
+	}
+	return SubModule{}, false
+}
+
 // DisableGuard 返回模块禁用守卫：被禁用模块的 API 一律 HTTP 404 + 业务码 1004。
 // 只匹配已注册模块的前缀段——框架自身端点（/api/user、/api/configs 等）不受影响。
 func DisableGuard() gin.HandlerFunc {
@@ -162,6 +195,14 @@ func DisableGuard() gin.HandlerFunc {
 				}
 			}
 			response.Error(c, http.StatusNotFound, CodeModuleDisabled, reason)
+			c.Abort()
+			return
+		}
+		// 第二段子模块守卫：/api/<应用前缀>/<子模块段>/* 被停用时同样 404+1004。
+		// 只对声明了 SubModules 的应用生效，未声明子模块的应用行为完全不变。
+		if sub, ok := findSubModule(segment, secondAPISegment(p)); ok && IsDisabled(sub.SubID(segment)) {
+			response.Error(c, http.StatusNotFound, CodeModuleDisabled,
+				"「"+sub.DisplayName+"」模块已被管理员停用，需要的话请到系统设置里开启")
 			c.Abort()
 			return
 		}
@@ -201,6 +242,21 @@ type ModuleView struct {
 	Requires []string    `json:"requires,omitempty"`
 	Events   []EventView `json:"events,omitempty"`
 	Jobs     []JobView   `json:"jobs,omitempty"`
+	// Locked 表示核心模块不可停用（前端置灰开关并显示「核心」）。
+	Locked bool `json:"locked,omitempty"`
+	// SubModules 是应用内可独立启停的业务子模块。
+	SubModules []SubModuleView `json:"sub_modules,omitempty"`
+}
+
+// SubModuleView 是子模块的对外视图：ID 是启停端点要传的完整 ID。
+type SubModuleView struct {
+	ID          string `json:"id"`
+	Key         string `json:"key"`
+	DisplayName string `json:"display_name"`
+	Icon        string `json:"icon,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Locked      bool   `json:"locked,omitempty"`
 }
 
 // EventView 是事件声明的对外视图（结构体而不是原始 EventSpec，避免把内部字段外泄）。
@@ -231,6 +287,21 @@ func listModuleViews() []ModuleView {
 			Available:   !Unavailable(a.Name),
 			Summary:     a.Summary,
 			Requires:    normalizeDeps(a.Name, a.Requires),
+			Locked:      a.Locked,
+		}
+		for _, sub := range a.SubModules {
+			if strings.TrimSpace(sub.Key) == "" {
+				continue
+			}
+			view.SubModules = append(view.SubModules, SubModuleView{
+				ID:          sub.SubID(a.Name),
+				Key:         sub.Key,
+				DisplayName: sub.DisplayName,
+				Icon:        sub.Icon,
+				Summary:     sub.Summary,
+				Enabled:     !disabled[sub.SubID(a.Name)],
+				Locked:      sub.Locked,
+			})
 		}
 		for _, e := range a.Events {
 			view.Events = append(view.Events, EventView{Topic: e.Topic, Publish: e.Publish, Description: e.Description})
@@ -281,15 +352,35 @@ func RegisterSpaceRoutes(g *gin.RouterGroup) {
 func handleToggleModule(enable bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
+		// 启停 ID 有两种：应用名（"demo"）与子模块完整 ID（"family-system:chore"）。
+		// 子模块同样落进 modules.disabled 集合，守卫按第二段匹配读同一份快照。
 		var target *App
+		locked := false
+		lockedName := ""
 		for i := range registered {
 			if registered[i].Name == id {
 				target = &registered[i]
+				locked, lockedName = target.Locked, target.DisplayName
+				break
+			}
+			for _, sub := range registered[i].SubModules {
+				if sub.SubID(registered[i].Name) == id {
+					target = &registered[i]
+					locked, lockedName = sub.Locked, sub.DisplayName
+					break
+				}
+			}
+			if target != nil {
 				break
 			}
 		}
 		if target == nil {
 			response.ErrorNotFound(c, "没有这个模块："+id)
+			return
+		}
+		if !enable && locked {
+			response.Error(c, http.StatusBadRequest, response.CodeBadRequest,
+				"「"+lockedName+"」是核心模块，不能停用")
 			return
 		}
 

@@ -16,6 +16,12 @@
 > 决策依据：v0.0.7 之前只有 kitdemo 与 points-hub 消费底座、familyhub 尚未接入，
 > 现在改一次的成本远低于以后改（2026-12-12 用户明确「现在还没投入使用，不管 tag」）。
 
+### 应用子模块独立启停（2026-12-26）
+
+- `core/apps` 的 `App` 增加 `Locked`（核心模块不可停用）与 `SubModules`（子模块声明），新增 `SubID(appName)` 生成 `应用:子模块` 形式的模块 ID；`SubModule` 含 Key/名称/描述/默认启用。
+- `DisableGuard` 支持按 `应用:子模块` 匹配第二段子模块，未声明子模块的旧应用走原来的整应用匹配，行为不变；`handleToggleModule` 接受带冒号的子模块 ID，并拒绝停用 `Locked` 模块（400）。
+- 新增 `core/apps/submodules_test.go` 覆盖整应用停用、子模块独立停用/恢复、锁定模块拒绝停用与守卫放行；`go test ./core/apps/` 与 `make boundary` 通过。
+
 ### 统一登录流程规范（2026-12-18）
 
 - 新增 `docs/unified-login-flow.md`：记录积分管家 v0.3.3–v0.3.5 定稿的统一登录/权限规范（用户确认「今晚做的登录流程和逻辑没有问题了」「以后的应用都照着逻辑来做」）。
